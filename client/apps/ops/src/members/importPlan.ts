@@ -1,4 +1,4 @@
-import dayjs from "dayjs";
+import { formatPlatformDate, platformWall, wallFromString } from "@radar/core";
 import type { Bed, CodeOption, MemberHit, NewMember } from "../api/member";
 import { rangeRef, type Dropdown, type SheetSpec } from "./xlsx";
 
@@ -127,13 +127,14 @@ export function mapHeader(header: string[]) {
 function parseDate(s: string) {
   if (!s) return undefined;
   if (/^\d{5}(\.\d+)?$/.test(s)) {
-    const d = dayjs("1899-12-30").add(Math.floor(Number(s)), "day");
+    const d = wallFromString("1899-12-30").add(Math.floor(Number(s)), "day");
     return d.isValid() ? d : undefined;
   }
   const m = s.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/) ?? s.match(/^(\d{4})(\d{2})(\d{2})$/);
   if (!m) return undefined;
-  const d = dayjs(`${m[1]}-${m[2]!.padStart(2, "0")}-${m[3]!.padStart(2, "0")}`);
-  return d.isValid() && d.format("YYYY-MM-DD") === `${m[1]}-${m[2]!.padStart(2, "0")}-${m[3]!.padStart(2, "0")}` ? d : undefined;
+  const iso = `${m[1]}-${m[2]!.padStart(2, "0")}-${m[3]!.padStart(2, "0")}`;
+  const d = wallFromString(iso);
+  return d.isValid() && d.format("YYYY-MM-DD") === iso ? d : undefined;
 }
 
 /** 18 位身份证：校验码，返回出生日期、性别 */
@@ -197,7 +198,8 @@ export function parseRows(table: string[][], dicts: Dicts) {
   const rows: ImportRow[] = [];
   const phones = new Map<string, number>();
   const bedUsed = new Map<string, number>();
-  const today = dayjs().format("YYYY-MM-DD");
+  const nowWall = platformWall();
+  const today = nowWall.format("YYYY-MM-DD");
 
   table.slice(1).forEach((cells, i) => {
     const raw = Object.fromEntries(COLUMNS.map((c) => [c.key, ""])) as unknown as Fields;
@@ -256,7 +258,7 @@ export function parseRows(table: string[][], dicts: Dicts) {
     if (raw.birthDate && !birth) {
       errors.push(`出生日期"${raw.birthDate}"无法识别（例如 1945-03-08）`);
       birth = undefined;
-    } else if (birth && (birth.isAfter(dayjs()) || birth.year() < 1890)) errors.push(`出生日期不合理：${birth.format("YYYY-MM-DD")}`);
+    } else if (birth && (birth.isAfter(nowWall) || birth.year() < 1890)) errors.push(`出生日期不合理：${birth.format("YYYY-MM-DD")}`);
     let age: number | undefined;
     if (raw.age) {
       age = Number(raw.age);
@@ -264,7 +266,7 @@ export function parseRows(table: string[][], dicts: Dicts) {
         errors.push(`年龄"${raw.age}"应为 1–199 的整数`);
         age = undefined;
       }
-    } else if (birth) age = dayjs().diff(birth, "year");
+    } else if (birth) age = nowWall.diff(birth, "year");
     else errors.push("年龄为空（也没有能推算年龄的出生日期或身份证号）");
 
     // 老人分类
@@ -308,7 +310,7 @@ export function parseRows(table: string[][], dicts: Dicts) {
           else bedUsed.set(bed.bedId, line);
         }
       }
-      const d = raw.checkInDate ? parseDate(raw.checkInDate) : dayjs();
+      const d = raw.checkInDate ? parseDate(raw.checkInDate) : nowWall;
       if (!d) errors.push(`入住日期"${raw.checkInDate}"无法识别`);
       else checkInDate = d.format("YYYY-MM-DD");
     } else if (raw.checkInDate) warnings.push("填了入住日期但没有床位，只建档不入住");
@@ -359,7 +361,7 @@ export function templateSheets(dicts: Dicts): SheetSpec[] {
     floor: sample?.floor ?? "3层",
     room: sample?.roomName ?? "301房间",
     bed: sample?.bedName ?? "301房间-1床",
-    checkInDate: dayjs().format("YYYY-MM-DD"),
+    checkInDate: formatPlatformDate(),
   };
   const exampleRow = COLUMNS.map((c) => c.example ?? example[c.key] ?? "");
 

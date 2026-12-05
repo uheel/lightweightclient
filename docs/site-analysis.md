@@ -403,7 +403,7 @@ function toRoom(cx, cy, x, y, installType, dir, rotationDeg) {
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/room/member-panoramic?pageSize&pageIndex` | 实时监护页的长者列表：`memberId, realName, age, gender, bedName, focusLevel, devices[{deviceId, deviceName, sn, deviceType, isOnline, lastActivityTime, rangeName, qlWorkingType, sortOrder}]`。一位长者可以有几台设备，例如"我的房间"机构的长者：卧室 AIO（`rangeName` 卧室，`qlWorkingType` 15）+ 卫生间 UltraFall（卫生间，7）（2026-10-20） |
+| `GET /api/room/member-panoramic?pageSize&pageIndex` | 实时监护页的长者列表：`memberId, realName, age, gender, bedName, bedNumber?, sortOrder, focusLevel, devices[{deviceId, deviceName, sn, deviceType, isOnline, lastActivityTime, rangeName, qlWorkingType, sortOrder}]`。一位长者可以有几台设备，例如"我的房间"机构的长者：卧室 AIO（`rangeName` 卧室，`qlWorkingType` 15）+ 卫生间 UltraFall（卫生间，7）（2026-10-20）。**排序规则（2026-12-01 在李虎机构对照实测 + 藕塘社区 40 人核对）**：前端不做排序，完全按后端顺序渲染，优先级为 `focusLevel` 降序 → `bedNumber`（床位号）数字升序（跨楼栋/楼层/房间全局生效）→ `bed.sortOrder`（即返回的 `sortOrder`）升序；`room.sortOrder` 和 `building.sortOrder` 对该接口无效（房间全景 `/api/room/panoramic` 与床位全景 `/api/bed/panoramic` 也不受 `room.sortOrder` 影响，仍按 `roomName` 排）。卡片显示为 `bedNumber || bedName` + `bedNumber && "床"`：`bedNumber > 0` 时显示 `{bedNumber}床`（覆盖 `bedName`）；`bedNumber === 0` 时触发平台前端 JSX bug，会在 `bedName` 后多渲染一个 `"0"` |
 | `GET /api/statistics/member-and-alert` | `{memberCount, alertCount}` |
 | `GET /api/alert/member-alerts` | 按长者分组的告警（返回对象，key 为 memberId） |
 | `GET /api/cockpit/elder/attention?limit=` | 今日需关注：`{total, items[{memberId, realName, buildingName, floorName, roomName, bedName, attentionConclusion, attentionReasons[]}]}`，原因代码有 pendingFall / effectiveFall / nightFallRisk / lowSleepScore / shortSleep / frequentLeaveBed / highAhi |
@@ -974,7 +974,7 @@ topic `sdb/master/<SN>/iot`（下行）/ `…/ak`（上行），消息体 `{comm
 - 返回 `data` 是影响条数：`1` 成功，`0` 没删（名字不对或记录不存在），`succeeded` 都是 true
 - 唯一性：楼栋名在机构内唯一（409001"楼栋名称…已存在"）；楼层号、楼层名在楼栋内都唯一（重名时报错信息写的也是"物理楼层【n】已存在"，不准）；房间名在楼层内唯一（别的楼层可以重名）；**床位号在楼层内唯一**（"当前楼层床位号【1】已存在"），床位名不查重
 - `PUT /api/room/v3/size` 会同时改房间布置里的外框（`roomStyle` 的宽高），房间里的家具、区域不动
-- 不填 `floorNumber` 时存成 0；不填 `bedNumber` 时为空，可以重复不填
+- 不填 `floorNumber` 时存成 0；新建时不填 `bedNumber` 存为空（可以重复不填），但网页端床位管理编辑弹窗清空 `bedNumber` 提交会存成 `0`（同样受同楼层唯一性校验"当前楼层床位号【0】已存在"，且会导致实时监护卡片多显示一个 `0`）。`PUT /api/bed` 接受高位临时号（实测 `90001` 可用），批量重排冲突床位号可先挪高位临时号再写目标号（运维端 `spaces/bedSort.ts` + `BedSortDialog.tsx`）
 - 批量建床 `batch-create` 的床位名就是床位号（"2""3"），没有房间前缀；客户端要带前缀的话逐个 `POST /api/bed`
 - `GET /api/bed/pages` 直接带 `roomId` 参数不筛选（返回全机构的床），要按房间分组就一次取全部在本地分
 - 平台列表里的统计数不可信：楼栋的 `bedCount` 和实际床位数对不上（实测 1 vs 5），要在本地按房间、床位数

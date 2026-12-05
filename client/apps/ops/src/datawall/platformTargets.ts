@@ -1,5 +1,4 @@
-import dayjs from "dayjs";
-import { api } from "@radar/core";
+import { api, formatPlatformDate, platformWall } from "@radar/core";
 import { getRadars } from "../api/device";
 import { getSegmentMembers, type GaitSegment } from "../api/gait";
 import { getRooms } from "../api/room";
@@ -65,9 +64,9 @@ const LOOK_BACK_MONTHS = 3;
 
 /** 这位长者最近有报告的一天 */
 async function latestDay(memberId: string, reportType: number, reportSource?: number) {
-  const today = dayjs().format("YYYY-MM-DD");
+  const today = formatPlatformDate();
   for (let i = 0; i < LOOK_BACK_MONTHS; i++) {
-    const month = dayjs().subtract(i, "month");
+    const month = platformWall().subtract(i, "month");
     const res = await api.get<Record<string, number>>("/api/member-report/date", { params: { reportType, memberId, date: month.format("YYYY-MM"), reportSource } });
     const days = Object.entries(res.data ?? {})
       .filter(([d, v]) => v === HAS_REPORT && d <= today)
@@ -85,7 +84,7 @@ async function newestReport<T>(members: PanoramicMember[], ask: (m: PanoramicMem
     const r = await ask(m).catch(() => undefined);
     if (r && (!best || r.day > best.day)) best = r;
     // 已经是今天的了，不会有更新的
-    if (best?.day === dayjs().format("YYYY-MM-DD")) break;
+    if (best?.day === formatPlatformDate()) break;
   }
   return best;
 }

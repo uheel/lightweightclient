@@ -1,7 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import { Alert, Button, Card, Empty, Tag, Typography } from "antd";
-import dayjs from "dayjs";
-import { realtime, startRealtime, status, type RealtimeEvent, type RealtimeState } from "@radar/core";
+import { formatPlatformTime, realtime, startRealtime, status, type RealtimeEvent, type RealtimeState } from "@radar/core";
 import { PaneActive } from "../workspace/dataChange";
 
 /** 实时推送页只留最近这么多条 */
@@ -72,7 +71,7 @@ export default function RealtimePage({ state }: { state: RealtimeState }) {
               <div key={events.length - i} className="event-item">
                 <div>
                   <Tag color="blue">{e.method}</Tag>
-                  <Typography.Text type="secondary">{dayjs(e.time).format("HH:mm:ss")}</Typography.Text>
+                  <Typography.Text type="secondary">{formatPlatformTime(e.time)}</Typography.Text>
                 </div>
                 <pre>{typeof e.payload === "string" ? e.payload : JSON.stringify(e.payload, null, 2)}</pre>
               </div>

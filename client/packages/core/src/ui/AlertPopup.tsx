@@ -3,6 +3,7 @@ import { Button } from "antd";
 import { CloseOutlined } from "@ant-design/icons";
 import { listen } from "@tauri-apps/api/event";
 import { hidePopup, popupAction, showPopup, type PopupState } from "../alertPopup";
+import { parsePlatformTime, platformNow, syncPlatformTimeState } from "../time";
 import "./AlertPopup.css";
 
 /** 弹窗里最多列几条，其余的只显示数量 */
@@ -10,7 +11,7 @@ const MAX_ITEMS = 3;
 
 /** 多久以前：刚刚 / 5 分钟前 / 2 小时 10 分前；超过一天显示日期时间 */
 function sinceText(time: string, now: number) {
-  const t = Date.parse(time.replace(" ", "T"));
+  const t = parsePlatformTime(time);
   if (Number.isNaN(t)) return time;
   const min = Math.max(0, (now - t) / 60000);
   if (min < 1) return "刚刚";
@@ -30,7 +31,7 @@ function sinceText(time: string, now: number) {
  */
 export function AlertPopup({ appName }: { appName: string }) {
   const [state, setState] = useState<PopupState>({ alerts: [], visible: false });
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => platformNow());
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -38,15 +39,16 @@ export function AlertPopup({ appName }: { appName: string }) {
     // 主窗口每次焦点变化、列表刷新都会推一次；内容没变就不动，免得重复摆位置
     let last = "";
     const off = listen<PopupState>("popup:state", (e) => {
-      const key = JSON.stringify(e.payload);
+      syncPlatformTimeState(e.payload);
+      setNow(platformNow());
+      const key = JSON.stringify({ alerts: e.payload.alerts, visible: e.payload.visible, timeZone: e.payload.timeZone });
       if (key === last) return;
       last = key;
       setState(e.payload);
-      setNow(Date.now());
     });
     // 主窗口可能比弹窗先加载好，告诉它补发一次当前状态
     off.then(() => popupAction("ready"));
-    const t = window.setInterval(() => setNow(Date.now()), 30_000);
+    const t = window.setInterval(() => setNow(platformNow()), 30_000);
     return () => {
       off.then((f) => f());
       window.clearInterval(t);

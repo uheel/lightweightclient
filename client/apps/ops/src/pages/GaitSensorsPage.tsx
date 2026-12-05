@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Empty, Form, Input, InputNumber, Modal, Select, Spin, Table, Tabs, Tag } from "antd";
 import { DeleteOutlined, DisconnectOutlined, EditOutlined, LinkOutlined, PlusOutlined, ProfileOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
-import { hasPermission, perfTimer, session } from "@radar/core";
+import { hasPermission, perfTimer, platformNow, session } from "@radar/core";
 import {
   bindGaitSensor,
   createGaitSensor,
@@ -85,7 +85,7 @@ export default function GaitSensorsPage({ onOpenRecords }: { onOpenRecords: (f: 
   useRefreshOn(REFRESH_ON, refresh);
 
   const links = useMemo(() => {
-    const now = Date.now();
+    const now = platformNow();
     return new Map(list.map((d) => [d.id, sensorLink(d, now)]));
   }, [list]);
   const crossOrg = useMemo(() => new Set(list.map((d) => d.orgId)).size > 1, [list]);

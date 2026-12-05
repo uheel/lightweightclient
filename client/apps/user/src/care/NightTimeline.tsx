@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import dayjs from "dayjs";
+import { formatPlatformHM, parsePlatformTime, platformNow, platformTicks } from "@radar/core";
 import {
   presenceRuns,
   reportCoverEnd,
@@ -28,7 +28,7 @@ const W = 1000;
 
 function parseTime(t?: string) {
   if (!t) return undefined;
-  const v = Date.parse(t.replace(" ", "T"));
+  const v = parsePlatformTime(t);
   return Number.isNaN(v) ? undefined : v;
 }
 
@@ -106,7 +106,7 @@ export default function NightTimeline({
   const starts = [segs[0]?.startTime, parseTime(r.bedTime), ...series.map((s) => s.points[0]?.t)].filter((x): x is number => x !== undefined);
   // 结束：报告的分段 / 起床时间，以及设备最后一次测到心率呼吸后 10 分钟（报告窗口截止后人可能还在床上）
   const lastVital = Math.max(0, ...series.map((s) => s.points[s.points.length - 1]?.t ?? 0));
-  const ends = [segs.length ? segs[segs.length - 1].endTime : undefined, parseTime(r.getUpTime), lastVital ? Math.min(Date.now(), lastVital + 10 * 60_000) : undefined].filter(
+  const ends = [segs.length ? segs[segs.length - 1].endTime : undefined, parseTime(r.getUpTime), lastVital ? Math.min(platformNow(), lastVital + 10 * 60_000) : undefined].filter(
     (x): x is number => x !== undefined,
   );
   if (!starts.length || !ends.length) return null;
@@ -129,10 +129,9 @@ export default function NightTimeline({
   const runs = postures?.length || vitalTimes.length ? presenceRuns(postures ?? [], t0, t1, vitalTimes, away?.sns) : undefined;
   const presenceLabel = (k: RadarPresence) => (k === "away" && away?.names.length ? `在${away.names.join("、")}` : RADAR_PRESENCE[k].label);
 
-  // 整点刻度（范围太长时每 2 小时一个）
+  // 整点刻度（范围太长时每 2 小时一个，严格按平台真实时区整点对齐）
   const every = (t1 - t0) / 3_600_000 > 10 ? 2 : 1;
-  const ticks: number[] = [];
-  for (let t = dayjs(t0).startOf("hour").add(1, "hour"); t.valueOf() < t1; t = t.add(every, "hour")) ticks.push(t.valueOf());
+  const ticks = platformTicks(t0, t1, every * 3_600_000).filter((t) => t > t0 && t < t1);
 
   const onMove = (e: React.MouseEvent) => {
     const rect = box.current?.getBoundingClientRect();
@@ -291,20 +290,20 @@ export default function NightTimeline({
           })}
 
           <div className="night-ticks mono">
-            <span style={{ left: 0 }}>{dayjs(t0).format("HH:mm")}</span>
+            <span style={{ left: 0 }}>{formatPlatformHM(t0)}</span>
             {ticks.map((t) => (
               <span key={t} style={{ left: `${(x(t) / W) * 100}%` }} className="tick">
-                {dayjs(t).format("HH:mm")}
+                {formatPlatformHM(t)}
               </span>
             ))}
-            <span style={{ right: 0 }}>{dayjs(t1).format("HH:mm")}</span>
+            <span style={{ right: 0 }}>{formatPlatformHM(t1)}</span>
           </div>
           {ticks.map((t) => (
             <i key={t} className="night-grid" style={{ left: `${(x(t) / W) * 100}%` }} />
           ))}
           {cutPct !== undefined && reportEnd !== undefined && (
             <i className="night-cut" style={{ left: `${cutPct}%` }}>
-              <em>报告截止 {dayjs(reportEnd).format("HH:mm")}</em>
+              <em>报告截止 {formatPlatformHM(reportEnd)}</em>
             </i>
           )}
 
@@ -312,7 +311,7 @@ export default function NightTimeline({
             <>
               <i className="night-cursor" style={{ left: `${hoverPct}%` }} />
               <div className="night-tip" style={hoverPct > 70 ? { right: `${100 - hoverPct}%`, marginRight: 10 } : { left: `${hoverPct}%`, marginLeft: 10 }}>
-                <b className="mono">{dayjs(hover).format("HH:mm")}</b>
+                <b className="mono">{formatPlatformHM(hover)}</b>
                 <div>
                   睡眠报告 <b>{info.stage}</b>
                 </div>
@@ -363,7 +362,7 @@ export default function NightTimeline({
         {!series.length && <span className="muted">这一晚没有心率呼吸数据</span>}
         {cutPct !== undefined && reportEnd !== undefined && lastVital > reportEnd && (
           <span className="report-cut-note">
-            睡眠报告只统计到 {dayjs(reportEnd).format("HH:mm")}，设备最后测到心率呼吸是 {dayjs(lastVital).format("HH:mm")}
+            睡眠报告只统计到 {formatPlatformHM(reportEnd)}，设备最后测到心率呼吸是 {formatPlatformHM(lastVital)}
           </span>
         )}
         <span className="muted">

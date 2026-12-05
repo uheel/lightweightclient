@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Empty, Input, Select, Spin } from "antd";
 import { HddOutlined, PlusOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
-import { deviceLink, perfTimer, type DeviceLink } from "@radar/core";
+import { deviceLink, formatPlatformAgo, perfTimer, platformNow, type DeviceLink } from "@radar/core";
 import { CAREGIVER_WATCH_TYPE, getAllDevices, getDeviceTypeGroups, getDeviceTypeMap, getRadars } from "../api/device";
 import { getMasters, MASTER_TYPE } from "../api/master";
 import AddDeviceDialog from "../devices/AddDeviceDialog";
@@ -43,10 +42,9 @@ function savedListW() {
   }
 }
 
-export function lastSeen(t?: string | number) {
+export function lastSeen(t?: string | number, now = platformNow()) {
   if (!t) return "—";
-  const d = dayjs(t);
-  return d.isValid() ? d.fromNow() : t;
+  return formatPlatformAgo(t, now);
 }
 
 /** 选中的设备类型记在本机 */
@@ -155,9 +153,9 @@ export default function DevicesPage() {
   const liveSns = useMemo(() => (subscribeAll ? radars.map((d) => d.sn) : selSn ? [selSn] : []), [subscribeAll, radars, selSn]);
   const liveMap = useLiveMap(liveSns);
   // 判断"10 分钟内有没有数据"用的当前时间，每 30 秒更新
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => platformNow());
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 30_000);
+    const t = setInterval(() => setNow(platformNow()), 30_000);
     return () => clearInterval(t);
   }, []);
   const links = useMemo(() => {

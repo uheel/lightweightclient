@@ -2,6 +2,8 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { session, type Session } from "../session";
 import { warmUp } from "../http";
 import { initialServer } from "../auth";
+import { refreshOrgTimeZone } from "../org";
+import { isServerClockSynced } from "../time";
 import { brand } from "../theme";
 
 /** 登录页收好线后记下线的位置（视口 y），下次登录成功时从这条线拉开 */
@@ -40,6 +42,12 @@ export function SessionGate({
 
   // 登录页一出现就预热到上次使用的服务器的连接，输入密码的这段时间把握手做完
   useEffect(() => warmUp(initialServer()), []);
+
+  // 浏览器开发模式刷新后从 sessionStorage 恢复的会话：补拉一次机构时区并校准服务器时钟
+  useEffect(() => {
+    const cur = session.get();
+    if (cur && (!cur.timeZone || !isServerClockSynced())) void refreshOrgTimeZone();
+  }, []);
 
   useEffect(
     () =>

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Button, Checkbox, DatePicker, Empty, Select, Tooltip } from "antd";
+import { Button, Checkbox, Empty, Select, Tooltip } from "antd";
 import {
   CaretRightOutlined,
   CompressOutlined,
@@ -10,23 +10,42 @@ import {
   StepForwardOutlined,
   VerticalRightOutlined,
 } from "@ant-design/icons";
-import dayjs, { type Dayjs } from "dayjs";
-import { perfTimer } from "@radar/core";
+import type { Dayjs } from "dayjs";
+import { perfTimer, PlatformDatePicker, platformNow, platformStartOfDay, platformWall, wallToUtc } from "@radar/core";
 import RoomBackdrop from "../../rooms/RoomBackdrop";
 import { decoratedInClient, isDecor } from "../../rooms/furniture/catalog";
-import { fmt, fmtDate, fmtTime, getRoomDetail, lowerBound, MAX_RANGE_DAYS, POSTURES, trackStateAt, loadReplayData, type Mark, type ReplayData, type RoomDetail } from "./data";
+import {
+  activeAlertsAt,
+  fmt,
+  fmtDate,
+  fmtTime,
+  getRoomDetail,
+  markFocusAt,
+  MAX_RANGE_DAYS,
+  POSTURES,
+  sleepAt,
+  SLEEP_ORDER,
+  SLEEP_STATES,
+  stateDisplay,
+  trackStateAt,
+  loadReplayData,
+  type Mark,
+  type ReplayData,
+  type RoomDetail,
+  type SleepStatus,
+} from "./data";
 import { ReplayEngine, type ReplayOptions, type ReplayPalette } from "./engine";
 
 const OPTS_KEY = "ops:replay-options";
 const SPEEDS = [0.5, 1, 2, 5, 10, 30, 60, 120];
 const TRAILS = [0, 5, 10, 30, 60, 300];
 const QUICK: { key: string; label: string; range: () => [number, number] }[] = [
-  { key: "1h", label: "近 1 小时", range: () => [Date.now() - 36e5, Date.now()] },
-  { key: "6h", label: "近 6 小时", range: () => [Date.now() - 6 * 36e5, Date.now()] },
-  { key: "24h", label: "近 24 小时", range: () => [Date.now() - 864e5, Date.now()] },
-  { key: "today", label: "今天", range: () => [dayjs().startOf("day").valueOf(), Date.now()] },
-  { key: "yesterday", label: "昨天", range: () => [dayjs().subtract(1, "day").startOf("day").valueOf(), dayjs().startOf("day").valueOf()] },
-  { key: "7d", label: "近 7 天", range: () => [Date.now() - 7 * 864e5, Date.now()] },
+  { key: "1h", label: "近 1 小时", range: () => [platformNow() - 36e5, platformNow()] },
+  { key: "6h", label: "近 6 小时", range: () => [platformNow() - 6 * 36e5, platformNow()] },
+  { key: "24h", label: "近 24 小时", range: () => [platformNow() - 864e5, platformNow()] },
+  { key: "today", label: "今天", range: () => [platformStartOfDay(), platformNow()] },
+  { key: "yesterday", label: "昨天", range: () => [platformStartOfDay(undefined, -1), platformStartOfDay()] },
+  { key: "7d", label: "近 7 天", range: () => [platformNow() - 7 * 864e5, platformNow()] },
 ];
 
 /** 播放时间：只让依赖时间的小组件订阅，播放时不必整页重渲染 */
@@ -80,7 +99,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
   const [opts, setOpts] = useState<ReplayOptions>(loadOpts);
   const optsRef = useRef(opts);
   optsRef.current = opts;
-  const [range, setRange] = useState<[Dayjs, Dayjs]>(() => [dayjs().startOf("day"), dayjs()]);
+  const [range, setRange] = useState<[Dayjs, Dayjs]>(() => [platformWall(platformStartOfDay()), platformWall()]);
   const [detail, setDetail] = useState<RoomDetail | null>(null);
   const [roomError, setRoomError] = useState<string>();
   const [sns, setSns] = useState<string[]>(sn ? [sn] : []);
@@ -109,7 +128,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
       { stage: stage.current!, roomFloor: roomFloor.current!, decor: decor.current!, roomBase: roomBase.current!, roomDyn: roomDyn.current!, tlWrap: tlWrap.current!, tlBase: tlBase.current!, tlOver: tlOver.current!, tip: tip.current! },
       () => optsRef.current,
       { onTime: clock.set, onPlaying: setPlaying, onView: setSpan },
-      [dayjs().startOf("day").valueOf(), Date.now()],
+      [platformStartOfDay(), platformNow()],
       dark && palette ? palette : !!dark,
     );
     engine.current = e;
@@ -134,7 +153,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
     engine.current?.refresh();
   }, [opts]);
 
-  async function query(r: [number, number] = [range[0].valueOf(), range[1].valueOf()], d = detail, list = sns) {
+  async function query(r: [number, number] = [wallToUtc(range[0]), wallToUtc(range[1])], d = detail, list = sns) {
     const [start, end] = r;
     if (!roomId || !d) return;
     if (end <= start) return setMsg({ text: "结束时间要晚于开始时间", err: true });
@@ -157,21 +176,34 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
       engine.current?.setData(res, start, end);
       pt.lap("engine");
       pt.endAfterPaint();
-      setMsg({ text: summary(res, "多人时段的姿态补全中…"), err: res.warnings.length > 0 });
+      const pendingText =
+        load.pending === "both" ? "睡眠状态与多人姿态补全中…" : load.pending === "sleep" ? "睡眠状态加载中…" : load.pending === "frames" ? "多人时段的姿态补全中…" : undefined;
+      setMsg({ text: summary(res, pendingText), err: res.warnings.length > 0 });
       setLoading(false);
+      let latest = res;
+      if (load.sleepReady) {
+        const withSleep = await load.sleepReady;
+        if (id !== queryId.current) return;
+        if (withSleep) {
+          latest = withSleep;
+          setData(withSleep);
+          engine.current?.updateData(withSleep);
+          if (load.pending === "both") setMsg({ text: summary(withSleep, "多人时段的姿态补全中…"), err: withSleep.warnings.length > 0 });
+        }
+      }
       // 从第一份显示出来算起，多人姿态还要等多久
       const pt2 = perfTimer("轨迹回放补全");
       const more = await load.refined;
       if (id !== queryId.current) return;
       pt2.lap("frames");
       if (more) {
+        latest = more;
         setData(more);
         engine.current?.updateData(more);
         pt2.info("tracks", more.tracks.length);
         pt2.endAfterPaint();
       }
-      const final = more ?? res;
-      setMsg({ text: summary(final), err: final.warnings.length > 0 });
+      setMsg({ text: summary(latest), err: latest.warnings.length > 0 });
     } catch (e) {
       if (id === queryId.current) setMsg({ text: e instanceof Error ? e.message : String(e), err: true });
     } finally {
@@ -217,27 +249,38 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
   }, []);
 
   const legend = useMemo(() => {
-    const used = new Set<number>();
-    for (const tr of data?.tracks ?? []) for (const s of tr.postures) used.add(s.p);
-    const keys = used.size ? [...used].sort((a, b) => a - b) : Object.keys(POSTURES).map(Number);
-    return keys.filter((k) => POSTURES[k]);
+    const usedPosture = new Set<number>();
+    const usedSleep = new Set<SleepStatus>();
+    for (const tr of data?.tracks ?? []) {
+      for (const s of tr.postures) {
+        if (s.p === 6 && s.sleep) usedSleep.add(s.sleep);
+        else usedPosture.add(s.p);
+      }
+    }
+    for (const sl of data?.sleepLanes ?? []) {
+      for (const s of sl.segments) usedSleep.add(s.status);
+    }
+    const hasAny = usedPosture.size > 0 || usedSleep.size > 0;
+    const postures = (hasAny ? [...usedPosture].sort((a, b) => a - b) : Object.keys(POSTURES).map(Number)).filter((k) => POSTURES[k]);
+    const sleeps = SLEEP_ORDER.filter((s) => usedSleep.has(s));
+    return { postures, sleeps };
   }, [data]);
 
   if (!roomId) return <Empty style={{ marginTop: 60 }} description="这台设备没有绑定房间，时间回溯按房间查询，绑定房间后才能使用" />;
   if (roomError) return <Empty style={{ marginTop: 60 }} description={`加载房间失败：${roomError}`} />;
 
   const devices = detail?.devices?.filter((d) => d.sn) ?? [];
-  const multiDay = q[1] > q[0] && fmtDate(new Date(q[0])) !== fmtDate(new Date(q[1] - 1));
+  const multiDay = q[1] > q[0] && fmtDate(q[0]) !== fmtDate(q[1] - 1);
   const en = engine.current;
 
   return (
     <div className={`replay${dark ? " dark" : ""}${fill ? " fill" : ""}`}>
       <div className="toolbar">
-        <DatePicker.RangePicker
+        <PlatformDatePicker.RangePicker
           showTime
           value={range}
           allowClear={false}
-          disabledDate={(d) => d.isAfter(dayjs(), "day")}
+          disabledDate={(d) => d.isAfter(platformWall(), "day")}
           onChange={(v) => v?.[0] && v[1] && setRange([v[0], v[1]])}
         />
         <div className="quick">
@@ -246,7 +289,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
               key={x.key}
               onClick={() => {
                 const r = x.range();
-                setRange([dayjs(r[0]), dayjs(r[1])]);
+                setRange([platformWall(r[0]), platformWall(r[1])]);
                 query(r);
               }}
             >
@@ -294,6 +337,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
           </svg>
           <canvas ref={roomBase} />
           <canvas ref={roomDyn} />
+          <StageAlerts clock={clock} data={data} />
           <div className="rp-stage-tools">
             <Tooltip title="自适应" placement="left">
               <Button size="small" icon={<CompressOutlined />} onClick={() => en?.fitRoom()} aria-label="自适应" />
@@ -306,14 +350,27 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
             </Tooltip>
           </div>
           <div className="rp-legend">
-            {legend.map((k) => (
+            {legend.postures.map((k) => (
               <span key={k}>
                 <i style={{ background: POSTURES[k].color }} />
                 {POSTURES[k].text}
               </span>
             ))}
+            {legend.sleeps.length > 0 && (
+              <>
+                {legend.postures.length > 0 && <span className="rp-legend-sep">在床睡眠</span>}
+                {legend.sleeps.map((k) => (
+                  <span key={`s${k}`}>
+                    <i style={{ background: SLEEP_STATES[k].color }} />
+                    {SLEEP_STATES[k].short}
+                  </span>
+                ))}
+              </>
+            )}
           </div>
-          {(!detail || (data && !data.allTs.length && !data.tracks.length)) && <div className="rp-empty">{detail ? "这段时间没有轨迹数据" : "加载房间…"}</div>}
+          {(!detail || (data && !data.allTs.length && !data.tracks.length && !data.sleepLanes.length)) && (
+            <div className="rp-empty">{detail ? "这段时间没有轨迹数据" : "加载房间…"}</div>
+          )}
         </div>
         <aside className="rp-side">
           <h3>当前状态</h3>
@@ -408,7 +465,7 @@ function summary(res: ReplayData, extra?: string) {
 
 function Now({ clock, data }: { clock: Clock; data: ReplayData | null }) {
   const t = useClock(clock);
-  return <span className="rp-now mono">{data ? `${fmt(t)}.${Math.floor((t % 1000) / 100)}` : "--"}</span>;
+  return <span className="rp-now mono">{data ? `${fmt(t)}.${Math.floor((((t % 1000) + 1000) % 1000) / 100)}` : "--"}</span>;
 }
 
 function StatusList({ clock, data }: { clock: Clock; data: ReplayData | null }) {
@@ -416,31 +473,53 @@ function StatusList({ clock, data }: { clock: Clock; data: ReplayData | null }) 
   const status =
     data?.tracks.map((tr) => {
       const s = trackStateAt(tr, t);
-      return { tr, s, pdef: s?.posture != null ? POSTURES[s.posture] : undefined };
+      return { tr, s, pdef: s ? stateDisplay(s.posture, s.sleep) : undefined };
+    }) ?? [];
+  const sleepStatus =
+    data?.sleepLanes.map((sl) => {
+      const st = sleepAt(sl.segments, t);
+      return { sl, sdef: st ? SLEEP_STATES[st] : undefined };
     }) ?? [];
   return (
     <div className="rp-status">
-      {status.length ? (
-        status.map(({ tr, s, pdef }) => (
-          <div key={tr.key} className="rp-st">
-            <i className="rp-dot" style={{ background: tr.color }} />
-            <span className="name" title={tr.label}>
-              {tr.label}
-              {s && s.x != null && s.y != null && (
-                <small className="mono">
-                  {(s.x / 100).toFixed(2)}, {(s.y / 100).toFixed(2)} m{s.stale ? "（最近）" : ""}
-                </small>
-              )}
-            </span>
-            {pdef ? (
-              <span className="rp-tag" style={{ background: pdef.color, opacity: s?.stale ? 0.6 : 1 }}>
-                {pdef.text}
+      {status.length || sleepStatus.length ? (
+        <>
+          {status.map(({ tr, s, pdef }) => (
+            <div key={tr.key} className="rp-st">
+              <i className="rp-dot" style={{ background: tr.color }} />
+              <span className="name" title={tr.label}>
+                {tr.label}
+                {s && s.x != null && s.y != null && (
+                  <small className="mono">
+                    {(s.x / 100).toFixed(2)}, {(s.y / 100).toFixed(2)} m{s.stale ? "（最近）" : ""}
+                  </small>
+                )}
               </span>
-            ) : (
-              <span className={`rp-tag ${s ? "unknown" : "absent"}`}>{s ? "未知姿态" : "不在场"}</span>
-            )}
-          </div>
-        ))
+              {pdef ? (
+                <span className="rp-tag" style={{ background: pdef.color, opacity: s?.stale ? 0.6 : 1 }}>
+                  {pdef.text}
+                </span>
+              ) : (
+                <span className={`rp-tag ${s ? "unknown" : "absent"}`}>{s ? "未知姿态" : "不在场"}</span>
+              )}
+            </div>
+          ))}
+          {sleepStatus.map(({ sl, sdef }) => (
+            <div key={`sl:${sl.sn}`} className="rp-st">
+              <i className="rp-dot" style={{ background: sdef ? sdef.color : "#C9CDDC" }} />
+              <span className="name" title={sl.label}>
+                {sl.label}
+              </span>
+              {sdef ? (
+                <span className="rp-tag" style={{ background: sdef.color }}>
+                  {sdef.short}
+                </span>
+              ) : (
+                <span className="rp-tag absent">无数据</span>
+              )}
+            </div>
+          ))}
+        </>
       ) : (
         <div className="muted small">无目标</div>
       )}
@@ -448,21 +527,54 @@ function StatusList({ clock, data }: { clock: Clock; data: ReplayData | null }) 
   );
 }
 
+/** 平台告警记录在房间画面顶部的实时提示（姿态时间线漏记告警姿态或告警延迟触发时，画面与时间轴仍保持对应） */
+function StageAlerts({ clock, data }: { clock: Clock; data: ReplayData | null }) {
+  const t = useClock(clock);
+  if (!data?.marks.length) return null;
+  const active = activeAlertsAt(data.marks, t);
+  if (!active.length) return null;
+  return (
+    <div className="rp-stage-alerts">
+      {active.map((m, i) => {
+        const hasAlarmPosture = data.tracks.some((tr) => {
+          if (tr.sn !== m.sn) return false;
+          const s = trackStateAt(tr, t);
+          return s?.posture != null && !!POSTURES[s.posture]?.alarm;
+        });
+        return (
+          <span
+            key={`${m.t}:${m.sn}:${i}`}
+            className="rp-stage-alert"
+            style={{ borderColor: m.color }}
+            title="来自平台告警记录（不含目标编号，触发/入库时刻可能与雷达瞬时姿态存在延迟，或姿态时间线未录到对应告警姿态）"
+          >
+            <i style={{ background: m.color }} />
+            <b>平台告警</b>
+            <span>{m.text}</span>
+            <small className="mono">{fmtTime(m.t)}</small>
+            {!hasAlarmPosture && <em className="rp-stage-alert-note">此时未录到对应告警姿态</em>}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 /** 事件列表很长：只有当前事件变化时才更新，而且只重渲染前后两行 */
 function MarkList({ clock, data, multiDay, onGoto }: { clock: Clock; data: ReplayData | null; multiDay: boolean; onGoto: (t: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  // 当前 = 已经发生的最后一条（跳到事件时正好落在事件时刻，见 engine.jumpMark）
-  const markIndex = useSyncExternalStore(clock.subscribe, () => (data ? lowerBound(data.marks, clock.get() + 1, (m) => m.t) - 1 : -1));
+  const scrollIdx = useSyncExternalStore(clock.subscribe, () => (data ? markFocusAt(data.marks, clock.get()).scrollIdx : -1));
+  const activeIdx = useSyncExternalStore(clock.subscribe, () => (data ? markFocusAt(data.marks, clock.get()).activeIdx : -1));
   const goto = useRef(onGoto);
   goto.current = onGoto;
   const onClick = useCallback((t: number) => goto.current(t), []);
   useEffect(() => {
-    ref.current?.querySelector(".rp-mark.current")?.scrollIntoView({ block: "nearest" });
-  }, [markIndex]);
+    ref.current?.querySelector(".rp-mark.current, .rp-mark.recent")?.scrollIntoView({ block: "nearest" });
+  }, [scrollIdx]);
   return (
     <div className="rp-marks" ref={ref}>
       {data?.marks.length ? (
-        data.marks.map((m, i) => <MarkItem key={i} m={m} current={i === markIndex} multiDay={multiDay} onClick={onClick} />)
+        data.marks.map((m, i) => <MarkItem key={i} m={m} current={i === activeIdx} recent={activeIdx < 0 && i === scrollIdx} multiDay={multiDay} onClick={onClick} />)
       ) : (
         <div className="muted small">无事件</div>
       )}
@@ -470,12 +582,31 @@ function MarkList({ clock, data, multiDay, onGoto }: { clock: Clock; data: Repla
   );
 }
 
-const MarkItem = memo(function MarkItem({ m, current, multiDay, onClick }: { m: Mark; current: boolean; multiDay: boolean; onClick: (t: number) => void }) {
+const MarkItem = memo(function MarkItem({
+  m,
+  current,
+  recent,
+  multiDay,
+  onClick,
+}: {
+  m: Mark;
+  current: boolean;
+  recent: boolean;
+  multiDay: boolean;
+  onClick: (t: number) => void;
+}) {
   return (
-    <button className={`rp-mark${m.alarm ? " alarm" : ""}${current ? " current" : ""}`} onClick={() => onClick(m.t)}>
+    <button
+      className={`rp-mark${m.alarm ? " alarm" : ""}${current ? " current" : ""}${recent ? " recent" : ""}`}
+      title={m.source === "alert" ? "平台告警记录（不含目标编号，触发/入库时刻可能与瞬时姿态有延迟）" : undefined}
+      onClick={() => onClick(m.t)}
+    >
       <i className="rp-dot" style={{ background: m.color }} />
-      <span className="mono">{multiDay ? fmt(m.t).slice(5) : fmtTime(new Date(m.t))}</span>
-      <span className="txt">{m.text}</span>
+      <span className="mono">{multiDay ? fmt(m.t).slice(5) : fmtTime(m.t)}</span>
+      <span className="txt">
+        {m.text}
+        {m.source === "alert" && <em className="rp-mark-src">平台告警</em>}
+      </span>
     </button>
   );
 });

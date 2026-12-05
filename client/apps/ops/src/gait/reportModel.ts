@@ -1,3 +1,4 @@
+import { parsePlatformTime, platformNow } from "@radar/core";
 import type { ByFoot, GaitReport, Range } from "../api/gait";
 import type { GaitSensor } from "../api/gait";
 
@@ -248,9 +249,9 @@ const FRESH_MS = 30 * 60_000;
  * 其中 23 台列表里连活动时间都没有）。所以显示在线的还要看最后活动时间，活动已经过期的单独标出来，不算在线。
  * 传感器经手机蓝牙上传，不接实时数据判断。
  */
-export function sensorLink(d: Pick<GaitSensor, "isOnline" | "lastActivityTime">, now = Date.now()): SensorLink {
+export function sensorLink(d: Pick<GaitSensor, "isOnline" | "lastActivityTime">, now = platformNow()): SensorLink {
   if (!d.isOnline) return "offline";
-  const t = d.lastActivityTime ? Date.parse(d.lastActivityTime.replace(" ", "T")) : NaN;
+  const t = d.lastActivityTime ? parsePlatformTime(d.lastActivityTime) : NaN;
   return Number.isFinite(t) && now - t <= FRESH_MS ? "online" : "stale";
 }
 

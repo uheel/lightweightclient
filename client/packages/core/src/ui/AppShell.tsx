@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { Badge, Dropdown, type MenuProps } from "antd";
-import { DownOutlined } from "@ant-design/icons";
+import { CloudServerOutlined, DownOutlined } from "@ant-design/icons";
+import { serverDisplayName } from "../server";
+import { session } from "../session";
 import { WindowControls } from "./WindowControls";
 import { useUpdater } from "./UpdateMenu";
 import "./AppShell.css";
@@ -50,12 +52,30 @@ export function AppShell<K extends string>({
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  // 版本号和检查更新统一加在用户菜单里（放在"退出登录"之前），两个客户端不用各自处理
+  // 当前服务器、版本号和检查更新统一加在用户菜单里（放在"退出登录"之前），两个客户端不用各自处理
   const updater = useUpdater();
+  const server = session.get()?.server;
+  const extra: NonNullable<MenuProps["items"]> = [
+    ...(server
+      ? [
+          {
+            key: "__server",
+            icon: <CloudServerOutlined />,
+            label: <span title={server}>服务器 {serverDisplayName(server)}</span>,
+            disabled: true,
+          },
+        ]
+      : []),
+    ...(updater.menu ?? []),
+  ];
   const items = [...(user.menu ?? [])];
   const at = items.findIndex((i) => i?.key === "logout");
-  items.splice(at < 0 ? items.length : at, 0, ...(updater.menu ?? []), { type: "divider" });
-  const menu = updater.menu?.length ? items : user.menu;
+  if (extra.length) {
+    const insertAt = at < 0 ? items.length : at;
+    const prevIsDivider = insertAt > 0 && items[insertAt - 1]?.type === "divider";
+    items.splice(insertAt, 0, ...(prevIsDivider ? [] : [{ type: "divider" as const }]), ...extra, { type: "divider" });
+  }
+  const menu = extra.length ? items : user.menu;
 
   return (
     <div className="shell">

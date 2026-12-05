@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { App, AutoComplete, Button, DatePicker, Input, Segmented, Table, Tag } from "antd";
+import { App, AutoComplete, Button, Input, Segmented, Table, Tag } from "antd";
 import type { TableColumnsType } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
-import dayjs, { type Dayjs } from "dayjs";
-import { formatBytes, perfLog, perfTimer } from "@radar/core";
+import type { Dayjs } from "dayjs";
+import { formatBytes, isAbortError, perfLog, perfTimer, PlatformDatePicker, platformWall } from "@radar/core";
 import { getAllDeviceLogs, type DeviceLog } from "../api/device";
 
 const FMT = "YYYY-MM-DD HH:mm:ss";
@@ -18,11 +18,11 @@ const DIRECTIONS = [
 ];
 
 const PRESETS: { label: string; value: () => [Dayjs, Dayjs] }[] = [
-  { label: "最近 1 小时", value: () => [dayjs().subtract(1, "hour"), dayjs()] },
-  { label: "最近 6 小时", value: () => [dayjs().subtract(6, "hour"), dayjs()] },
-  { label: "今天", value: () => [dayjs().startOf("day"), dayjs().endOf("day")] },
-  { label: "昨天", value: () => [dayjs().subtract(1, "day").startOf("day"), dayjs().subtract(1, "day").endOf("day")] },
-  { label: "最近 3 天", value: () => [dayjs().subtract(2, "day").startOf("day"), dayjs().endOf("day")] },
+  { label: "最近 1 小时", value: () => [platformWall().subtract(1, "hour"), platformWall()] },
+  { label: "最近 6 小时", value: () => [platformWall().subtract(6, "hour"), platformWall()] },
+  { label: "今天", value: () => [platformWall().startOf("day"), platformWall().endOf("day")] },
+  { label: "昨天", value: () => [platformWall().subtract(1, "day").startOf("day"), platformWall().subtract(1, "day").endOf("day")] },
+  { label: "最近 3 天", value: () => [platformWall().subtract(2, "day").startOf("day"), platformWall().endOf("day")] },
 ];
 
 /**
@@ -79,7 +79,7 @@ export default function LogTable({ sn }: { sn: string }) {
   const [command, setCommand] = useState<string>();
   const [direction, setDirection] = useState(0);
   const [keyword, setKeyword] = useState("");
-  const [range, setRange] = useState<[Dayjs, Dayjs]>([dayjs().startOf("day"), dayjs().endOf("day")]);
+  const [range, setRange] = useState<[Dayjs, Dayjs]>(() => [platformWall().startOf("day"), platformWall().endOf("day")]);
   const [query, setQuery] = useState<Query>({ direction: 0, range, current: 1, pageSize: 50 });
   /** 时间范围内取回的全部日志（未筛选），以及是否被截断 */
   const [all, setAll] = useState<{ key: string; list: DeviceLog[]; truncated: boolean }>();
@@ -93,14 +93,19 @@ export default function LogTable({ sn }: { sn: string }) {
   const to = query.range[1].format(FMT);
   const key = `${sn}|${from}|${to}#${tick}`;
 
+  const loadAcRef = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
     // 换筛选条件、翻页时复用已取回的日志，只有设备或时间范围变了、或点刷新才重新取
     if (allRef.current?.key === key) return;
+    loadAcRef.current?.abort();
+    const ac = new AbortController();
+    loadAcRef.current = ac;
     setLoading(true);
     const pt = perfTimer("通信日志");
     try {
       // 各页并发取（Tauri 里在 Rust 层），比逐页顺序取快一倍左右
-      const { list, total, perf } = await getAllDeviceLogs({ sn, range: [from, to], pageSize: FETCH_PAGE, max: FETCH_MAX });
+      const { list, total, perf } = await getAllDeviceLogs({ sn, range: [from, to], pageSize: FETCH_PAGE, max: FETCH_MAX, signal: ac.signal });
+      if (ac.signal.aborted) return;
       pt.lap("fetch");
       pt.info("pages", perf?.pages ?? 1);
       pt.info("rows", list.length);
@@ -109,14 +114,16 @@ export default function LogTable({ sn }: { sn: string }) {
       setAll({ key, list, truncated: total > list.length });
       pt.endAfterPaint();
     } catch (e) {
+      if (ac.signal.aborted || isAbortError(e)) return;
       message.error(`查询日志失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      setLoading(false);
+      if (loadAcRef.current === ac) setLoading(false);
     }
   }, [sn, from, to, key, message]);
 
   useEffect(() => {
     load();
+    return () => loadAcRef.current?.abort();
   }, [load]);
 
   const matched = useMemo(() => {
@@ -151,7 +158,7 @@ export default function LogTable({ sn }: { sn: string }) {
   return (
     <div className="detail-body">
       <div className="toolbar">
-        <DatePicker.RangePicker
+        <PlatformDatePicker.RangePicker
           showTime
           value={range}
           presets={PRESETS.map((p) => ({ label: p.label, value: p.value() }))}

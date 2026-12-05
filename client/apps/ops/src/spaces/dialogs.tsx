@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, App, DatePicker, Input, InputNumber, Modal, Progress, Segmented, Select, Space, Spin } from "antd";
-import dayjs, { type Dayjs } from "dayjs";
-import { session } from "@radar/core";
+import { Alert, App, Input, InputNumber, Modal, Segmented, Select, Space, Spin } from "antd";
+import type { Dayjs } from "dayjs";
+import { PlatformDatePicker, platformWall } from "@radar/core";
 import { checkIn, getAllBeds, getMembers, type MemberRow } from "../api/member";
 import { syncAfter } from "../members/deviceSync";
-import { getRoomDesign, radarElements, roomSize, type Room, type RoomDesign } from "../api/room";
-import { createFloor, createRoom, type Building, type Floor } from "../api/space";
-import { pool } from "../scenes/plan";
-import { bedLabel, defaultRoomRange, expandNames, FLOOR_FORMATS, floorLabel, type FloorFormat } from "./names";
+import { createFloor, type Building, type Floor } from "../api/space";
+import { FLOOR_FORMATS, floorLabel, type FloorFormat } from "./names";
 import type { Tally } from "./model";
+
+export { default as AddRoomsDialog, type AddRoomsTarget } from "./AddRoomsDialog";
+export { default as BatchDeleteDialog, type BatchDeleteTarget } from "./BatchDeleteDialog";
+export { default as BedSortDialog } from "./BedSortDialog";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -204,200 +206,6 @@ export function AddFloorsDialog({ building, floors, onClose, onDone }: { buildin
   );
 }
 
-// ---------- 批量加房间 ----------
-
-type Job = { name: string; status: "wait" | "run" | "ok" | "fail"; error?: string };
-
-/**
- * 批量加房间：房号写范围（301-310）或逐个列出，每间几张床、多大；也可以照着已有的一间房布置（家具、区域、雷达位置都拷过去，不拷设备）。
- * 客户端不暴露户型：房间都挂在机构的共用空白户型上。
- */
-export function AddRoomsDialog({
-  target,
-  rooms,
-  roomLabel,
-  onClose,
-  onDone,
-}: {
-  target?: { building: Building; floor: Floor; existing: Room[] };
-  /** 机构里所有房间，用来选"照着哪间布置" */
-  rooms: Room[];
-  roomLabel: (r: Room) => string;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [names, setNames] = useState("");
-  const [beds, setBeds] = useState(1);
-  const [width, setWidth] = useState(4);
-  const [long, setLong] = useState(4);
-  const [copyFrom, setCopyFrom] = useState<string>();
-  const [src, setSrc] = useState<{ design?: RoomDesign; loading?: boolean; error?: string }>({});
-  const [jobs, setJobs] = useState<Job[]>();
-
-  // 打开时（换了楼层）才重置；建完后列表刷新会换掉 target 对象，不能因此清掉结果
-  const floorId = target?.floor.id;
-  useEffect(() => {
-    if (!target) return;
-    setNames(target.existing.length ? "" : defaultRoomRange(target.floor.floorNumber));
-    setJobs(undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [floorId]);
-
-  useEffect(() => {
-    if (!copyFrom) return setSrc({});
-    let alive = true;
-    setSrc({ loading: true });
-    getRoomDesign(copyFrom).then(
-      (design) => alive && setSrc({ design }),
-      (e) => alive && setSrc({ error: errText(e) }),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [copyFrom]);
-
-  const list = useMemo(() => expandNames(names), [names]);
-  const have = useMemo(() => new Set(target?.existing.map((r) => r.roomName)), [target]);
-  const todo = list.filter((n) => !have.has(n) && n.length <= 32);
-  const srcRoom = copyFrom ? rooms.find((r) => r.id === copyFrom) : undefined;
-  const srcSize = src.design?.roomStyle ? roomSize(src.design, srcRoom) : undefined;
-  const srcRadars = radarElements(src.design).length;
-  const srcThings = (src.design?.elements ?? []).filter((e) => e.type !== 3).length;
-  const running = jobs?.some((j) => j.status === "wait" || j.status === "run");
-  const finished = jobs && !running;
-
-  async function run() {
-    if (!target) return;
-    const org = session.get()?.orgId ?? "";
-    const js: Job[] = todo.map((name) => ({ name, status: "wait" }));
-    setJobs(js);
-    const set = (i: number, j: Partial<Job>) => setJobs((cur) => cur?.map((x, k) => (k === i ? { ...x, ...j } : x)));
-    // 先建第一间（顺便确认共用户型存在），其余 3 个并发
-    const one = async (name: string, i: number) => {
-      set(i, { status: "run" });
-      try {
-        await createRoom(org, {
-          buildingId: target.building.id,
-          floorId: target.floor.id,
-          roomName: name,
-          width: srcSize ? srcSize.width / 100 : width,
-          long: srcSize ? srcSize.height / 100 : long,
-          copyFrom: src.design?.roomStyle ? copyFrom : undefined,
-          beds: Array.from({ length: beds }, (_, k) => bedLabel(name, k + 1)),
-        });
-        set(i, { status: "ok" });
-      } catch (e) {
-        set(i, { status: "fail", error: errText(e) });
-      }
-    };
-    if (todo.length) await one(todo[0]!, 0);
-    await pool(todo.slice(1), 3, (name, i) => one(name, i + 1));
-    onDone();
-  }
-
-  const done = jobs?.filter((j) => j.status === "ok").length ?? 0;
-  const failed = jobs?.filter((j) => j.status === "fail") ?? [];
-
-  return (
-    <Modal
-      open={!!target}
-      width={560}
-      title={target ? `在 ${target.building.buildingName} › ${target.floor.floorName} 加房间` : ""}
-      okText={finished ? "完成" : `建 ${todo.length} 间房${beds ? `、${todo.length * beds} 张床` : ""}`}
-      okButtonProps={{ disabled: !finished && (!todo.length || src.loading || running) }}
-      cancelButtonProps={{ disabled: running, style: finished ? { display: "none" } : undefined }}
-      confirmLoading={running}
-      closable={!running}
-      maskClosable={!running}
-      onOk={finished ? onClose : run}
-      onCancel={() => !running && onClose()}
-      destroyOnHidden
-    >
-      {jobs ? (
-        <div className="space-form">
-          <Progress className="space-span" percent={Math.round(((done + failed.length) / Math.max(1, jobs.length)) * 100)} success={{ percent: Math.round((done / Math.max(1, jobs.length)) * 100) }} />
-          <div className="muted space-span">
-            已建 {done} / {jobs.length} 间{failed.length > 0 && `，${failed.length} 间失败`}
-          </div>
-          {failed.length > 0 && (
-            <Alert
-              className="space-span"
-              type="error"
-              message="这些房间没建成"
-              description={
-                <ul className="space-fails">
-                  {failed.map((j) => (
-                    <li key={j.name}>
-                      <b>{j.name}</b>：{j.error}
-                    </li>
-                  ))}
-                </ul>
-              }
-            />
-          )}
-        </div>
-      ) : (
-        <div className="space-form">
-          <label>房间名</label>
-          <div>
-            <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder="301-310，或者 301 302 活动室" value={names} onChange={(e) => setNames(e.target.value)} autoFocus />
-            <div className="muted small">范围用"-"，多个用空格或逗号分开</div>
-          </div>
-          <label>每间床位</label>
-          <Space>
-            <InputNumber min={0} max={20} value={beds} onChange={(v) => v !== null && setBeds(v)} style={{ width: 80 }} />
-            <span className="muted small">{beds > 0 && list[0] ? `床位名如 ${bedLabel(list[0], 1)}` : "先不建床位"}</span>
-          </Space>
-          <label>布置</label>
-          <Select
-            allowClear
-            showSearch
-            placeholder="空白房间"
-            value={copyFrom}
-            onChange={setCopyFrom}
-            optionFilterProp="label"
-            options={rooms.map((r) => ({ value: r.id, label: `照着 ${roomLabel(r)}` }))}
-          />
-          <label>尺寸</label>
-          {copyFrom ? (
-            <div className="muted">
-              {src.loading ? (
-                <Spin size="small" />
-              ) : src.error ? (
-                <span className="err-text">布置读不到：{src.error}</span>
-              ) : srcSize ? (
-                <>
-                  {srcSize.width / 100} × {srcSize.height / 100} m，跟着这间房；拷过去{[srcThings > 0 && `${srcThings} 件家具`, srcRadars > 0 && `${srcRadars} 个雷达位置和区域（不拷设备）`].filter(Boolean).join("、") || "空白布置"}
-                </>
-              ) : (
-                "这间房还没有布置，会建成空白房间"
-              )}
-            </div>
-          ) : (
-            <Space>
-              宽
-              <InputNumber min={1} max={50} step={0.1} value={width} onChange={(v) => v !== null && setWidth(v)} style={{ width: 80 }} />
-              长
-              <InputNumber min={1} max={50} step={0.1} value={long} onChange={(v) => v !== null && setLong(v)} style={{ width: 80 }} />
-              <span className="muted small">米</span>
-            </Space>
-          )}
-          <label>预览</label>
-          <div className="space-preview">
-            {list.length === 0 && <span className="muted">还没填房间名</span>}
-            {list.slice(0, 120).map((n) => (
-              <span key={n} className={have.has(n) || n.length > 32 ? "skip" : ""} title={have.has(n) ? "这层已经有了，跳过" : n.length > 32 ? "超过 32 个字" : undefined}>
-                {n}
-              </span>
-            ))}
-            {list.length > 120 && <span className="muted">… 共 {list.length} 间</span>}
-          </div>
-        </div>
-      )}
-    </Modal>
-  );
-}
-
 // ---------- 从床位办入住 ----------
 
 /** 空床上直接办入住：选一位还没入住的长者（入住状态以床位一侧为准，打开时现取长者和床位） */
@@ -405,13 +213,13 @@ export function BedCheckInDialog({ bed, place, onClose, onDone }: { bed?: { id: 
   const { message } = App.useApp();
   const [list, setList] = useState<MemberRow[]>();
   const [memberId, setMemberId] = useState<string>();
-  const [date, setDate] = useState<Dayjs>(dayjs());
+  const [date, setDate] = useState<Dayjs>(() => platformWall());
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!bed) return;
     setMemberId(undefined);
-    setDate(dayjs());
+    setDate(platformWall());
     setList(undefined);
     let alive = true;
     Promise.all([getMembers(), getAllBeds()]).then(
@@ -459,7 +267,7 @@ export function BedCheckInDialog({ bed, place, onClose, onDone }: { bed?: { id: 
           options={list?.map((m) => ({ value: m.id, label: [m.realName, m.age ? `${m.age} 岁` : "", m.phoneNumber].filter(Boolean).join(" · ") }))}
         />
         <label>入住日期</label>
-        <DatePicker value={date} onChange={(d) => d && setDate(d)} allowClear={false} />
+        <PlatformDatePicker value={date} onChange={(d) => d && setDate(d)} allowClear={false} />
       </div>
     </Modal>
   );

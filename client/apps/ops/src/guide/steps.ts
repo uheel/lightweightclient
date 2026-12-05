@@ -1,4 +1,4 @@
-import { deviceLink } from "@radar/core";
+import { ApiError, deviceLink, isAbortError, platformNow } from "@radar/core";
 import { getDeviceReport, getRadars, getStoredProperties, isSlim, type DeviceReport, type Radar, type StoredProperty } from "../api/device";
 import { getRoomDesign, radarElements, type Room, type RoomDesign } from "../api/room";
 import { getDeviceScenes, type Scene } from "../api/scene";
@@ -77,8 +77,14 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** 机构不大时进来就做完整检查；大机构只在打开清单时做 */
 export const isSmallOrg = (d: Pick<GuideData, "rooms" | "radars">) => d.rooms.length <= 150 && d.radars.length <= 80;
 
-export async function loadGuideData(full: boolean | ((d: GuideData) => boolean), onProgress?: (done: number, total: number) => void): Promise<GuideData> {
-  const [spaces, radars] = await Promise.all([getSpaces(), getRadars()]);
+export async function loadGuideData(
+  full: boolean | ((d: GuideData) => boolean),
+  onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<GuideData> {
+  const low = { priority: "low" as const, signal };
+  const [spaces, radars] = await Promise.all([getSpaces(low), getRadars(low)]);
+  if (signal?.aborted) throw new ApiError("请求已取消", undefined, true);
   const data: GuideData = { ...spaces, radars };
   if (!(typeof full === "function" ? full(data) : full)) return data;
 
@@ -94,27 +100,33 @@ export async function loadGuideData(full: boolean | ((d: GuideData) => boolean),
   const values = new Map<string, Record<string, StoredProperty>>();
   const scenes = new Map<string, Scene[]>();
   const reports = new Map<string, DeviceReport>();
-  // 所有请求共用一个并发池，最多同时 2 个：这是后台检查，Rust 层一共 6 个连接名额，要给页面上的请求留出 4 个，
-  // 不然几十上百个检查请求排在前面，切到哪个页面都要等它们跑完
+  // 所有后台检查都走 low 优先级 + 可取消，且配合 http.ts 调度器，不会抢占页面正常交互的连接与 IPC 通道
   const jobs: (() => Promise<void>)[] = [
     ...spaces.rooms.map((r) => async () => {
       try {
-        designs.set(r.id, { design: await getRoomDesign(r.id) });
+        designs.set(r.id, { design: await getRoomDesign(r.id, low) });
       } catch (e) {
+        if (signal?.aborted || isAbortError(e)) return;
         designs.set(r.id, { error: errText(e) });
       }
     }),
     ...active.map((d) => async () => {
-      reports.set(d.sn, await getDeviceReport(d.sn, d.deviceType).catch(() => ({})));
+      reports.set(d.sn, await getDeviceReport(d.sn, d.deviceType, undefined, { ...low, background: true }).catch(() => ({})));
     }),
-    ...bound.map((d) => async () => void scenes.set(d.id, await getDeviceScenes(d.id).catch(() => []))),
-    ...zoned.map((d) => async () => void values.set(d.sn, await getStoredProperties(d.sn).catch(() => ({})))),
+    ...bound.map((d) => async () => void scenes.set(d.id, await getDeviceScenes(d.id, low).catch(() => []))),
+    ...zoned.map((d) => async () => void values.set(d.sn, await getStoredProperties(d.sn, low).catch(() => ({})))),
   ];
-  await pool(jobs, 2, async (job) => {
-    await job();
-    tick();
-  });
-  data.heavy = { designs, values, scenes, reports, at: Date.now() };
+  await pool(
+    jobs,
+    2,
+    async (job) => {
+      await job();
+      if (!signal?.aborted) tick();
+    },
+    signal,
+  );
+  if (signal?.aborted) throw new ApiError("请求已取消", undefined, true);
+  data.heavy = { designs, values, scenes, reports, at: platformNow() };
   return data;
 }
 
@@ -143,7 +155,7 @@ function roomReports(data: GuideData, withScenes: boolean): RoomReport[] {
   });
 }
 
-export function computeSteps(data: GuideData, now = Date.now()): Step[] {
+export function computeSteps(data: GuideData, now = platformNow()): Step[] {
   const { buildings, floors, rooms, beds, radars, heavy } = data;
   const active = radars.filter((d) => !d.isDisabled);
   const bound = active.filter((d) => d.roomId);
@@ -154,7 +166,7 @@ export function computeSteps(data: GuideData, now = Date.now()): Step[] {
   // 1 建楼宇
   const s1 = ((): Step => {
     const base = { key: "spaces" as const, title: "建楼宇", why: "雷达、床位、长者都挂在房间上，先把楼栋 → 楼层 → 房间 → 床位建好。", action: { label: "去楼宇", target: { nav: "spaces" as const } } };
-    const hint = "楼宇页点“新建楼栋”，再批量加楼层、批量加房间（写 301-310 这样的范围，可以顺便加床位）";
+    const hint = "楼宇页点“新建楼栋”，再批量加楼层、批量加房间（支持编号规则、跳过含 4 和多规格分组，可以顺便加床位）";
     if (!rooms.length) return { ...base, status: buildings.length ? "doing" : "todo", summary: buildings.length ? `${buildings.length} 栋楼，还没有房间` : "还没有楼栋", items: [{ text: hint, tip: true }] };
     if (!beds.length) return { ...base, status: "doing", summary: `${rooms.length} 间房，还没有床位`, items: [{ text: "在楼宇页点开房间加床位，批量加房间时也能每间带几张床", tip: true }] };
     const noBed = rooms.filter((r) => !bedsOf.has(r.id));

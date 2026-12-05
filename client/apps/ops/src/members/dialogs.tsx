@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { App, DatePicker, Form, Input, InputNumber, Modal, Select } from "antd";
-import dayjs, { type Dayjs } from "dayjs";
+import { App, Form, Input, InputNumber, Modal, Select } from "antd";
+import type { Dayjs } from "dayjs";
+import { PlatformDatePicker, platformWall, wallFromString } from "@radar/core";
 import {
   adjustBed,
   checkIn,
@@ -107,7 +108,7 @@ export function MemberFormDialog({
   useEffect(() => {
     if (!open) return;
     form.resetFields();
-    if (!memberId) return form.setFieldsValue({ checkInDate: dayjs() });
+    if (!memberId) return form.setFieldsValue({ checkInDate: platformWall() });
     setLoading(true);
     getMemberDetail(memberId).then(
       (d) => {
@@ -117,7 +118,7 @@ export function MemberFormDialog({
           phoneNumber: (d.phoneNumber as string) ?? "",
           gender: d.gender as number | undefined,
           age: d.age as number | undefined,
-          birthDate: d.birthDate ? dayjs(d.birthDate as string) : undefined,
+          birthDate: d.birthDate ? wallFromString(d.birthDate as string) : undefined,
           idType: d.idType !== undefined ? Number(d.idType) : undefined,
           idNumber: d.idNumber as string | undefined,
           memberType: d.memberType !== undefined ? Number(d.memberType) : undefined,
@@ -159,7 +160,7 @@ export function MemberFormDialog({
       }
       if (v.bedId) {
         try {
-          await checkIn(id, v.bedId, (v.checkInDate ?? dayjs()).format("YYYY-MM-DD"));
+          await checkIn(id, v.bedId, (v.checkInDate ?? platformWall()).format("YYYY-MM-DD"));
         } catch (e) {
           message.warning(`已建档，但入住失败：${errText(e)}`);
           onSaved(id);
@@ -199,7 +200,7 @@ export function MemberFormDialog({
           <InputNumber min={0} max={130} style={{ width: "100%" }} />
         </Form.Item>
         <Form.Item name="birthDate" label="出生日期">
-          <DatePicker style={{ width: "100%" }} />
+          <PlatformDatePicker style={{ width: "100%" }} />
         </Form.Item>
         <Form.Item name="memberType" label="老人分类">
           <Select allowClear options={codeOpts(dicts.memberTypes)} />
@@ -225,7 +226,7 @@ export function MemberFormDialog({
               <Select allowClear showSearch optionFilterProp="label" placeholder="选一张空床" options={freeBedOptions(beds)} />
             </Form.Item>
             <Form.Item name="checkInDate" label="入住日期">
-              <DatePicker style={{ width: "100%" }} disabled={!bedId} />
+              <PlatformDatePicker style={{ width: "100%" }} disabled={!bedId} />
             </Form.Item>
           </>
         )}
@@ -248,12 +249,12 @@ export function BedDialog({
 }) {
   const { message } = App.useApp();
   const [bedId, setBedId] = useState<string>();
-  const [date, setDate] = useState<Dayjs>(dayjs());
+  const [date, setDate] = useState<Dayjs>(() => platformWall());
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     setBedId(undefined);
-    setDate(dayjs());
+    setDate(platformWall());
     setNote("");
   }, [target]);
   const options = useMemo(() => freeBedOptions(beds, target?.current?.bedId), [beds, target]);
@@ -297,7 +298,7 @@ export function BedDialog({
         ) : (
           <>
             <label>入住日期</label>
-            <DatePicker value={date} onChange={(d) => d && setDate(d)} allowClear={false} />
+            <PlatformDatePicker value={date} onChange={(d) => d && setDate(d)} allowClear={false} />
           </>
         )}
       </div>

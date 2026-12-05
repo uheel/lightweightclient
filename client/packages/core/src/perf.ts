@@ -28,7 +28,7 @@ export function perfLog(rec: Omit<PerfRecord, "at">) {
   const parts = [`[perf] ${r.label}`, `total=${r.total}ms`, ...Object.entries(r.stages).map(([k, v]) => `${k}=${v}`), ...Object.entries(r.info ?? {}).map(([k, v]) => `${k}=${v}`)];
   const line = parts.join(" ");
   console.info(line);
-  if ("__TAURI_INTERNALS__" in window) invoke("perf_log", { line }).catch(() => {});
+  if (import.meta.env.DEV && "__TAURI_INTERNALS__" in window) invoke("perf_log", { line }).catch(() => {});
 }
 
 /** 分阶段计时：lap(name) 记下距上一次 lap 的耗时，end() 输出一条记录 */

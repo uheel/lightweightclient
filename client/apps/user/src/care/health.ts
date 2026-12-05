@@ -1,4 +1,4 @@
-import { api } from "@radar/core";
+import { api, formatPlatformDateTime, formatPlatformHM, parsePlatformTime, platformNow } from "@radar/core";
 import type { CareAlert } from "./api";
 import { byBed } from "./devices";
 
@@ -66,16 +66,11 @@ export function stageMinutesOf(r: SleepReport, codes: Record<number, StageKey>):
 export function derivedTimes(r: SleepReport, codes: Record<number, StageKey>) {
   const segs = [...(r.sleepDetails ?? [])].sort((a, b) => a.startTime - b.startTime);
   const asleep = segs.filter((s) => ["deep", "light", "rem"].includes(codes[s.status]));
-  const fmt = (t?: number) => (t === undefined ? undefined : new Date(t));
   return {
-    fallAsleep: r.fallAsleepTime ? hm(r.fallAsleepTime) : asleep.length ? hmOf(fmt(asleep[0].startTime)!) : "—",
-    wakeUp: r.wakeUpTime ? hm(r.wakeUpTime) : asleep.length ? hmOf(fmt(asleep[asleep.length - 1].endTime)!) : "—",
+    fallAsleep: r.fallAsleepTime ? hm(r.fallAsleepTime) : asleep.length ? formatPlatformHM(asleep[0].startTime) : "—",
+    wakeUp: r.wakeUpTime ? hm(r.wakeUpTime) : asleep.length ? formatPlatformHM(asleep[asleep.length - 1].endTime) : "—",
     leaveBedCount: r.leaveBedCount ?? (segs.length ? segs.filter((s) => codes[s.status] === "leave").length : undefined),
   };
-}
-
-function hmOf(d: Date) {
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 export interface SleepSegment {
@@ -197,18 +192,14 @@ export interface VitalPoint {
  * 取样时刻正好没有记录时整分钟丢掉。只在设备原始记录查不到时兜底用，见 getDeviceVitals。
  */
 export async function getVitalMinutes(memberId: string, start: number, end: number): Promise<VitalPoint[]> {
-  const f = (t: number) => {
-    const d = new Date(t);
-    const p = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:00`;
-  };
+  const f = (t: number) => `${formatPlatformDateTime(t).slice(0, 16)}:00`;
   const r = await api.get<{ minuteAt: string; heartRateAverage?: number; respiratoryRateAverage?: number }[]>(
     "/api/member/data/radar-vital-minute-pages",
     { params: { current: 1, pageSize: 1500 }, filter: { memberId, minuteAt: `${f(start)},${f(end)}` } },
   );
   return (r.data ?? [])
     .map((x) => ({
-      t: Date.parse(x.minuteAt.replace(" ", "T")),
+      t: parsePlatformTime(x.minuteAt),
       hr: x.heartRateAverage && x.heartRateAverage > 0 ? x.heartRateAverage : undefined,
       rr: x.respiratoryRateAverage && x.respiratoryRateAverage > 0 ? x.respiratoryRateAverage : undefined,
     }))
@@ -234,16 +225,11 @@ export interface PostureSeg {
 const MAX_TARGETS = 6;
 
 export async function getPostureTimeline(sns: string[], start: number, end: number): Promise<PostureSeg[]> {
-  const fmt = (t: number) => {
-    const d = new Date(t);
-    const p = (n: number) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-  };
   const jobs = sns.flatMap((sn) =>
     Array.from({ length: MAX_TARGETS }, (_, i) =>
       api
         .get<{ segments?: { posture: number; userId: number; startAt: string; endAt: string }[] }>("/api/device/human-position/posture-timeline", {
-          params: { sn, startAt: fmt(start), endAt: fmt(end), userId: i + 1 },
+          params: { sn, startAt: formatPlatformDateTime(start), endAt: formatPlatformDateTime(end), userId: i + 1 },
         })
         .then((r) => (r.data?.segments ?? []).map((s) => ({ ...s, sn })))
         .catch(() => []),
@@ -251,7 +237,7 @@ export async function getPostureTimeline(sns: string[], start: number, end: numb
   );
   const all = (await Promise.all(jobs)).flat();
   return all
-    .map((s) => ({ sn: s.sn, userId: s.userId, posture: s.posture, start: Date.parse(s.startAt.replace(" ", "T")), end: Date.parse(s.endAt.replace(" ", "T")) }))
+    .map((s) => ({ sn: s.sn, userId: s.userId, posture: s.posture, start: parsePlatformTime(s.startAt), end: parsePlatformTime(s.endAt) }))
     .filter((s) => !Number.isNaN(s.start) && !Number.isNaN(s.end) && s.end > s.start);
 }
 
@@ -464,7 +450,7 @@ export function getOrgSleepReports(
 /** 报告监测范围的结束时间：最后一个睡眠分段的结束与起床时间中较晚者（通常约 08:00） */
 export function reportCoverEnd(r: SleepReport): number | undefined {
   const segEnd = r.sleepDetails?.length ? Math.max(...r.sleepDetails.map((s) => s.endTime)) : undefined;
-  const up = r.getUpTime ? Date.parse(r.getUpTime.replace(" ", "T")) : undefined;
+  const up = r.getUpTime ? parsePlatformTime(r.getUpTime) : undefined;
   const xs = [segEnd, up].filter((x): x is number => x !== undefined && !Number.isNaN(x));
   return xs.length ? Math.max(...xs) : undefined;
 }
@@ -472,14 +458,12 @@ export function reportCoverEnd(r: SleepReport): number | undefined {
 /** 醒来时间是否只是被监测范围截断（到范围结束时仍在睡） */
 export function wakeCutByCover(r: SleepReport) {
   const end = reportCoverEnd(r);
-  const wake = r.wakeUpTime ? Date.parse(r.wakeUpTime.replace(" ", "T")) : undefined;
+  const wake = r.wakeUpTime ? parsePlatformTime(r.wakeUpTime) : undefined;
   return end !== undefined && wake !== undefined && wake >= end - 60_000;
 }
 
 function fmtSec(t: number) {
-  const d = new Date(t);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return formatPlatformDateTime(t);
 }
 
 type RawVitalRow = { deviceTime?: string; createdAt?: string; heartRate?: number; respirationRate?: number };
@@ -515,7 +499,7 @@ async function getRawVitalRows(sn: string, start: number, end: number): Promise<
 function minutesOfRaw(rows: RawVitalRow[]): VitalPoint[] {
   const byMin = new Map<number, { hr: number[]; rr: number[]; n: number }>();
   for (const x of rows) {
-    const t = Date.parse((x.deviceTime || x.createdAt || "").replace(" ", "T"));
+    const t = parsePlatformTime(x.deviceTime || x.createdAt || "");
     if (Number.isNaN(t)) continue;
     const hr = x.heartRate && x.heartRate > 0 ? x.heartRate : 0;
     const rr = x.respirationRate && x.respirationRate > 0 ? x.respirationRate : 0;
@@ -536,7 +520,7 @@ function minutesOfRaw(rows: RawVitalRow[]): VitalPoint[] {
 }
 
 // 已结束时段的结果存在本机（数据不会再变）：内存一份，localStorage 一份，最多保留 30 晚（每晚约 50 KB）
-const VITAL_CACHE_KEY = "RC_VITAL_CACHE_V1";
+const VITAL_CACHE_KEY = "RC_VITAL_CACHE_V2";
 const VITAL_CACHE_MAX = 30;
 const vitalMem = new Map<string, VitalPoint[]>();
 
@@ -572,7 +556,7 @@ function vitalCacheWrite(key: string, v: VitalPoint[]) {
  */
 export async function getDeviceVitals(memberId: string, sns: string[], start: number, end: number): Promise<VitalPoint[]> {
   const key = `${sns.join(",")}|${start}|${end}`;
-  const closed = end < Date.now() - 5 * 60_000;
+  const closed = end < platformNow() - 5 * 60_000;
   if (closed) {
     const hit = vitalCacheRead(key);
     if (hit) return hit;

@@ -1,4 +1,15 @@
-import { api, type PerfTimer } from "@radar/core";
+import {
+  api,
+  formatPlatformDate,
+  formatPlatformDateTime,
+  formatPlatformTime,
+  parsePlatformTime,
+  platformNow,
+  session,
+  utcToWallMs,
+  wallMsToUtc,
+  type PerfTimer,
+} from "@radar/core";
 import { getAllDeviceLogs, isSlim, type DeviceLog } from "../../api/device";
 import { getRoomView } from "../../api/roomView";
 import type { PlanElement } from "../../api/room";
@@ -17,6 +28,10 @@ export const LINK_MS = 10_000;
 export const HOLD_MS = 3000;
 export const STALE_MS = 10 * 60 * 1000; // 无轨迹但仍有姿态时，最多沿用 10 分钟内的最后位置
 export const MAX_RANGE_DAYS = 7;
+/** 平台告警在房间画面上的提示保持时长（ms） */
+export const ALERT_SHOW_MS = 10_000;
+/** 普通事件在事件列表里高亮为“当前正在发生”的窗口（ms） */
+export const MARK_ACTIVE_MS = 5_000;
 
 /**
  * 姿态配色：告警姿态用红 / 橙系，与客户端状态色一致。
@@ -35,6 +50,24 @@ export const POSTURES: Record<number, { text: string; color: string; alarm?: boo
   10: { text: "疑似床上坐起告警", color: "#D6336C", alarm: true, event: true },
   11: { text: "确认床上坐起告警", color: "#A61E4D", alarm: true, event: true },
 };
+
+/** 雷达睡眠状态编码（与 liveData.ts、ql-respiratory-rate/pages 一致）：1 浅睡，2 深睡，3 清醒 */
+export type SleepStatus = 1 | 2 | 3;
+
+/** 在床时的睡眠状态细分配色：青色清醒 → 浅靛蓝浅睡 → 深靛蓝深睡，与行走(绿)/坐(橙)/坐起(紫)/告警(红)区分开，浅/深色主题下都清晰 */
+export const SLEEP_STATES: Record<SleepStatus, { text: string; short: string; color: string }> = {
+  3: { text: "在床·清醒", short: "清醒", color: "#0E95AC" },
+  1: { text: "在床·浅睡", short: "浅睡", color: "#637EF7" },
+  2: { text: "在床·深睡", short: "深睡", color: "#253494" },
+};
+export const SLEEP_ORDER: SleepStatus[] = [3, 1, 2];
+
+export function stateDisplay(posture: number | null, sleep?: SleepStatus | null): { text: string; color: string; alarm?: boolean } | undefined {
+  if (posture === 6 && sleep && SLEEP_STATES[sleep]) {
+    return { text: SLEEP_STATES[sleep].text, color: SLEEP_STATES[sleep].color };
+  }
+  return posture != null ? POSTURES[posture] : undefined;
+}
 
 /**
  * 场景告警记录（事件分组）也算事件：离床告警不是姿态，只能从这里来；
@@ -108,14 +141,10 @@ export async function getRoomDetail(roomId: string) {
 
 // ---------- 工具 ----------
 
-const pad = (n: number) => String(n).padStart(2, "0");
-export const fmtDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-export const fmtTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-export const fmt = (ms: number) => {
-  const d = new Date(ms);
-  return `${fmtDate(d)} ${fmtTime(d)}`;
-};
-const parseTime = (s: string) => new Date(String(s).replace(" ", "T")).getTime();
+export const fmtDate = (ms: number) => formatPlatformDate(ms);
+export const fmtTime = (ms: number) => formatPlatformTime(ms);
+export const fmt = (ms: number) => formatPlatformDateTime(ms);
+const parseTime = (s: string) => parsePlatformTime(s);
 export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 /** 第一个 key(item) >= v 的下标 */
@@ -151,7 +180,16 @@ async function runLimited<T>(tasks: (() => Promise<T>)[], limit: number, onProgr
 
 function splitRange(start: number, end: number, maxMs = 864e5) {
   const out: [number, number][] = [];
-  for (let s = start; s < end; s += maxMs) out.push([s, Math.min(end, s + maxMs)]);
+  for (let s = start; s < end; ) {
+    let e = Math.min(end, s + maxMs);
+    // 平台按墙钟字符串检查 24 小时上限：如果目标机构本身跨夏令时调快 1 小时，物理 24h 的墙钟跨度会变成 25h，这里按墙钟封顶
+    if (utcToWallMs(e) - utcToWallMs(s) > maxMs) {
+      const capped = wallMsToUtc(utcToWallMs(s) + maxMs);
+      if (capped > s && capped < e) e = capped;
+    }
+    out.push([s, e]);
+    s = e;
+  }
   return out;
 }
 
@@ -186,27 +224,53 @@ function mergeBursts(pts: Track["points"]): Track["points"] {
   return out;
 }
 
+export interface PostureSeg {
+  s: number;
+  e: number;
+  p: number;
+  sleep?: SleepStatus;
+}
+
+export interface SleepSeg {
+  s: number;
+  e: number;
+  status: SleepStatus;
+}
+
+export interface SleepLane {
+  sn: string;
+  label: string;
+  segments: SleepSeg[];
+}
+
 export interface Track {
   key: string;
   sn: string;
   uid: number;
   points: { t: number; x: number; y: number }[];
-  postures: { s: number; e: number; p: number }[];
+  postures: PostureSeg[];
   /** 连续出现区间，用于时间轴底色 */
   runs: [number, number][];
   color: string;
   label: string;
 }
 
+export type MarkSource = "event" | "posture" | "alert";
+
 export interface Mark {
   t: number;
   color: string;
   text: string;
   alarm: boolean;
+  /** event = 进出房间/区域；posture = 姿态时间线；alert = 平台告警记录（不含目标编号，可能与瞬时姿态有延迟） */
+  source: MarkSource;
+  sn: string;
 }
 
 export interface ReplayData {
   tracks: Track[];
+  /** 仅当某台设备的睡眠数据未被“在床”姿态覆盖（如 12 型无姿态雷达、或姿态缺失的入睡时段）时展示的独立睡眠泳道 */
+  sleepLanes: SleepLane[];
   events: { t: number; sn: string; uid: number; type: number; range?: string }[];
   marks: Mark[];
   allTs: number[];
@@ -261,6 +325,7 @@ const FIRST_MISSED_UID = 2;
 type Res =
   | { kind: "traj"; data: { x: number; y: number; timestamp: number; sn: string; userId: number }[] }
   | { kind: "posture"; sn: string; data: { segments?: { posture: number; userId: number; startAt: string; endAt: string }[] } }
+  | { kind: "alarmPosture"; sn: string; byUid: Map<number, PostureSeg[]> }
   | { kind: "event"; sn: string; data: { events?: { eventType: number; userId: number; occurredAt: string; rangeName?: string }[] } }
   | { kind: "alert"; data: { alertTypeName?: string; alertTypeColor?: string; sn?: string; createdAt: string }[] };
 
@@ -276,6 +341,364 @@ type Res =
  */
 const FRAME_WIN_MS = 10 * 60_000;
 const frameCache = new Map<string, Frame[]>();
+
+/**
+ * 设备原始心率呼吸记录（/api/device/ql-respiratory-rate/pages，约每 2 秒一条，字段含 sleepStatus）：
+ * 1 浅睡，2 深睡，3 清醒，0 / 缺失 = 未定义。按 12 小时分片并行取，已结束的窗口缓存在内存里。
+ */
+const SLEEP_CHUNK_MS = 12 * 36e5;
+const SLEEP_PAGE_SIZE = 5000;
+const SLEEP_MAX_ROWS = 50_000;
+/** 相邻有效睡眠读数间隔在此之内视为连续；翻身/体动偶尔缺几秒不断开，超过则断开 */
+const SLEEP_GAP_MS = 30_000;
+/** 连续段最后一条读数之后的尾延（原始记录约 2 秒一条） */
+const SLEEP_TAIL_MS = 4_000;
+/** 当某台设备存在这么多以上未被“在床”姿态覆盖的入睡时长（浅睡/深睡），或完全没有在床姿态时，显示独立睡眠泳道 */
+const UNCOVERED_SLEEP_LANE_MS = 10 * 60_000;
+
+export interface RawSleepRow {
+  deviceTime?: string;
+  createdAt?: string;
+  heartRate?: number;
+  respirationRate?: number;
+  sleepStatus?: number | string | null;
+}
+
+type SleepMap = Map<string, SleepSeg[]>;
+
+const sleepCache = new Map<string, SleepSeg[]>();
+let cacheScope = "";
+session.subscribe((s) => {
+  const nextScope = s ? `${s.server}|${s.timeZone ?? ""}` : "";
+  if (!s || (cacheScope && cacheScope !== nextScope)) {
+    frameCache.clear();
+    sleepCache.clear();
+  }
+  cacheScope = nextScope;
+});
+
+function toSleepStatus(v: unknown): SleepStatus | undefined {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
+  return n === 1 || n === 2 || n === 3 ? n : undefined;
+}
+
+/** 把原始心率呼吸记录整理成按时间排序、无重叠的睡眠状态段（1 浅睡 / 2 深睡 / 3 清醒） */
+export function buildSleepSegs(rows: RawSleepRow[]): SleepSeg[] {
+  const samples: { t: number; status: SleepStatus }[] = [];
+  for (const row of rows) {
+    const status = toSleepStatus(row.sleepStatus);
+    if (!status) continue;
+    // 带心率呼吸字段但两者均 <= 0 时说明未测到在床体征（空床噪声），跳过以免误报清醒
+    const hasVitalFields = row.heartRate !== undefined || row.respirationRate !== undefined;
+    const hr = typeof row.heartRate === "number" && row.heartRate > 0 ? row.heartRate : 0;
+    const rr = typeof row.respirationRate === "number" && row.respirationRate > 0 ? row.respirationRate : 0;
+    if (hasVitalFields && !hr && !rr) continue;
+    const t = parseTime(row.deviceTime || row.createdAt || "");
+    if (!Number.isFinite(t)) continue;
+    samples.push({ t, status });
+  }
+  if (!samples.length) return [];
+  samples.sort((a, b) => a.t - b.t);
+  const segs: (SleepSeg & { lastT: number })[] = [];
+  for (const x of samples) {
+    const prev = segs[segs.length - 1];
+    if (prev && x.t - prev.lastT <= SLEEP_GAP_MS) {
+      if (prev.status === x.status) {
+        prev.lastT = x.t;
+        prev.e = Math.max(prev.e, x.t + SLEEP_TAIL_MS);
+      } else if (x.t === prev.lastT) {
+        // 同一毫秒重复样本，取最后一条
+        if (prev.s === prev.lastT) prev.status = x.status;
+        else {
+          prev.e = Math.max(prev.s, x.t - 1);
+          segs.push({ s: x.t, e: x.t + SLEEP_TAIL_MS, status: x.status, lastT: x.t });
+        }
+      } else {
+        prev.e = Math.max(prev.s, x.t - 1);
+        segs.push({ s: x.t, e: x.t + SLEEP_TAIL_MS, status: x.status, lastT: x.t });
+      }
+    } else {
+      segs.push({ s: x.t, e: x.t + SLEEP_TAIL_MS, status: x.status, lastT: x.t });
+    }
+  }
+  return segs.map(({ s, e, status }) => ({ s, e, status }));
+}
+
+/** 合并多个时间分片的睡眠段，消除分片边界缝隙或重叠 */
+export function mergeSleepSegs(lists: SleepSeg[][]): SleepSeg[] {
+  const flat = lists.flat().sort((a, b) => a.s - b.s || a.e - b.e);
+  const out: SleepSeg[] = [];
+  for (const seg of flat) {
+    const prev = out[out.length - 1];
+    if (!prev) {
+      out.push({ ...seg });
+    } else if (prev.status === seg.status && seg.s - prev.e <= SLEEP_GAP_MS) {
+      prev.e = Math.max(prev.e, seg.e);
+    } else {
+      if (seg.s <= prev.e) prev.e = Math.max(prev.s, seg.s - 1);
+      if (seg.e >= seg.s) out.push({ ...seg });
+    }
+  }
+  return out;
+}
+
+async function loadSleep(sns: string[], start: number, end: number, stale: () => boolean): Promise<SleepMap> {
+  const chunks = splitRange(start, end, SLEEP_CHUNK_MS);
+  const bySn = new Map<string, SleepSeg[][]>();
+  const jobs: (() => Promise<void>)[] = [];
+  for (const sn of sns) {
+    const list: SleepSeg[][] = [];
+    bySn.set(sn, list);
+    for (const [s, e] of chunks) {
+      const key = `${sn}:${Math.floor(s / 1000)}:${Math.floor(e / 1000)}`;
+      jobs.push(async () => {
+        let segs = sleepCache.get(key);
+        if (!segs) {
+          if (stale()) return;
+          try {
+            const r = await api.getAll<RawSleepRow>("/api/device/ql-respiratory-rate/pages", {
+              pageSize: SLEEP_PAGE_SIZE,
+              max: SLEEP_MAX_ROWS,
+              filter: { sn, deviceTime: `${fmt(s)},${fmt(Math.max(s, e - 1000))}` },
+            });
+            segs = buildSleepSegs(r.data ?? []);
+          } catch {
+            // 不支持体征或无权限的设备静默忽略，不影响轨迹与姿态回放
+            return;
+          }
+          if (e < platformNow() - 60_000) {
+            if (sleepCache.size > 200) sleepCache.clear();
+            sleepCache.set(key, segs);
+          }
+        }
+        if (segs.length) list.push(segs);
+      });
+    }
+  }
+  await runLimited(jobs, 2);
+  const out: SleepMap = new Map();
+  if (stale()) return out;
+  for (const [sn, lists] of bySn) {
+    const merged = mergeSleepSegs(lists);
+    if (merged.length) out.set(sn, merged);
+  }
+  return out;
+}
+
+const hasAnySleep = (m?: SleepMap) => !!m && m.size > 0;
+
+/**
+ * 13 / 15 型（Ultra / slim）不发 Device.postevent 原始帧，无法走 loadFrames；
+ * 而平台 posture-timeline / event-timeline 不传 userId 时只返回目标 1（见 docs/site-analysis.md），
+ * 导致 13 / 15 型的目标 2、3… 姿态与事件全空。轨迹点带所有 userId，拿到轨迹后按实际出现的 userId（≠1）补查即可。
+ */
+const MAX_EXTRA_UIDS = 8;
+async function loadSlimExtraTimelines(
+  pts: { timestamp: number; sn: string; userId: number }[],
+  slimSns: string[],
+  chunks: [number, number][],
+  stale: () => boolean,
+): Promise<(Res | Error)[]> {
+  if (!slimSns.length) return [];
+  const slimSet = new Set(slimSns);
+  const uidChunks = new Map<string, { sn: string; uid: number; chunkIdx: Set<number> }>();
+  for (const p of pts) {
+    if (p.userId === 1 || !slimSet.has(p.sn)) continue;
+    const key = `${p.sn}:${p.userId}`;
+    let rec = uidChunks.get(key);
+    if (!rec) {
+      rec = { sn: p.sn, uid: p.userId, chunkIdx: new Set() };
+      uidChunks.set(key, rec);
+    }
+    for (let i = 0; i < chunks.length; i++) {
+      if (p.timestamp >= chunks[i][0] - 5000 && p.timestamp <= chunks[i][1] + 5000) rec.chunkIdx.add(i);
+    }
+  }
+  if (!uidChunks.size) return [];
+  const perSn = new Map<string, number>();
+  const get = async <T,>(path: string, params: Record<string, string>) => (await api.get<T>(path, { params })).data;
+  const jobs: (() => Promise<Res>)[] = [];
+  for (const { sn, uid, chunkIdx } of [...uidChunks.values()].sort((a, b) => a.uid - b.uid)) {
+    const count = perSn.get(sn) ?? 0;
+    if (count >= MAX_EXTRA_UIDS) continue;
+    perSn.set(sn, count + 1);
+    for (const i of chunkIdx) {
+      const [s, e] = chunks[i];
+      jobs.push(async () => {
+        if (stale()) return { kind: "posture", sn, data: {} };
+        const data = await get<Extract<Res, { kind: "posture" }>["data"]>("/api/device/human-position/posture-timeline", {
+          sn,
+          userId: String(uid),
+          startAt: fmt(s),
+          endAt: fmt(e),
+        });
+        return { kind: "posture", sn, data: data ?? {} };
+      });
+      jobs.push(async () => {
+        if (stale()) return { kind: "event", sn, data: {} };
+        const data = await get<Extract<Res, { kind: "event" }>["data"]>("/api/device/human-position/event-timeline", {
+          sn,
+          userId: String(uid),
+          startAt: fmt(s),
+          endAt: fmt(e),
+        });
+        return { kind: "event", sn, data: data ?? {} };
+      });
+    }
+  }
+  return runLimited(jobs, 4);
+}
+
+/**
+ * 平台 posture-timeline 聚合接口会过滤掉极短/单条（1 秒）的告警姿态（2026-12-03 实测 3-304 …0F7D：
+ * 设备数据 → 人体位置里有 5 条 1 秒的疑似坐地记录，但 posture-timeline 一条都没返回，导致回放画布只显示坐/行走，
+ * 与平台告警记录对不上）。
+ * 直接按告警姿态枚举从 /api/device/human-position/pages 补查（每类通常只有 0～几条），再精准切入对应目标的姿态段。
+ */
+const ALARM_POSTURE_CODES = Object.entries(POSTURES)
+  .filter(([, def]) => def.alarm)
+  .map(([k]) => Number(k));
+const ALARM_POS_PAGE = 500;
+const ALARM_POS_MAX_PAGES = 4;
+
+export interface RawAlarmPosRow {
+  deviceTime?: string;
+  createdAt?: string;
+  userId?: number | string;
+  posture?: number | string;
+}
+
+/** 将 human-position/pages 返回的原始告警姿态样本按 (userId) 归并成无重叠姿态段 */
+export function buildAlarmPostureSegs(rows: RawAlarmPosRow[]): Map<number, PostureSeg[]> {
+  const byUid = new Map<number, { t: number; p: number }[]>();
+  for (const row of rows) {
+    const p = typeof row.posture === "number" ? row.posture : Number(row.posture);
+    if (!POSTURES[p]?.alarm) continue;
+    const t = parseTime(row.deviceTime || row.createdAt || "");
+    if (!Number.isFinite(t)) continue;
+    const uid = Number(row.userId) || 1;
+    let list = byUid.get(uid);
+    if (!list) byUid.set(uid, (list = []));
+    list.push({ t, p });
+  }
+  const out = new Map<number, PostureSeg[]>();
+  for (const [uid, list] of byUid) {
+    list.sort((a, b) => a.t - b.t || a.p - b.p);
+    const segs: (PostureSeg & { lastT: number })[] = [];
+    for (const x of list) {
+      const prev = segs[segs.length - 1];
+      if (prev && prev.p === x.p && x.t - prev.lastT <= FRAME_GAP_MS) {
+        prev.lastT = x.t;
+        prev.e = Math.max(prev.e, x.t + 999);
+      } else {
+        if (prev && x.t <= prev.e) prev.e = Math.max(prev.s, x.t - 1);
+        segs.push({ s: x.t, e: x.t + 999, p: x.p, lastT: x.t });
+      }
+    }
+    out.set(
+      uid,
+      segs.map(({ s, e, p }) => ({ s, e, p })),
+    );
+  }
+  return out;
+}
+
+/**
+ * 将补查到的告警姿态段精准切入基础姿态时间线：
+ * - 不覆盖基础时间线里已有的告警姿态（相同姿态自动合并）；
+ * - 切开与之重叠的普通姿态段（坐 / 静止 / 行走等），保证输出严格有序且无重叠，二分查找不丢前后段。
+ */
+export function overlayAlarmPostures(base: PostureSeg[], extras: PostureSeg[]): PostureSeg[] {
+  if (!extras.length) return base;
+  const sortedBase = [...base].sort((a, b) => a.s - b.s);
+  const baseAlarms = sortedBase.filter((s) => POSTURES[s.p]?.alarm);
+  // 去掉已被基础告警段覆盖的子区间，避免不同告警姿态互相覆盖重叠
+  const effectiveExtras: PostureSeg[] = [];
+  for (const ex of extras) {
+    let cursor = ex.s;
+    for (const ba of baseAlarms) {
+      if (ba.e < cursor) continue;
+      if (ba.s > ex.e) break;
+      if (ba.s > cursor) effectiveExtras.push({ s: cursor, e: ba.s - 1, p: ex.p });
+      cursor = Math.max(cursor, ba.e + 1);
+    }
+    if (cursor <= ex.e) effectiveExtras.push({ s: cursor, e: ex.e, p: ex.p });
+  }
+  if (!effectiveExtras.length) return sortedBase;
+  effectiveExtras.sort((a, b) => a.s - b.s);
+
+  const combined: PostureSeg[] = [...baseAlarms];
+  for (const seg of sortedBase) {
+    if (POSTURES[seg.p]?.alarm) continue;
+    let cursor = seg.s;
+    let idx = Math.max(0, lowerBound(effectiveExtras, seg.s, (x) => x.e));
+    for (; idx < effectiveExtras.length && effectiveExtras[idx].s <= seg.e; idx++) {
+      const ex = effectiveExtras[idx];
+      if (ex.s > cursor) combined.push({ ...seg, s: cursor, e: Math.min(seg.e, ex.s - 1) });
+      cursor = Math.max(cursor, ex.e + 1);
+    }
+    if (cursor <= seg.e) combined.push({ ...seg, s: cursor, e: seg.e });
+  }
+  combined.push(...effectiveExtras);
+  combined.sort((a, b) => a.s - b.s || a.e - b.e);
+  const merged: PostureSeg[] = [];
+  for (const seg of combined) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.p === seg.p && prev.sleep === seg.sleep && seg.s <= prev.e + 1) {
+      prev.e = Math.max(prev.e, seg.e);
+    } else {
+      merged.push(seg);
+    }
+  }
+  return merged;
+}
+
+async function loadAlarmPostures(sns: string[], start: number, end: number, stale: () => boolean): Promise<Extract<Res, { kind: "alarmPosture" }>[]> {
+  if (!sns.length) return [];
+  const rangeStr = `${fmt(start)},${fmt(end)}`;
+  const rowsBySn = new Map<string, RawAlarmPosRow[]>();
+  const jobs: (() => Promise<void>)[] = [];
+  for (const sn of sns) {
+    const bucket: RawAlarmPosRow[] = [];
+    rowsBySn.set(sn, bucket);
+    for (const code of ALARM_POSTURE_CODES) {
+      jobs.push(async () => {
+        if (stale()) return;
+        try {
+          const fetchPage = (current: number) =>
+            api.get<RawAlarmPosRow[]>("/api/device/human-position/pages", {
+              params: { current, pageSize: ALARM_POS_PAGE },
+              filter: { sn, posture: code, deviceTime: rangeStr },
+            });
+          const first = await fetchPage(1);
+          const rows = first.data ?? [];
+          const matched = rows.filter((x) => Number(x.posture) === code);
+          bucket.push(...matched);
+          // 仅在后端确实按 posture 筛选生效且还有后续页时继续翻页，避免误拉全量位置表
+          if (rows.length === matched.length && (first.total ?? 0) > ALARM_POS_PAGE) {
+            const pages = Math.min(ALARM_POS_MAX_PAGES, Math.ceil((first.total ?? 0) / ALARM_POS_PAGE));
+            for (let p = 2; p <= pages; p++) {
+              if (stale()) return;
+              const next = await fetchPage(p);
+              for (const x of next.data ?? []) if (Number(x.posture) === code) bucket.push(x);
+            }
+          }
+        } catch {
+          // 无权或接口异常时静默降级，不影响其余回放数据
+        }
+      });
+    }
+  }
+  await runLimited(jobs, 4);
+  if (stale()) return [];
+  const out: Extract<Res, { kind: "alarmPosture" }>[] = [];
+  for (const [sn, rows] of rowsBySn) {
+    if (!rows.length) continue;
+    const byUid = buildAlarmPostureSegs(rows);
+    if (byUid.size) out.push({ kind: "alarmPosture", sn, byUid });
+  }
+  return out;
+}
 
 async function loadFrames(pts: { timestamp: number; sn: string; userId: number }[], sns: string[], stale: () => boolean) {
   const spans: { sn: string; a: number; b: number }[] = [];
@@ -303,7 +726,7 @@ async function loadFrames(pts: { timestamp: number; sn: string; userId: number }
           return got.set(key, e instanceof Error ? e : new Error(String(e)));
         }
         // 还没过完的格子以后还会有新数据，不记
-        if (s + FRAME_WIN_MS < Date.now() - 60_000) {
+        if (s + FRAME_WIN_MS < platformNow() - 60_000) {
           if (frameCache.size > 5000) frameCache.clear();
           frameCache.set(key, f);
         }
@@ -331,7 +754,11 @@ async function loadFrames(pts: { timestamp: number; sn: string; userId: number }
 export interface ReplayLoad {
   /** 平台时间线拼出来的回放数据，先显示 */
   data: ReplayData;
-  /** 有多人时段的 6 型设备时，原始帧解完后的整份数据；没有可补的为 null */
+  /** 哪些后台补全仍在进行（供界面提示） */
+  pending?: "sleep" | "frames" | "both";
+  /** 若睡眠状态后于首帧到达且早于多人原始帧，先刷新一次界面（无需等帧下载完） */
+  sleepReady?: Promise<ReplayData | null>;
+  /** 全部后台补全（睡眠状态 + 多人原始帧）完成后的最终数据；无变化为 null */
   refined: Promise<ReplayData | null>;
 }
 
@@ -427,24 +854,67 @@ async function loadReplayDataOnce(
   // 以前照样下载（藕塘 10 小时一台 7～15 MB、3～6 秒）然后什么都没用上
   const typeOf = Object.fromEntries(devices.map((d) => [d.sn, d.deviceType]));
   const frameSns = sns.filter((sn) => !isSlim(typeOf[sn]));
-  const framesP = trajP.then(
-    (pts) => loadFrames(pts, frameSns, stale),
-    () => [],
+  const slimSns = sns.filter((sn) => isSlim(typeOf[sn]));
+  let framesDone = false;
+  const framesP = trajP
+    .then(
+      (pts) => loadFrames(pts, frameSns, stale),
+      () => [],
+    )
+    .then((logs) => {
+      framesDone = true;
+      return logs;
+    });
+  // 13 / 15 型补查 userId ≥ 2 的姿态和事件时间线（平台默认只返回目标 1）
+  const slimExtraP = trajP.then(
+    (pts) => loadSlimExtraTimelines(pts, slimSns, chunks, stale),
+    () => [] as (Res | Error)[],
   );
+  // 从原始人体位置表补查短时告警姿态（posture-timeline 会丢弃单秒的疑似坐地 / 疑似跌倒等告警姿态）
+  const alarmPosturesP = loadAlarmPostures(sns, start, end, stale).catch(() => [] as Extract<Res, { kind: "alarmPosture" }>[]);
+  // 睡眠状态（清醒 / 浅睡 / 深睡）来自设备原始心率呼吸记录，与时间线并发拉取（并发度 2，不抢占时间线首波槽位）
+  let sleepDone = false;
+  let sleepMap: SleepMap | undefined;
+  const sleepP = loadSleep(sns, start, end, stale).then((m) => {
+    sleepDone = true;
+    sleepMap = m;
+    return m;
+  });
 
-  const [traj, results] = await Promise.all([trajP, timelinesP]);
+  const [traj, baseResults, slimExtraResults, alarmPostureResults] = await Promise.all([trajP, timelinesP, slimExtraP, alarmPosturesP]);
+  const results = [...baseResults, ...slimExtraResults, ...alarmPostureResults];
   pt?.lap("fetch");
   pt?.info("requests", tasks.length + trajChunks.length * sns.length);
   const errors = results.filter((r): r is Error => r instanceof Error);
   results.push({ kind: "traj", data: traj });
   const input: BuildInput = { detail, sns, results, warnings: errors.map((e) => e.message) };
-  const data = build(input, []);
+  const initialSleep = sleepDone ? sleepMap : undefined;
+  const data = build(input, [], initialSleep);
   pt?.lap("process");
   pt?.info("points", data.allTs.length);
   pt?.info("tracks", data.tracks.length);
+
+  const hasMultiFrames = !framesDone && traj.some((p) => p.userId >= FIRST_MISSED_UID && frameSns.includes(p.sn));
+  const pending: ReplayLoad["pending"] = !sleepDone && hasMultiFrames ? "both" : !sleepDone ? "sleep" : hasMultiFrames ? "frames" : undefined;
+  let sleepEmitted = sleepDone;
+  const sleepReady = sleepDone
+    ? undefined
+    : sleepP.then((m) => {
+        if (stale() || framesDone || !hasAnySleep(m)) return null;
+        sleepEmitted = true;
+        return build(input, [], m);
+      });
   // 多人时段的原始帧在后台继续拉，回来后整份重算，界面先用平台时间线显示（2026-10-27 藕塘 6 型一台 24 小时，帧 48 MB / 7 秒）
-  const refined = framesP.then((logs) => (logs.length ? build(input, logs) : null));
-  return { data, refined };
+  const refined = Promise.all([framesP, sleepP]).then(([logs, m]) => {
+    if (stale()) return null;
+    if (logs.length) return build(input, logs, m);
+    if (!sleepEmitted && hasAnySleep(m)) {
+      sleepEmitted = true;
+      return build(input, [], m);
+    }
+    return null;
+  });
+  return { data, pending, sleepReady, refined };
 }
 
 interface BuildInput {
@@ -455,7 +925,11 @@ interface BuildInput {
 }
 
 /** 把拉回来的数据整理成回放数据；logs 是多人时段的原始上报（还没到时传空数组）。不改 input，可以重复调用 */
-function build({ detail, sns, results, warnings }: BuildInput, logs: Awaited<ReturnType<typeof loadFrames>>): ReplayData {
+function build(
+  { detail, sns, results, warnings }: BuildInput,
+  logs: Awaited<ReturnType<typeof loadFrames>>,
+  sleepBySn?: SleepMap,
+): ReplayData {
   const nameOf = Object.fromEntries((detail.devices ?? []).filter((d) => d.sn).map((d) => [d.sn, d.deviceName || d.sn]));
   const errors: Error[] = [];
 
@@ -467,6 +941,9 @@ function build({ detail, sns, results, warnings }: BuildInput, logs: Awaited<Ret
     return tr;
   };
   const seen = new Set<string>();
+  const seenPosture = new Set<string>();
+  const seenEvent = new Set<string>();
+  const alarmExtras = new Map<string, PostureSeg[]>();
   const events: ReplayData["events"] = [];
   const alerts: { t: number; sn: string; name: string; color?: string }[] = [];
   for (const r of results) {
@@ -481,7 +958,19 @@ function build({ detail, sns, results, warnings }: BuildInput, logs: Awaited<Ret
       }
     } else if (r.kind === "posture") {
       for (const seg of r.data.segments ?? []) {
-        getTrack(r.sn, seg.userId).postures.push({ s: parseTime(seg.startAt), e: parseTime(seg.endAt) + 999, p: seg.posture });
+        const s = parseTime(seg.startAt);
+        const e = parseTime(seg.endAt) + 999;
+        const pk = `${r.sn}:${seg.userId}:${s}:${e}:${seg.posture}`;
+        if (seenPosture.has(pk)) continue;
+        seenPosture.add(pk);
+        getTrack(r.sn, seg.userId).postures.push({ s, e, p: seg.posture });
+      }
+    } else if (r.kind === "alarmPosture") {
+      for (const [uid, segs] of r.byUid) {
+        const tr = getTrack(r.sn, uid);
+        const list = alarmExtras.get(tr.key) ?? [];
+        list.push(...segs);
+        alarmExtras.set(tr.key, list);
       }
     } else if (r.kind === "alert") {
       for (const a of r.data) {
@@ -489,9 +978,17 @@ function build({ detail, sns, results, warnings }: BuildInput, logs: Awaited<Ret
       }
     } else {
       for (const ev of r.data.events ?? []) {
-        events.push({ t: parseTime(ev.occurredAt), sn: r.sn, uid: ev.userId, type: ev.eventType, range: ev.rangeName });
+        const t = parseTime(ev.occurredAt);
+        const ek = `${r.sn}:${ev.userId}:${t}:${ev.eventType}:${ev.rangeName ?? ""}`;
+        if (seenEvent.has(ek)) continue;
+        seenEvent.add(ek);
+        events.push({ t, sn: r.sn, uid: ev.userId, type: ev.eventType, range: ev.rangeName });
       }
     }
+  }
+  for (const [key, segs] of alarmExtras) {
+    const tr = trackMap.get(key);
+    if (tr) tr.postures = overlayAlarmPostures(tr.postures, segs);
   }
 
   const qcBySn: Record<string, QingLan> = {};
@@ -609,13 +1106,14 @@ function build({ detail, sns, results, warnings }: BuildInput, logs: Awaited<Ret
       };
     });
   const labelOf = Object.fromEntries(tracks.map((tr) => [tr.key, tr.label]));
+  const sleepLanes = sleepBySn?.size ? applySleepToTracks(tracks, sleepBySn, qcBySn, nameOf, multiDevice) : [];
   events.sort((a, b) => a.t - b.t);
 
   const marks: Mark[] = [];
   for (const ev of events) {
     const def = EVENTS[ev.type] ?? { text: `事件${ev.type}`, color: "#8A8FA8" };
     const who = labelOf[`${ev.sn}:${ev.uid}`] ?? (multiDevice ? `${nameOf[ev.sn]} · 目标${ev.uid}` : `目标${ev.uid}`);
-    marks.push({ t: ev.t, color: def.color, text: `${who} ${def.text}${ev.range ? " · " + ev.range : ""}`, alarm: false });
+    marks.push({ t: ev.t, color: def.color, text: `${who} ${def.text}${ev.range ? " · " + ev.range : ""}`, alarm: false, source: "event", sn: ev.sn });
   }
   const postureEvents: { t: number; sn: string; kind?: string }[] = [];
   for (const tr of tracks) {
@@ -624,7 +1122,7 @@ function build({ detail, sns, results, warnings }: BuildInput, logs: Awaited<Ret
       // 同一姿态被切成相邻的几段时只算一次
       const prev = tr.postures[i - 1];
       if (!def?.event || (prev && prev.p === seg.p && seg.s - prev.e <= 2000)) return;
-      marks.push({ t: seg.s, color: def.color, text: `${tr.label} ${def.text}`, alarm: !!def.alarm });
+      marks.push({ t: seg.s, color: def.color, text: `${tr.label} ${def.text}`, alarm: !!def.alarm, source: "posture", sn: tr.sn });
       postureEvents.push({ t: seg.s, sn: tr.sn, kind: eventKind(def.text) });
     });
   }
@@ -632,7 +1130,7 @@ function build({ detail, sns, results, warnings }: BuildInput, logs: Awaited<Ret
     const kind = eventKind(a.name);
     if (kind && postureEvents.some((e) => e.sn === a.sn && e.kind === kind && Math.abs(e.t - a.t) <= ALERT_DEDUP_MS)) continue;
     const color = a.color && /^#[0-9a-f]{3,8}$/i.test(a.color) ? a.color : ALERT_COLOR;
-    marks.push({ t: a.t, color, text: `${multiDevice ? (nameOf[a.sn] || a.sn) + " " : ""}${a.name}`, alarm: true });
+    marks.push({ t: a.t, color, text: `${multiDevice ? (nameOf[a.sn] || a.sn) + " " : ""}${a.name}`, alarm: true, source: "alert", sn: a.sn });
   }
   marks.sort((a, b) => a.t - b.t);
 
@@ -640,7 +1138,167 @@ function build({ detail, sns, results, warnings }: BuildInput, logs: Awaited<Ret
   for (const tr of tracks) for (const p of tr.points) allTs.push(p.t);
   allTs.sort((a, b) => a - b);
 
-  return { tracks, events, marks, allTs, converted, warnings: [...warnings, ...errors.map((e) => e.message)] };
+  return { tracks, sleepLanes, events, marks, allTs, converted, warnings: [...warnings, ...errors.map((e) => e.message)] };
+}
+
+interface BedRect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function bedRectOf(qc?: QingLan): BedRect | undefined {
+  const rg = qc?.ranges?.find((r) => r.type === 5);
+  if (!qc?.container || !rg) return undefined;
+  const x0 = qc.container.x + rg.x;
+  const y0 = qc.container.y + rg.y;
+  return { x0, y0, x1: x0 + rg.width, y1: y0 + rg.height };
+}
+
+function distToRect(x: number, y: number, r: BedRect) {
+  const dx = x < r.x0 ? r.x0 - x : x > r.x1 ? x - r.x1 : 0;
+  const dy = y < r.y0 ? r.y0 - y : y > r.y1 ? y - r.y1 : 0;
+  return Math.hypot(dx, dy);
+}
+
+function distToBedInSpan(pts: Track["points"], a: number, b: number, bedRect: BedRect): number {
+  if (!pts.length) return Infinity;
+  const i0 = lowerBound(pts, a, (p) => p.t);
+  const i1 = lowerBound(pts, b + 1, (p) => p.t);
+  if (i1 > i0) {
+    const step = Math.max(1, Math.floor((i1 - i0) / 8));
+    let sum = 0;
+    let n = 0;
+    for (let i = i0; i < i1; i += step) {
+      sum += distToRect(pts[i].x, pts[i].y, bedRect);
+      n++;
+    }
+    return sum / n;
+  }
+  const before = i0 > 0 ? pts[i0 - 1] : undefined;
+  const after = i0 < pts.length ? pts[i0] : undefined;
+  const pick = before && after ? (a - before.t <= after.t - b ? before : after) : (before ?? after);
+  return pick ? distToRect(pick.x, pick.y, bedRect) : Infinity;
+}
+
+/**
+ * 将设备级睡眠状态（1 浅睡 / 2 深睡 / 3 清醒）叠加到同设备“在床”（posture=6）的目标姿态段上：
+ * - 同一时刻仅 1 个目标在床时直接归属该目标；
+ * - 同一设备同时有多个目标在床时，归属离监护床（ranges type=5）最近的那个目标；
+ * - 其余姿态（静止、行走、坐、床上坐起、告警等）保持原样，不误标到床外目标；
+ * - 若设备完全没有在床姿态（如 12 型纯呼吸睡眠雷达）或有大量未被在床覆盖的入睡段（浅睡/深睡 ≥ 10 分钟），额外返回独立睡眠泳道。
+ */
+export function applySleepToTracks(
+  tracks: Track[],
+  sleepBySn: SleepMap,
+  qcBySn: Record<string, QingLan>,
+  nameOf: Record<string, string>,
+  multiDevice: boolean,
+): SleepLane[] {
+  const lanes: SleepLane[] = [];
+  for (const [sn, sleepSegs] of sleepBySn) {
+    if (!sleepSegs.length) continue;
+    const tracksOfSn = tracks.filter((tr) => tr.sn === sn);
+    const inBedSegs: { tr: Track; seg: PostureSeg }[] = [];
+    for (const tr of tracksOfSn) {
+      for (const seg of tr.postures) {
+        if (seg.p === 6) inBedSegs.push({ tr, seg });
+      }
+    }
+    if (!inBedSegs.length) {
+      lanes.push({ sn, label: multiDevice ? `${nameOf[sn] || sn} · 睡眠` : "睡眠", segments: sleepSegs });
+      continue;
+    }
+
+    const bedRect = bedRectOf(qcBySn[sn]);
+    const assigned = new Map<string, SleepSeg[]>();
+    let coveredInBedMs = 0;
+    let uncoveredAsleepMs = 0;
+
+    for (const sl of sleepSegs) {
+      const ov = inBedSegs.filter(({ seg }) => seg.s <= sl.e && seg.e >= sl.s);
+      if (!ov.length) {
+        if (sl.status === 1 || sl.status === 2) uncoveredAsleepMs += sl.e - sl.s + 1;
+        continue;
+      }
+      const cutSet = new Set<number>([sl.s, sl.e + 1]);
+      for (const { seg } of ov) {
+        cutSet.add(clamp(seg.s, sl.s, sl.e + 1));
+        cutSet.add(clamp(seg.e + 1, sl.s, sl.e + 1));
+      }
+      const cuts = [...cutSet].sort((a, b) => a - b);
+      for (let k = 0; k + 1 < cuts.length; k++) {
+        const a = cuts[k];
+        const b = cuts[k + 1] - 1;
+        if (b < a) continue;
+        const activeTracks = new Map<string, Track>();
+        for (const { tr, seg } of ov) {
+          if (seg.s <= a && seg.e >= b) activeTracks.set(tr.key, tr);
+        }
+        if (!activeTracks.size) {
+          if (sl.status === 1 || sl.status === 2) uncoveredAsleepMs += b - a + 1;
+          continue;
+        }
+        const candidates = [...activeTracks.values()];
+        let owner = candidates[0];
+        if (candidates.length > 1 && bedRect) {
+          let bestDist = Infinity;
+          for (const tr of candidates) {
+            const d = distToBedInSpan(tr.points, a, b, bedRect);
+            if (d < bestDist) {
+              bestDist = d;
+              owner = tr;
+            }
+          }
+        }
+        let list = assigned.get(owner.key);
+        if (!list) assigned.set(owner.key, (list = []));
+        const last = list[list.length - 1];
+        if (last && last.status === sl.status && a <= last.e + 1) last.e = Math.max(last.e, b);
+        else list.push({ s: a, e: b, status: sl.status });
+        coveredInBedMs += b - a + 1;
+      }
+    }
+
+    for (const tr of tracksOfSn) {
+      const list = assigned.get(tr.key);
+      if (!list?.length) continue;
+      const next: PostureSeg[] = [];
+      const pushSeg = (seg: PostureSeg) => {
+        const prev = next[next.length - 1];
+        if (prev && prev.p === 6 && seg.p === 6 && prev.sleep === seg.sleep && seg.s <= prev.e + 1) {
+          prev.e = Math.max(prev.e, seg.e);
+        } else {
+          next.push(seg);
+        }
+      };
+      for (const seg of tr.postures) {
+        if (seg.p !== 6) {
+          pushSeg(seg);
+          continue;
+        }
+        let cursor = seg.s;
+        let idx = Math.max(0, lowerBound(list, seg.s, (x) => x.e));
+        for (; idx < list.length && list[idx].s <= seg.e; idx++) {
+          const a = list[idx];
+          const lo = Math.max(cursor, a.s);
+          const hi = Math.min(seg.e, a.e);
+          if (hi < lo) continue;
+          if (lo > cursor) pushSeg({ s: cursor, e: lo - 1, p: 6 });
+          pushSeg({ s: lo, e: hi, p: 6, sleep: a.status });
+          cursor = hi + 1;
+        }
+        if (cursor <= seg.e) pushSeg({ s: cursor, e: seg.e, p: 6 });
+      }
+      tr.postures = next;
+    }
+
+    if (coveredInBedMs === 0 || uncoveredAsleepMs >= UNCOVERED_SLEEP_LANE_MS) {
+      lanes.push({ sn, label: multiDevice ? `${nameOf[sn] || sn} · 睡眠` : "睡眠", segments: sleepSegs });
+    }
+  }
+  return lanes;
 }
 
 /**
@@ -680,13 +1338,48 @@ export function swapAxes(qc: QingLan, x: number, y: number): [number, number] {
   return [cx + (y - cy), cy + (x - cx)];
 }
 
-export function postureAt(tr: Track, t: number) {
+export function postureSegAt(tr: Track, t: number): PostureSeg | null {
   const i = lowerBound(tr.postures, t + 1, (s) => s.s) - 1;
-  return i >= 0 && t <= tr.postures[i].e ? tr.postures[i].p : null;
+  return i >= 0 && t <= tr.postures[i].e ? tr.postures[i] : null;
+}
+
+export function postureAt(tr: Track, t: number) {
+  return postureSegAt(tr, t)?.p ?? null;
+}
+
+export function sleepAt(segs: SleepSeg[], t: number): SleepStatus | null {
+  const i = lowerBound(segs, t + 1, (s) => s.s) - 1;
+  return i >= 0 && t <= segs[i].e ? segs[i].status : null;
+}
+
+/** 某时刻 t 正处于提示窗口内的平台告警（source === "alert"，触发后 ALERT_SHOW_MS 内） */
+export function activeAlertsAt(marks: Mark[], t: number): Mark[] {
+  const from = lowerBound(marks, t - ALERT_SHOW_MS, (m) => m.t);
+  const to = lowerBound(marks, t + 1, (m) => m.t);
+  const out: Mark[] = [];
+  for (let i = from; i < to; i++) {
+    const m = marks[i];
+    if (m.source === "alert" && m.alarm && t >= m.t && t <= m.t + ALERT_SHOW_MS) out.push(m);
+  }
+  return out;
+}
+
+/**
+ * 事件列表在时刻 t 的定位：
+ * - scrollIdx：最后一条已发生的事件（用于保持列表滚动到当前进度）；
+ * - activeIdx：真正处于当前时刻窗口内（告警 ALERT_SHOW_MS、普通事件 MARK_ACTIVE_MS）的事件，避免几分钟前的旧事件一直高亮。
+ */
+export function markFocusAt(marks: Mark[], t: number): { scrollIdx: number; activeIdx: number } {
+  const scrollIdx = lowerBound(marks, t + 1, (m) => m.t) - 1;
+  if (scrollIdx < 0) return { scrollIdx: -1, activeIdx: -1 };
+  const m = marks[scrollIdx];
+  const win = m.alarm ? ALERT_SHOW_MS : MARK_ACTIVE_MS;
+  return { scrollIdx, activeIdx: t - m.t <= win ? scrollIdx : -1 };
 }
 
 export interface TrackState {
   posture: number | null;
+  sleep: SleepStatus | null;
   x: number | null;
   y: number | null;
   stale: boolean;
@@ -734,16 +1427,18 @@ export function interpAt(pts: Pt[], i: number, t: number): [number, number] {
  */
 export function trackStateAt(tr: Track, t: number): TrackState | null {
   const pts = tr.points;
-  const posture = postureAt(tr, t);
+  const seg = postureSegAt(tr, t);
+  const posture = seg?.p ?? null;
+  const sleep = seg?.sleep ?? null;
   const i = lowerBound(pts, t + 1, (p) => p.t) - 1;
-  if (i < 0) return posture ? { posture, x: null, y: null, stale: true, alpha: 1 } : null;
+  if (i < 0) return posture ? { posture, sleep, x: null, y: null, stale: true, alpha: 1 } : null;
   const a = pts[i];
   if (linked(a, pts[i + 1])) {
     const [x, y] = interpAt(pts, i, t);
-    return { posture, x, y, stale: false, alpha: 1 };
+    return { posture, sleep, x, y, stale: false, alpha: 1 };
   }
   const age = t - a.t;
-  if (age <= HOLD_MS) return { posture, x: a.x, y: a.y, stale: false, alpha: posture ? 1 : 1 - (0.8 * age) / HOLD_MS };
-  if (posture && age < STALE_MS) return { posture, x: a.x, y: a.y, stale: true, alpha: 1 };
-  return posture ? { posture, x: null, y: null, stale: true, alpha: 1 } : null;
+  if (age <= HOLD_MS) return { posture, sleep, x: a.x, y: a.y, stale: false, alpha: posture ? 1 : 1 - (0.8 * age) / HOLD_MS };
+  if (posture && age < STALE_MS) return { posture, sleep, x: a.x, y: a.y, stale: true, alpha: 1 };
+  return posture ? { posture, sleep, x: null, y: null, stale: true, alpha: 1 } : null;
 }

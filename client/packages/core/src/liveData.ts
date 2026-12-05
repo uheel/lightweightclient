@@ -1,3 +1,5 @@
+import { parsePlatformTime, platformNow } from "./time";
+
 /**
  * 解析 SignalR 推送的 DeviceData（与网页端 vendors.sdb 模块 97350 的解析一致）。
  * 推送格式：{ sn, msgType, payload, timestamp, dataType }，payload 多为数组。
@@ -92,10 +94,10 @@ const seen = (yes: boolean, at: number) => (yes ? { seenAt: at } : {});
 function ts(t: DeviceDataMessage["timestamp"]) {
   if (typeof t === "number") return t < 1e12 ? t * 1000 : t;
   if (typeof t === "string") {
-    const n = Date.parse(t.replace(" ", "T"));
-    if (!Number.isNaN(n)) return n;
+    const n = parsePlatformTime(t);
+    if (Number.isFinite(n)) return n;
   }
-  return Date.now();
+  return platformNow();
 }
 
 /** 把一条 DeviceData 转成要合并进 LiveData 的字段；不认识的 msgType 返回 null */

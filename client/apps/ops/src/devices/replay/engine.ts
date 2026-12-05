@@ -1,8 +1,24 @@
-import { assetUrl } from "@radar/core";
+import { assetUrl, platformParts, platformTicks } from "@radar/core";
 import type { PlanElement } from "../../api/room";
 import { decoratedInClient, isDecor } from "../../rooms/furniture/catalog";
 import { boundRect, containerRect, type QlConfig } from "../../rooms/qinglan";
-import { clamp, fmt, fmtTime, interpAt, linked, lowerBound, postureAt, POSTURES, trackStateAt, type ReplayData, type RoomDetail, type RoomEl } from "./data";
+import {
+  activeAlertsAt,
+  clamp,
+  fmt,
+  fmtTime,
+  interpAt,
+  linked,
+  lowerBound,
+  postureSegAt,
+  sleepAt,
+  SLEEP_STATES,
+  stateDisplay,
+  trackStateAt,
+  type ReplayData,
+  type RoomDetail,
+  type RoomEl,
+} from "./data";
 
 /**
  * 姿态回放的画布部分（移植自油猴脚本 room-posture-replay.user.js）：房间平面图 + 可缩放时间轴 + 播放。
@@ -193,7 +209,8 @@ export class ReplayEngine {
     this.q1 = q1;
     this.resizeTimeline();
     this.fitData();
-    const first = data.allTs.length ? data.allTs[0] : data.marks[0] ? data.marks[0].t : q0;
+    const firstSleep = data.sleepLanes.reduce((m, sl) => (sl.segments.length ? Math.min(m, sl.segments[0].s) : m), Infinity);
+    const first = data.allTs.length ? data.allTs[0] : data.marks[0] ? data.marks[0].t : isFinite(firstSleep) ? firstSleep : q0;
     this.seek(Math.max(q0, first - 1000));
   }
 
@@ -449,6 +466,32 @@ export class ReplayEngine {
     const trailMs = (this.opts().trail || 0) * 1000;
     const toScreen = (x: number, y: number) => [v.ox + x * v.scale, v.oy + y * v.scale] as const;
 
+    // 平台告警（如告警记录里有疑似坐地/跌倒但姿态时间线未记录对应姿态段）在触发雷达上画脉冲提示圈
+    const activeAlerts = activeAlertsAt(this.data.marks, t);
+    if (activeAlerts.length && this.detail?.elements?.length) {
+      const seenSn = new Set<string>();
+      ctx.setTransform(r, 0, 0, r, 0, 0);
+      for (const m of activeAlerts) {
+        if (seenSn.has(m.sn)) continue;
+        seenSn.add(m.sn);
+        const el = this.detail.elements.find((x) => x.sn === m.sn && x.qingLanConfig?.container);
+        const qc = el?.qingLanConfig;
+        if (!qc?.container) continue;
+        const [rx, ry] = toScreen((qc.radar?.x ?? 0) + qc.container.x, (qc.radar?.y ?? 0) + qc.container.y);
+        const pulse = 20 + 10 * Math.abs(Math.sin(performance.now() / 280));
+        ctx.beginPath();
+        ctx.arc(rx, ry, pulse, 0, Math.PI * 2);
+        ctx.fillStyle = m.color;
+        ctx.globalAlpha = 0.16;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = m.color;
+        ctx.globalAlpha = 0.7;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
     for (const tr of this.data.tracks) {
       // 尾迹：沿插值曲线画到当前位置，越旧越淡越细
       if (trailMs > 0 && tr.points.length) {
@@ -487,7 +530,7 @@ export class ReplayEngine {
       const s = trackStateAt(tr, t);
       if (!s || s.x == null || s.y == null) continue;
       const [sx, sy] = toScreen(s.x, s.y);
-      const pdef = s.posture != null ? POSTURES[s.posture] : undefined;
+      const pdef = stateDisplay(s.posture, s.sleep);
       const fill = pdef ? pdef.color : tr.color;
       ctx.setTransform(r, 0, 0, r, 0, 0);
       const alpha = (s.stale ? 0.55 : 1) * s.alpha;
@@ -574,11 +617,14 @@ export class ReplayEngine {
   // ---------- 时间轴 ----------
 
   private tlLayout() {
-    const n = this.data ? Math.max(1, this.data.tracks.length) : 1;
+    const trackCount = this.data ? this.data.tracks.length : 0;
+    const sleepCount = this.data ? this.data.sleepLanes.length : 0;
+    const n = Math.max(1, trackCount + sleepCount);
     const densTop = TL.AXIS_Y + TL.AXIS_H;
     const lanesTop = densTop + TL.DENS_H + 6;
+    const sleepTop = lanesTop + trackCount * (TL.LANE_H + TL.LANE_GAP);
     const evTop = lanesTop + n * (TL.LANE_H + TL.LANE_GAP);
-    return { densTop, lanesTop, evTop, height: evTop + TL.EV_H + 8 };
+    return { densTop, lanesTop, sleepTop, evTop, height: evTop + TL.EV_H + 8 };
   }
   private plotW = () => this.els.tlWrap.clientWidth - TL.GUTTER - TL.RIGHT;
   private xOf = (t: number) => TL.GUTTER + ((t - this.v0) / (this.v1 - this.v0)) * this.plotW();
@@ -644,6 +690,11 @@ export class ReplayEngine {
         a = Math.min(a, tr.postures[0].s);
         b = Math.max(b, tr.postures[tr.postures.length - 1].e);
       }
+    for (const sl of d.sleepLanes)
+      if (sl.segments.length) {
+        a = Math.min(a, sl.segments[0].s);
+        b = Math.max(b, sl.segments[sl.segments.length - 1].e);
+      }
     if (d.marks.length) {
       a = Math.min(a, d.marks[0].t);
       b = Math.max(b, d.marks[d.marks.length - 1].t);
@@ -693,6 +744,16 @@ export class ReplayEngine {
           ctx.fillStyle = m.color;
           ctx.fillRect(this.xOv(m.t) - 0.5, TL.OV_Y, 1.5, TL.OV_H);
         }
+    } else if (d?.sleepLanes.length) {
+      for (const sl of d.sleepLanes)
+        for (const seg of sl.segments) {
+          const x0 = Math.max(TL.GUTTER, this.xOv(seg.s));
+          const x1 = Math.min(TL.GUTTER + pw, this.xOv(seg.e));
+          if (x1 > x0) {
+            ctx.fillStyle = SLEEP_STATES[seg.status].color;
+            ctx.fillRect(x0, TL.OV_Y, Math.max(1, x1 - x0), TL.OV_H);
+          }
+        }
     }
     const vx0 = this.xOv(this.v0);
     const vx1 = Math.max(this.xOv(this.v1), vx0 + 3);
@@ -704,11 +765,9 @@ export class ReplayEngine {
     ctx.fillStyle = this.C.muted;
     ctx.fillText("全局", 8, TL.OV_Y + TL.OV_H / 2);
 
-    // 刻度
+    // 刻度（严格对齐到平台真实时区的整秒 / 整分 / 整点 / 零点，不看本机时区）
     const span = this.v1 - this.v0;
     const step = this.pickStep(span, pw);
-    const off = new Date(this.v0).getTimezoneOffset() * 60000;
-    let tick = Math.ceil((this.v0 - off) / step) * step + off;
     const axisLine = TL.AXIS_Y + TL.AXIS_H;
     ctx.strokeStyle = this.C.line;
     ctx.beginPath();
@@ -716,9 +775,9 @@ export class ReplayEngine {
     ctx.lineTo(TL.GUTTER + pw, axisLine + 0.5);
     ctx.stroke();
     let lastDay = "";
-    for (; tick <= this.v1; tick += step) {
+    for (const tick of platformTicks(this.v0, this.v1, step)) {
       const x = Math.round(this.xOf(tick)) + 0.5;
-      const dt = new Date(tick);
+      const p = platformParts(tick);
       ctx.strokeStyle = this.C.line;
       ctx.beginPath();
       ctx.moveTo(x, axisLine - 5);
@@ -731,8 +790,8 @@ export class ReplayEngine {
       ctx.stroke();
       ctx.fillStyle = this.C.text;
       ctx.textAlign = "center";
-      ctx.fillText(step < 6e4 ? fmtTime(dt) : fmtTime(dt).slice(0, 5), x, axisLine - 12);
-      const day = `${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      ctx.fillText(step < 6e4 ? fmtTime(tick) : fmtTime(tick).slice(0, 5), x, axisLine - 12);
+      const day = `${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
       if (day !== lastDay) {
         ctx.fillStyle = this.C.muted;
         ctx.fillText(day, x, axisLine - 25);
@@ -784,16 +843,37 @@ export class ReplayEngine {
         const x1 = Math.min(TL.GUTTER + pw, this.xOf(b));
         ctx.fillRect(x0, y + TL.LANE_H - 4, Math.max(1, x1 - x0), 4);
       }
-      for (const seg of tr.postures) {
-        if (seg.e < this.v0 || seg.s > this.v1) continue;
-        const pdef = POSTURES[seg.p];
-        const x0 = Math.max(TL.GUTTER, this.xOf(seg.s));
-        const x1 = Math.min(TL.GUTTER + pw, this.xOf(seg.e));
-        ctx.fillStyle = pdef ? pdef.color : "#C9CDDC";
-        ctx.fillRect(x0, y + (pdef?.alarm ? 0 : 2), Math.max(1, x1 - x0), TL.LANE_H - (pdef?.alarm ? 4 : 6));
+      // 先画普通姿态，再把告警姿态画在上层并给足最小宽度，避免 1 秒的疑似坐地 / 疑似跌倒被相邻普通姿态盖住
+      for (const alarmPass of [false, true]) {
+        for (const seg of tr.postures) {
+          if (seg.e < this.v0 || seg.s > this.v1) continue;
+          const pdef = stateDisplay(seg.p, seg.sleep);
+          if (!!pdef?.alarm !== alarmPass) continue;
+          const x0 = Math.max(TL.GUTTER, this.xOf(seg.s));
+          const x1 = Math.min(TL.GUTTER + pw, this.xOf(seg.e));
+          ctx.fillStyle = pdef ? pdef.color : "#C9CDDC";
+          ctx.fillRect(x0, y + (alarmPass ? 0 : 2), Math.max(alarmPass ? 3 : 1, x1 - x0), TL.LANE_H - (alarmPass ? 2 : 6));
+        }
       }
     });
-    if (!tracks.length) {
+    const sleepLanes = d ? d.sleepLanes : [];
+    sleepLanes.forEach((sl, i) => {
+      const y = L.sleepTop + i * (TL.LANE_H + TL.LANE_GAP);
+      ctx.fillStyle = this.C.muted;
+      let label = sl.label;
+      while (ctx.measureText(label).width > TL.GUTTER - 16 && label.length > 2) label = label.slice(0, -2) + "…";
+      ctx.fillText(label, 8, y + TL.LANE_H / 2 + 1);
+      ctx.fillStyle = this.C.lane;
+      ctx.fillRect(TL.GUTTER, y, pw, TL.LANE_H);
+      for (const seg of sl.segments) {
+        if (seg.e < this.v0 || seg.s > this.v1) continue;
+        const x0 = Math.max(TL.GUTTER, this.xOf(seg.s));
+        const x1 = Math.min(TL.GUTTER + pw, this.xOf(seg.e));
+        ctx.fillStyle = SLEEP_STATES[seg.status].color;
+        ctx.fillRect(x0, y + 2, Math.max(1, x1 - x0), TL.LANE_H - 6);
+      }
+    });
+    if (!tracks.length && !sleepLanes.length) {
       ctx.fillStyle = this.C.muted;
       ctx.fillText(d ? "这段时间没有轨迹和姿态数据" : "查询后显示", TL.GUTTER + 8, L.lanesTop + TL.LANE_H / 2);
     }
@@ -865,15 +945,24 @@ export class ReplayEngine {
     if (d) {
       const laneIdx = Math.floor((y - L.lanesTop) / (TL.LANE_H + TL.LANE_GAP));
       d.tracks.forEach((tr, i) => {
-        const p = postureAt(tr, t);
-        const pdef = p != null ? POSTURES[p] : undefined;
+        const seg = postureSegAt(tr, t);
+        const pdef = seg ? stateDisplay(seg.p, seg.sleep) : undefined;
         if (pdef || i === laneIdx) {
           lines.push(`<i style="background:${tr.color}"></i>${esc(tr.label)}：${pdef ? pdef.text : "—"}`);
         }
       });
+      const slIdx = laneIdx - d.tracks.length;
+      d.sleepLanes.forEach((sl, i) => {
+        const st = sleepAt(sl.segments, t);
+        if (st || i === slIdx) {
+          const sdef = st ? SLEEP_STATES[st] : undefined;
+          lines.push(`<i style="background:${sdef ? sdef.color : this.C.muted}"></i>${esc(sl.label)}：${sdef ? sdef.short : "—"}`);
+        }
+      });
       const tol = ((this.v1 - this.v0) / this.plotW()) * 4;
       for (const m of d.marks.filter((m) => Math.abs(m.t - t) <= tol).slice(0, 5)) {
-        lines.push(`<i style="background:${m.color}"></i>${fmtTime(new Date(m.t))} ${esc(m.text)}`);
+        const tag = m.source === "alert" ? "（平台告警）" : "";
+        lines.push(`<i style="background:${m.color}"></i>${fmtTime(m.t)} ${esc(m.text)}${tag}`);
       }
     }
     tip.innerHTML = lines.join("<br>");
@@ -1040,7 +1129,9 @@ export class ReplayEngine {
 
   toStart() {
     const d = this.data;
-    this.seek(d?.allTs.length ? Math.max(this.q0, d.allTs[0] - 1000) : this.q0);
+    const firstSleep = d?.sleepLanes.reduce((m, sl) => (sl.segments.length ? Math.min(m, sl.segments[0].s) : m), Infinity) ?? Infinity;
+    const first = d?.allTs.length ? d.allTs[0] : isFinite(firstSleep) ? firstSleep : this.q0;
+    this.seek(Math.max(this.q0, first - 1000));
   }
 
   step(ms: number) {

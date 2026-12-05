@@ -1,6 +1,7 @@
 import * as signalR from "@microsoft/signalr";
 import { apiBase } from "./http";
 import { session } from "./session";
+import { platformNow } from "./time";
 
 /**
  * 平台的实时通道：ASP.NET Core SignalR，地址 /hub/message。
@@ -80,7 +81,7 @@ function emitEvent(method: string, payload: unknown) {
       /* 保留原文 */
     }
   }
-  const e = { time: Date.now(), method, payload };
+  const e = { time: platformNow(), method, payload };
   for (const l of eventListeners) l(e);
 }
 

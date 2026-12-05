@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Dropdown, Empty, InputNumber, Spin } from "antd";
-import { DeleteOutlined, HomeOutlined, MoreOutlined, PictureOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import { AppstoreAddOutlined, DeleteOutlined, HomeOutlined, MoreOutlined, OrderedListOutlined, PictureOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import { perfTimer } from "@radar/core";
 import { getClientAssets, setBuildingImage, type ClientAssets } from "../api/clientAssets";
 import { bindBedDevice, getRadars, getRoomDevices, unbindBedKeepRoom, type RoomDevice } from "../api/device";
@@ -18,6 +18,7 @@ import {
   renameBuilding,
   renameRoom,
   setRoomSize,
+  updateBed,
   updateFloor,
   type BedRow,
   type Building,
@@ -25,7 +26,17 @@ import {
 } from "../api/space";
 import EditableText from "../spaces/EditableText";
 import RoomPanel from "../spaces/RoomPanel";
-import { AddBuildingDialog, AddFloorsDialog, AddRoomsDialog, BedCheckInDialog, DeleteDialog } from "../spaces/dialogs";
+import type { SortScope } from "../spaces/bedSort";
+import {
+  AddBuildingDialog,
+  AddFloorsDialog,
+  AddRoomsDialog,
+  BatchDeleteDialog,
+  BedCheckInDialog,
+  BedSortDialog,
+  DeleteDialog,
+  type BatchDeleteTarget,
+} from "../spaces/dialogs";
 import { indexSpaces, roomsOfBuilding, roomsOfFloor, tallyRooms, without, type Spaces, type Tally } from "../spaces/model";
 import { nextBedName } from "../spaces/names";
 import { useGuide, useGuideFocus } from "../guide/GuideContext";
@@ -61,6 +72,8 @@ export default function SpacesPage() {
   const [roomsFor, setRoomsFor] = useState<{ building: Building; floor: Floor }>();
   const [del, setDel] = useState<DeleteTarget>();
   const [checkInBed, setCheckInBed] = useState<BedRow>();
+  const [sortScope, setSortScope] = useState<SortScope>();
+  const [batchDel, setBatchDel] = useState<BatchDeleteTarget>();
   /** 选中房间里的设备和它们绑的床位（只有床位绑定要单独取） */
   const [roomDevices, setRoomDevices] = useState<{ roomId: string; list: RoomDevice[] }>();
   /** 楼栋 id → 图片文件 id（客户端自己存的，平台楼栋上没有图片字段） */
@@ -322,6 +335,11 @@ export default function SpacesPage() {
     setData((d) => ({ ...d, beds: d.beds.map((x) => (x.id === b.id ? { ...x, bedName: name } : x)) }));
   }
 
+  async function onSetBedNumber(b: BedRow, bedNumber: number) {
+    await act("改床位号", () => updateBed(b.id, { bedNumber }));
+    setData((d) => ({ ...d, beds: d.beds.map((x) => (x.id === b.id ? { ...x, bedNumber } : x)) }));
+  }
+
   async function onBindBedDevice(r: Room, b: BedRow, deviceId: string) {
     await act("绑设备", () => bindBedDevice(b.id, deviceId));
     setData((d) => ({ ...d, beds: d.beds.map((x) => (x.id === b.id ? { ...x, deviceCount: (x.deviceCount ?? 0) + 1 } : x)) }));
@@ -350,6 +368,30 @@ export default function SpacesPage() {
   const buildingTally = (b: Building) => tallyRooms(ix, roomsOfBuilding(ix, b.id), ix.floorsOf.get(b.id)?.length ?? 0);
   const toList = () => pick(undefined);
 
+  const floorsOf = useCallback((id: string) => ix.floorsOf.get(id) ?? [], [ix]);
+  const existingOf = useCallback((id: string) => roomsOfFloor(ix, id), [ix]);
+
+  /** 从楼栋列表或楼层列表直接打开批量加房间：优先挑第一个空楼层 */
+  function openBatchRooms(b?: Building) {
+    const pickFloor = (building: Building) => {
+      const fls = floorsOf(building.id);
+      if (!fls.length) return undefined;
+      return fls.find((f) => existingOf(f.id).length === 0) ?? fls[fls.length - 1];
+    };
+    if (b) {
+      const floor = pickFloor(b);
+      if (floor) setRoomsFor({ building: b, floor });
+      return;
+    }
+    const candidates = ix.buildings.filter((x) => floorsOf(x.id).length > 0);
+    if (!candidates.length) return;
+    const withEmpty = candidates.find((x) => floorsOf(x.id).some((f) => existingOf(f.id).length === 0)) ?? candidates[0]!;
+    const floor = pickFloor(withEmpty);
+    if (floor) setRoomsFor({ building: withEmpty, floor });
+  }
+
+  const hasAnyFloor = data.floors.length > 0;
+
   return (
     <div className="space-page">
       <section className="space-main">
@@ -369,6 +411,8 @@ export default function SpacesPage() {
             onRename={onRenameFloor(curFloor)}
             onNumber={(n) => setFloorNumber(curFloor, n)}
             onAddRooms={() => setRoomsFor({ building: curBuilding, floor: curFloor })}
+            onSortBeds={floorTally(curFloor).beds > 0 ? () => setSortScope({ kind: "floor", buildingId: curBuilding.id, floorId: curFloor.id }) : undefined}
+            onBatchDelete={floorTally(curFloor).rooms > 0 ? () => setBatchDel({ mode: "rooms", scope: { kind: "floor", buildingId: curBuilding.id, floorId: curFloor.id } }) : undefined}
             onDelete={() => askDeleteFloor(curFloor)}
             panel={
               curRoom && (
@@ -386,7 +430,9 @@ export default function SpacesPage() {
                   onResize={(w, l) => onResize(curRoom, w, l)}
                   onAddBed={() => onAddBed(curRoom)}
                   onRenameBed={onRenameBed}
+                  onSetBedNumber={onSetBedNumber}
                   onDeleteBed={onDeleteBed}
+                  onBatchDeleteBeds={() => setBatchDel({ mode: "beds", scope: { kind: "room", buildingId: curBuilding.id, floorId: curFloor.id, roomId: curRoom.id } })}
                   onDelete={() => askDeleteRoom(curRoom)}
                 />
               )
@@ -402,6 +448,9 @@ export default function SpacesPage() {
             onPickFloor={(id) => pick({ kind: "floor", id })}
             onRename={onRenameBuilding(curBuilding)}
             onAddFloors={() => setFloorsFor(curBuilding)}
+            onAddRooms={() => openBatchRooms(curBuilding)}
+            onSortBeds={buildingTally(curBuilding).beds > 0 ? () => setSortScope({ kind: "building", buildingId: curBuilding.id }) : undefined}
+            onBatchDelete={buildingTally(curBuilding).rooms > 0 ? () => setBatchDel({ mode: "rooms", scope: { kind: "building", buildingId: curBuilding.id } }) : undefined}
             onDelete={() => askDeleteBuilding(curBuilding)}
           />
         ) : (
@@ -412,6 +461,9 @@ export default function SpacesPage() {
             tally={buildingTally}
             onPick={(id) => pick({ kind: "building", id })}
             onAdd={() => setAddingBuilding(true)}
+            onAddRooms={hasAnyFloor ? () => openBatchRooms() : undefined}
+            onSortBeds={allBeds > 0 ? () => setSortScope({ kind: "all" }) : undefined}
+            onBatchDelete={data.rooms.length > 0 ? () => setBatchDel({ mode: "rooms", scope: { kind: "all" } }) : undefined}
             onRefresh={() => load()}
             onDelete={askDeleteBuilding}
             images={images}
@@ -435,9 +487,16 @@ export default function SpacesPage() {
         }}
       />
       <AddRoomsDialog
-        target={roomsFor && { ...roomsFor, existing: roomsOfFloor(ix, roomsFor.floor.id) }}
+        target={roomsFor}
+        buildings={ix.buildings}
+        floorsOf={floorsOf}
+        existingOf={existingOf}
         rooms={data.rooms}
         roomLabel={roomLabel}
+        onChangeTarget={(next) => {
+          setRoomsFor(next);
+          if (sel?.kind === "floor") pick({ kind: "floor", id: next.floor.id });
+        }}
         onClose={() => setRoomsFor(undefined)}
         onDone={() => load(true)}
       />
@@ -451,6 +510,15 @@ export default function SpacesPage() {
           if (b) setData((d) => ({ ...d, beds: d.beds.map((x) => (x.id === b.id ? { ...x, bedStatus: 2, realName: name } : x)) }));
         }}
       />
+      <BedSortDialog
+        open={!!sortScope}
+        initialScope={sortScope ?? { kind: "all" }}
+        ix={ix}
+        allBeds={data.beds}
+        onClose={() => setSortScope(undefined)}
+        onDone={() => load(true, false)}
+      />
+      <BatchDeleteDialog target={batchDel} ix={ix} onClose={() => setBatchDel(undefined)} onDone={() => load(true)} />
       <DeleteDialog
         target={del}
         onCancel={() => setDel(undefined)}
@@ -519,6 +587,9 @@ function BuildingsView({
   tally,
   onPick,
   onAdd,
+  onAddRooms,
+  onSortBeds,
+  onBatchDelete,
   onRefresh,
   onDelete,
   images,
@@ -532,6 +603,9 @@ function BuildingsView({
   tally: (b: Building) => Tally;
   onPick: (id: string) => void;
   onAdd: () => void;
+  onAddRooms?: () => void;
+  onSortBeds?: () => void;
+  onBatchDelete?: () => void;
   onRefresh: () => void;
   onDelete: (b: Building) => void;
   images: Record<string, string>;
@@ -550,6 +624,21 @@ function BuildingsView({
         </span>
         <span className="grow" />
         <Button type="text" icon={<ReloadOutlined />} onClick={onRefresh} title="刷新" />
+        {onBatchDelete && (
+          <Button danger icon={<DeleteOutlined />} onClick={onBatchDelete}>
+            批量删除
+          </Button>
+        )}
+        {onSortBeds && (
+          <Button icon={<OrderedListOutlined />} onClick={onSortBeds}>
+            实时监护排序
+          </Button>
+        )}
+        {onAddRooms && (
+          <Button icon={<AppstoreAddOutlined />} onClick={onAddRooms}>
+            批量加房间
+          </Button>
+        )}
         <Button type="primary" icon={<PlusOutlined />} onClick={onAdd}>
           新建楼栋
         </Button>
@@ -606,7 +695,7 @@ function BuildingsView({
           <GuideEmpty
             icon={<HomeOutlined />}
             title="先建一栋楼"
-            desc="雷达、床位、长者都挂在房间上。顺序是：新建楼栋 → 批量加楼层 → 批量加房间（写 301-310 这样的范围，每间可以带几张床）。"
+            desc="雷达、床位、长者都挂在房间上。顺序是：新建楼栋 → 批量加楼层 → 批量加房间（支持编号规则、跳过含 4、多规格分组，每间可以带几张床）。"
           >
             <Button type="primary" icon={<PlusOutlined />} onClick={onAdd}>
               新建楼栋
@@ -627,6 +716,9 @@ function BuildingView({
   onPickFloor,
   onRename,
   onAddFloors,
+  onAddRooms,
+  onSortBeds,
+  onBatchDelete,
   onDelete,
 }: {
   building: Building;
@@ -636,6 +728,9 @@ function BuildingView({
   onPickFloor: (id: string) => void;
   onRename: (name: string) => Promise<void>;
   onAddFloors: () => void;
+  onAddRooms: () => void;
+  onSortBeds?: () => void;
+  onBatchDelete?: () => void;
   onDelete: () => void;
 }) {
   const ts = floors.map(floorTally);
@@ -650,6 +745,21 @@ function BuildingView({
           {floors.length} 层 · {sum("rooms")} 间 · {sum("beds")} 床 · {people} 人入住
         </span>
         <span className="grow" />
+        {onBatchDelete && (
+          <Button danger icon={<DeleteOutlined />} onClick={onBatchDelete}>
+            批量删除
+          </Button>
+        )}
+        {onSortBeds && (
+          <Button icon={<OrderedListOutlined />} onClick={onSortBeds}>
+            实时监护排序
+          </Button>
+        )}
+        {floors.length > 0 && (
+          <Button icon={<AppstoreAddOutlined />} onClick={onAddRooms}>
+            批量加房间
+          </Button>
+        )}
         <Button type="primary" icon={<PlusOutlined />} onClick={onAddFloors}>
           加楼层
         </Button>
@@ -706,6 +816,8 @@ function FloorView({
   onRename,
   onNumber,
   onAddRooms,
+  onSortBeds,
+  onBatchDelete,
   onDelete,
   panel,
 }: {
@@ -722,6 +834,8 @@ function FloorView({
   onRename: (name: string) => Promise<void>;
   onNumber: (n: number) => void;
   onAddRooms: () => void;
+  onSortBeds?: () => void;
+  onBatchDelete?: () => void;
   onDelete: () => void;
   panel?: React.ReactNode;
 }) {
@@ -747,8 +861,18 @@ function FloorView({
           {tally.rooms} 间 · {tally.beds} 床 · {tally.occupied.length} 人入住
         </span>
         <span className="grow" />
+        {onBatchDelete && (
+          <Button danger icon={<DeleteOutlined />} onClick={onBatchDelete}>
+            批量删除
+          </Button>
+        )}
+        {onSortBeds && (
+          <Button icon={<OrderedListOutlined />} onClick={onSortBeds}>
+            实时监护排序
+          </Button>
+        )}
         <Button type="primary" icon={<PlusOutlined />} onClick={onAddRooms}>
-          加房间
+          批量加房间
         </Button>
         <Dropdown menu={{ items: [{ key: "del", label: "删除楼层", danger: true, icon: <DeleteOutlined />, onClick: onDelete }] }} trigger={["click"]}>
           <Button icon={<MoreOutlined />} />
@@ -770,7 +894,11 @@ function FloorView({
                     <span className="space-room-beds">
                       {beds.length === 0 && <span className="muted small">没有床位</span>}
                       {beds.slice(0, 6).map((b) => (
-                        <span key={b.id} className={`space-bed${occupied(b) ? " on" : ""}`} title={b.bedName}>
+                        <span
+                          key={b.id}
+                          className={`space-bed${occupied(b) ? " on" : ""}`}
+                          title={`${b.bedName}${b.bedNumber !== undefined && b.bedNumber !== null ? ` · 床位号 ${b.bedNumber}` : ""}`}
+                        >
                           {occupied(b) ? b.realName ?? "已住" : "空"}
                         </span>
                       ))}
@@ -781,13 +909,13 @@ function FloorView({
                 );
               })}
               <button className="space-room add" onClick={onAddRooms}>
-                <PlusOutlined /> 加房间
+                <PlusOutlined /> 批量加房间
               </button>
             </div>
           ) : (
             <Empty style={{ marginTop: 80 }} description="这层还没有房间">
               <Button type="primary" icon={<PlusOutlined />} onClick={onAddRooms}>
-                加房间
+                批量加房间
               </Button>
             </Empty>
           )}

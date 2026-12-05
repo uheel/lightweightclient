@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Segmented, Spin, Tooltip } from "antd";
 import { CheckCircleFilled, CloseCircleFilled, ExclamationCircleFilled, QuestionCircleFilled } from "@ant-design/icons";
-import dayjs from "dayjs";
+import { formatPlatformDateTime, formatPlatformMDHM, formatPlatformMDHMS, isAbortError, platformNow } from "@radar/core";
 import { getHeartbeats, getHeartbeatsSince, getLatestAngle, isSlim, RECENT_HB_MS, writeDeviceProperties, type Heartbeat } from "../api/device";
 import { ANGLE_STD, AXES, AXIS_COLOR, deg, evaluate, GRADE_COLOR, heartbeatInterval, signed, type Axis } from "./angle";
 import { BubbleLevel, PitchView } from "./angleviews/Gauges";
@@ -16,7 +16,6 @@ import AttitudeView from "./angleviews/AttitudeView";
  * 所以做成按钮 + 倒计时，现场调角度时点。
  */
 
-const FMT = "YYYY-MM-DD HH:mm:ss";
 const POLL_MS = 5000;
 /** 超过 3 分钟没有新心跳，提示数据过期 */
 const STALE_MS = 3 * 60 * 1000;
@@ -62,7 +61,7 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   /** 趋势图时间窗的终点：加载和收到新心跳时更新（不按秒刷新，避免整页每秒重绘） */
-  const [windowEnd, setWindowEnd] = useState(Date.now());
+  const [windowEnd, setWindowEnd] = useState(() => platformNow());
   const listRef = useRef(list);
   listRef.current = list;
 
@@ -73,11 +72,11 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
   const { message } = App.useApp();
   const [continuousUntil, setContinuousUntil] = useState(0);
   const [starting, setStarting] = useState(false);
-  const [tick, setTick] = useState(Date.now());
+  const [tick, setTick] = useState(() => platformNow());
   const continuousLeft = Math.max(0, Math.ceil((continuousUntil - tick) / 1000));
   useEffect(() => {
     if (!continuousLeft) return;
-    const t = setTimeout(() => setTick(Date.now()), 1000);
+    const t = setTimeout(() => setTick(platformNow()), 1000);
     return () => clearTimeout(t);
   }, [continuousLeft, tick]);
   useEffect(() => setContinuousUntil(0), [sn]);
@@ -85,8 +84,9 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
     setStarting(true);
     try {
       await writeDeviceProperties(sn, [{ propertyName: CONTINUOUS_PROP, value: 1 }], false);
-      setContinuousUntil(Date.now() + CONTINUOUS_MS);
-      setTick(Date.now());
+      const now = platformNow();
+      setContinuousUntil(now + CONTINUOUS_MS);
+      setTick(now);
       message.success("已下发，设备会持续上报角度约 70 秒");
     } catch (e) {
       message.error(`下发失败：${e instanceof Error ? e.message : String(e)}`);
@@ -98,60 +98,61 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
   // 加载时间窗内的心跳；窗不到 2 小时且窗内没有时，取最近 2 小时里的最后几次上报。
   // Ultra 系列另取时间窗前的最后一次上报（往回最多半年）
   useEffect(() => {
-    let alive = true;
+    const ac = new AbortController();
     setLoading(true);
     setError(undefined);
     setList([]);
     (async () => {
       try {
-        const t0 = dayjs().subtract(minutes, "minute");
+        const t1 = platformNow();
+        const t0 = t1 - minutes * 60e3;
         const [inWin, before] = await Promise.all([
-          getHeartbeats(sn, [t0.format(FMT), dayjs().add(1, "minute").format(FMT)], Math.min(30000, minutes * 2 + 20), deviceType),
+          getHeartbeats(sn, [formatPlatformDateTime(t0), formatPlatformDateTime(t1 + 60e3)], Math.min(30000, minutes * 2 + 20), deviceType, { signal: ac.signal }),
           // 用本机记着的最近一次角度，不再每次往回查半年；最近一次落在窗内时窗内已经有了
-          slim ? getLatestAngle(sn, deviceType).then((hb) => (hb && hb.t < t0.valueOf() ? [hb] : [])) : Promise.resolve([]),
+          slim ? getLatestAngle(sn, deviceType, { signal: ac.signal }).then((hb) => (hb && hb.t < t0 ? [hb] : [])) : Promise.resolve([]),
         ]);
         let hist = [...before.filter((p) => !inWin.length || p.t < inWin[0].t), ...inWin];
-        if (!hist.length && !slim && minutes * 60e3 < RECENT_HB_MS) hist = await getHeartbeatsSince(sn);
-        if (alive) {
+        if (!hist.length && !slim && minutes * 60e3 < RECENT_HB_MS) hist = await getHeartbeatsSince(sn, undefined, 8, deviceType, { signal: ac.signal });
+        if (!ac.signal.aborted) {
           setList(hist);
-          setWindowEnd(Date.now());
+          setWindowEnd(platformNow());
         }
       } catch (e) {
-        if (alive) setError(e instanceof Error ? e.message : String(e));
+        if (!ac.signal.aborted && !isAbortError(e)) setError(e instanceof Error ? e.message : String(e));
       } finally {
-        if (alive) setLoading(false);
+        if (!ac.signal.aborted) setLoading(false);
       }
     })();
     return () => {
-      alive = false;
+      ac.abort();
     };
   }, [sn, minutes, deviceType]);
 
   // 每 5 秒拉上一条之后的新心跳，追加新的。上一次返回后才排下一次：平台慢的时候不会越堆越多、占满连接名额
   useEffect(() => {
     if (loading) return;
-    let alive = true;
+    const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
         const last = listRef.current[listRef.current.length - 1];
         // Ultra 系列开着持续上报时约每秒一条，一次多取一些
         // Ultra 系列的 t 是设备时间，和平台入库时间差几秒，往前多查 10 秒，靠下面按 t 去重
-        const from = last ? last.t - (slim ? 10e3 : 0) : Date.now() - 10 * 60e3;
-        const rows = await getHeartbeatsSince(sn, from, slim ? 30 : 8, deviceType);
+        const from = last ? last.t - (slim ? 10e3 : 0) : platformNow() - 10 * 60e3;
+        const rows = await getHeartbeatsSince(sn, from, slim ? 30 : 8, deviceType, { signal: ac.signal, priority: "low" });
         const fresh = rows.filter((p) => !last || p.t > last.t);
-        if (alive && fresh.length) {
+        if (!ac.signal.aborted && fresh.length) {
           setList((l) => [...l, ...fresh]);
-          setWindowEnd(Date.now());
+          setWindowEnd(platformNow());
         }
       } catch {
         /* 下次再试 */
       }
-      if (alive) timer = setTimeout(poll, POLL_MS);
+      if (!ac.signal.aborted) timer = setTimeout(poll, POLL_MS);
     };
     timer = setTimeout(poll, POLL_MS);
     return () => {
-      alive = false;
+      ac.abort();
       clearTimeout(timer);
     };
   }, [sn, loading, deviceType, slim]);
@@ -302,9 +303,9 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
 
 /** 上报信息：最近上报多久前、预计下次上报。自己每秒刷新，不带动整页重绘 */
 function ReportMeta({ list, online, slim, continuous }: { list: Heartbeat[]; online: boolean; slim: boolean; continuous: boolean }) {
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => platformNow());
   useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 1000);
+    const tick = setInterval(() => setNow(platformNow()), 1000);
     return () => clearInterval(tick);
   }, []);
   const latest = list[list.length - 1];
@@ -313,7 +314,7 @@ function ReportMeta({ list, online, slim, continuous }: { list: Heartbeat[]; onl
     // 只在姿态变化时上报：没有"下次上报"，也不能按上报时间判断过期
     meta.push(
       <span key="last">
-        最近一次角度上报 <b>{dayjs(latest.t).format(FMT)}</b>（{fmtAgo(now - latest.t)}）
+        最近一次角度上报 <b>{formatPlatformDateTime(latest.t)}</b>（{fmtAgo(now - latest.t)}）
       </span>,
       <span key="next">
         {continuous ? "持续上报中，约每秒一个采样" : "这类设备只在姿态变化时上报角度，之后没动过就一直是这个角度；现场调角度时点上方“持续上报 70 秒”"}
@@ -324,7 +325,7 @@ function ReportMeta({ list, online, slim, continuous }: { list: Heartbeat[]; onl
     const next = heartbeatInterval(list) - age;
     meta.push(
       <span key="last">
-        最近上报 <b>{dayjs(latest.t).format(FMT)}</b>（{fmtAgo(age)}）
+        最近上报 <b>{formatPlatformDateTime(latest.t)}</b>（{fmtAgo(age)}）
       </span>,
       <span key="next">{next > 0 ? <>预计 <b>{Math.ceil(next / 1000)}</b> 秒后下次上报</> : `等待上报中（已超出预计 ${Math.ceil(-next / 1000)} 秒）`}</span>,
     );
@@ -439,12 +440,12 @@ function AngleChart({ list, type, t0, t1, slim }: { list: Heartbeat[]; type: num
           );
         })}
         <div className="angle-ticks">
-          <span>{dayjs(t0).format("MM-DD HH:mm")}</span>
-          <span>{dayjs(t1).format("MM-DD HH:mm")}</span>
+          <span>{formatPlatformMDHM(t0)}</span>
+          <span>{formatPlatformMDHM(t1)}</span>
         </div>
         {hover && hevs && (
           <div className="chart-tip" style={{ left: `calc(${LABEL_W}px + (100% - ${LABEL_W + RANGE_W}px) * ${xOf(hover.t) / W})` }}>
-            <b>{dayjs(hover.t).format("MM-DD HH:mm:ss")}</b>
+            <b>{formatPlatformMDHMS(hover.t)}</b>
             {hevs.axes.map((a) => (
               <div key={a.k} style={{ color: a.grade === "bad" ? "#FF8A8A" : undefined }}>
                 angle_{a.k}：{deg(a.value, 2)}（{signed(a.dev, 2)}）

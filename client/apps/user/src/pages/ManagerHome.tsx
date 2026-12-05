@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Segmented, Table, type TableColumnsType } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
+import { formatPlatformHM, formatPlatformMDHM, parsePlatformTime, platformStartOfMonth, platformWall } from "@radar/core";
 import { useCare } from "../care/CareContext";
 import { getAlertsInRange, getMemberPlaces, type AlertRecord, type MemberPlace } from "../care/api";
 import { durationText } from "../care/state";
@@ -19,13 +19,13 @@ type Period = "today" | "week" | "month";
 const PERIOD_LABEL: Record<Period, string> = { today: "今天", week: "近 7 天", month: "本月" };
 
 function periodRange(p: Period): [string, string] {
-  const end = dayjs();
+  const end = platformWall();
   const start = p === "today" ? end.startOf("day") : p === "week" ? end.subtract(6, "day").startOf("day") : end.startOf("month");
   const f = "YYYY-MM-DD HH:mm:ss";
   return [start.format(f), end.format(f)];
 }
 
-const parse = (t?: string) => (t ? dayjs(t.replace(" ", "T")).valueOf() : NaN);
+const parse = (t?: string) => (t ? parsePlatformTime(t) : NaN);
 
 /** 告警从发生到处理完成的分钟数；未处理返回 undefined */
 function handleMinutes(a: AlertRecord) {
@@ -120,7 +120,7 @@ export default function ManagerHome() {
   const list = records ?? [];
   const processed = list.filter((a) => a.alertStatus === 2);
   const timelyAll = timeliness(list, now, TIMELY_MIN);
-  const monthStart = dayjs().startOf("month").valueOf();
+  const monthStart = platformStartOfMonth();
   // 只算在床位上的长者（与"在院长者"同一口径；档案里还有没分配床位的人）
   const memberIds = new Set(members.map((m) => m.memberId));
   const newThisMonth = (places ?? []).filter((p) => memberIds.has(p.id) && parse(p.checkInAt) >= monthStart).length;
@@ -355,7 +355,7 @@ export default function ManagerHome() {
                       {who} · {areaOf(a)}
                     </span>
                     <span className="muted">
-                      <span className="mono">{dayjs(parse(a.createdAt)).format(period === "today" ? "HH:mm" : "MM-DD HH:mm")}</span>
+                      <span className="mono">{period === "today" ? formatPlatformHM(parse(a.createdAt)) : formatPlatformMDHM(parse(a.createdAt))}</span>
                       {h !== undefined && (
                         <>
                           {" "}

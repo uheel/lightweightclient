@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Checkbox, Progress } from "antd";
 import { CheckOutlined, CheckCircleFilled, CloseOutlined, DownOutlined, InfoCircleOutlined, MinusOutlined, QuestionCircleOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
+import { formatPlatformAgo } from "@radar/core";
 import { useGuide } from "./GuideContext";
 import type { Step } from "./steps";
 import "./guide.css";
@@ -110,7 +110,7 @@ export function GuideDrawer({ orgName }: { orgName: string }) {
 
   if (!g?.open) return null;
   const total = steps.length || 7;
-  const checked = g.checkedAt ? `${dayjs(g.checkedAt).fromNow()}检查` : "";
+  const checked = g.checkedAt ? `${formatPlatformAgo(g.checkedAt)}检查` : "";
   const style = { right: shown.right, top: shown.top };
   const closeTitle = "关闭（点标题栏的快速开始再打开）";
 

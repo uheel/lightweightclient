@@ -1,3 +1,5 @@
+import { setPlatformTimeZone } from "./time";
+
 /**
  * 登录会话。token 只保存在内存里，关闭应用即失效；
  * 服务器地址和用户名记在 localStorage，方便下次登录。
@@ -20,6 +22,8 @@ export interface Session {
   orgName: string;
   /** 登录时所在的机构 */
   rawOrgId: string;
+  /** 当前机构在平台上的生效时区（来自 /sapi/org 的 effectiveTimeZoneId，规范化为 IANA 或 UTC±HH:mm） */
+  timeZone?: string;
   /** /sapi/permission/resources 返回的权限 key（已按 orgId:userId:key 做过 md5） */
   resources: string[];
 }
@@ -50,9 +54,11 @@ function saveDev(s: Session | null) {
 }
 
 let current: Session | null = loadDev();
+if (current?.timeZone) setPlatformTimeZone(current.timeZone);
 const listeners = new Set<Listener>();
 
 function emit(reason?: "expired") {
+  setPlatformTimeZone(current?.timeZone);
   saveDev(current);
   for (const l of listeners) l(current, reason);
 }
@@ -79,24 +85,45 @@ export const session = {
 };
 
 const PREFS_KEY = "RC_LOGIN_PREFS";
+const MAX_RECENT_SERVERS = 8;
 
 export interface LoginPrefs {
   server: string;
   username: string;
+  /** 最近登录过的自定义服务器地址（不含预设，按最近使用排序） */
+  recentServers?: string[];
 }
 
 export function loadPrefs(): Partial<LoginPrefs> {
   try {
-    return JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+    const parsed = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") as Partial<LoginPrefs>;
+    return parsed && typeof parsed === "object" ? parsed : {};
   } catch {
     return {};
   }
 }
 
-export function savePrefs(p: LoginPrefs) {
+export function savePrefs(p: Partial<LoginPrefs>) {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+    const next = { ...loadPrefs(), ...p };
+    localStorage.setItem(PREFS_KEY, JSON.stringify(next));
   } catch {
     /* 忽略 */
   }
+}
+
+/** 记录一条最近使用的自定义服务器地址，返回去重并截断后的新列表 */
+export function addRecentServer(url: string): string[] {
+  const cur = loadPrefs().recentServers ?? [];
+  const next = [url, ...cur.filter((x) => x !== url)].slice(0, MAX_RECENT_SERVERS);
+  savePrefs({ recentServers: next });
+  return next;
+}
+
+/** 从最近使用的自定义服务器列表里删掉一条，返回更新后的列表 */
+export function removeRecentServer(url: string): string[] {
+  const cur = loadPrefs().recentServers ?? [];
+  const next = cur.filter((x) => x !== url);
+  savePrefs({ recentServers: next });
+  return next;
 }

@@ -26,7 +26,9 @@ export default function RoomPanel({
   onResize,
   onAddBed,
   onRenameBed,
+  onSetBedNumber,
   onDeleteBed,
+  onBatchDeleteBeds,
   onCheckIn,
   onBindBedDevice,
   onUnbindBedDevice,
@@ -43,7 +45,9 @@ export default function RoomPanel({
   onResize: (width: number, long: number) => Promise<void>;
   onAddBed: () => Promise<void>;
   onRenameBed: (b: BedRow, name: string) => Promise<void>;
+  onSetBedNumber: (b: BedRow, bedNumber: number) => Promise<void>;
   onDeleteBed: (b: BedRow) => Promise<void>;
+  onBatchDeleteBeds?: () => void;
   onCheckIn: (b: BedRow) => void;
   onBindBedDevice: (b: BedRow, deviceId: string) => Promise<void>;
   onUnbindBedDevice: (b: BedRow, d: RoomDevice) => Promise<void>;
@@ -140,6 +144,7 @@ export default function RoomPanel({
             <li key={b.id} className="space-bed-row">
               <div className="space-bed-line">
                 <EditableText value={b.bedName} onSave={(v) => onRenameBed(b, v)} className="grow" />
+                <BedNumberPill bed={b} onSave={(n) => onSetBedNumber(b, n)} />
                 {occupied(b) ? (
                   <span className="space-who">{b.realName ?? "已入住"}</span>
                 ) : (
@@ -193,9 +198,16 @@ export default function RoomPanel({
           );
         })}
       </ul>
-      <Button size="small" icon={<PlusOutlined />} loading={busy === "bed"} onClick={wrap("bed", onAddBed)}>
-        加一张床
-      </Button>
+      <Space size={6} wrap>
+        <Button size="small" icon={<PlusOutlined />} loading={busy === "bed"} onClick={wrap("bed", onAddBed)}>
+          加一张床
+        </Button>
+        {onBatchDeleteBeds && beds.filter((b) => !occupied(b)).length >= 2 && (
+          <Button size="small" danger icon={<DeleteOutlined />} onClick={onBatchDeleteBeds}>
+            批量删空床
+          </Button>
+        )}
+      </Space>
 
       <h3>
         雷达 <span className="muted">{radars.length}</span>
@@ -219,5 +231,82 @@ export default function RoomPanel({
         删除房间
       </Button>
     </aside>
+  );
+}
+
+/** 床位号原地编辑徽标：影响平台「实时监护」排序与卡片显示 */
+function BedNumberPill({ bed, onSave }: { bed: BedRow; onSave: (n: number) => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState<number | null>(bed.bedNumber && bed.bedNumber > 0 ? bed.bedNumber : null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!editing) setVal(bed.bedNumber && bed.bedNumber > 0 ? bed.bedNumber : null);
+  }, [bed.bedNumber, editing]);
+
+  async function commit() {
+    if (busy) return;
+    if (val === null || !Number.isInteger(val) || val < 1 || val === bed.bedNumber) {
+      setEditing(false);
+      setVal(bed.bedNumber && bed.bedNumber > 0 ? bed.bedNumber : null);
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSave(val);
+      setEditing(false);
+    } catch {
+      // 错误由调用方提示，留在输入框便于改号重试
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (editing) {
+    return (
+      <InputNumber
+        size="small"
+        autoFocus
+        min={1}
+        max={999999}
+        precision={0}
+        disabled={busy}
+        placeholder="床位号"
+        style={{ width: 70 }}
+        value={val}
+        onChange={setVal}
+        onPressEnter={commit}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            setEditing(false);
+            setVal(bed.bedNumber && bed.bedNumber > 0 ? bed.bedNumber : null);
+          }
+        }}
+      />
+    );
+  }
+
+  const has = bed.bedNumber !== undefined && bed.bedNumber !== null;
+  const isZero = bed.bedNumber === 0;
+  const tip = isZero
+    ? "床位号为 0，平台实时监护卡片会多显示一个 0；点击修改为正整数"
+    : has
+      ? `床位号 ${bed.bedNumber}（决定平台实时监护顺序，点击修改）`
+      : "未设床位号（点击设置，或使用顶部「实时监护排序」批量重排）";
+
+  return (
+    <Tooltip title={tip}>
+      <button
+        type="button"
+        className={`space-bed-no mono${isZero ? " bad" : has ? "" : " unset"}`}
+        onClick={() => {
+          setVal(bed.bedNumber && bed.bedNumber > 0 ? bed.bedNumber : null);
+          setEditing(true);
+        }}
+      >
+        {has ? `#${bed.bedNumber}` : "无号"}
+      </button>
+    </Tooltip>
   );
 }

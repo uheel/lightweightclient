@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, Tag, Tooltip } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
 import { DeleteOutlined } from "@ant-design/icons";
+import { formatPlatformTime, platformNow } from "@radar/core";
 import type { Radar } from "../api/device";
 import { getCodes, type CodeOption } from "../api/member";
 import { verifyExpression } from "../api/scene";
@@ -58,11 +59,7 @@ const saveHistory = (runs: Run[]) => {
 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const pad = (n: number) => String(n).padStart(2, "0");
-const clock = (ms: number) => {
-  const d = new Date(ms);
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-};
+const clock = (ms: number) => formatPlatformTime(ms);
 
 function status(r: Run) {
   if (r.pending) return <Tag bordered={false}>求值中…</Tag>;
@@ -110,7 +107,7 @@ export default function ExprTab({ d, online }: { d: Radar; online: boolean }) {
     setBusy(true);
     try {
       for (const expression of lines) {
-        const at = Date.now();
+        const at = platformNow();
         setRuns((rs) => [{ at, expression, pending: true }, ...rs]);
         let done: Run;
         try {

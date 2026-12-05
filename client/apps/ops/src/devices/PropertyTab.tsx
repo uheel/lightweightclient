@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Input, InputNumber, Select, Space, Spin, Switch, Tooltip } from "antd";
 import { CloudDownloadOutlined, CloudUploadOutlined, ReloadOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
-import { realtime, type RealtimeState } from "@radar/core";
+import { formatPlatformDateTime, formatPlatformHM, formatPlatformTime, isAbortError, platformNow, realtime, type RealtimeState } from "@radar/core";
 import {
   getPropertySchema,
   getStoredProperties,
@@ -199,10 +198,15 @@ export default function PropertyTab({
     setGroup(p.propertyGroupStringCode && groupsOf(schema).some((g) => g.value === p.propertyGroupStringCode) ? p.propertyGroupStringCode : UNGROUPED);
   }, [schema, focusProp]);
 
+  const loadAcRef = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
+    loadAcRef.current?.abort();
+    const ac = new AbortController();
+    loadAcRef.current = ac;
     setLoadError(undefined);
     try {
-      const s = await getPropertySchema(sn);
+      const s = await getPropertySchema(sn, { signal: ac.signal });
+      if (ac.signal.aborted) return;
       setSchema(s);
       setStored(s.values);
       let saved: string | null = null;
@@ -214,6 +218,7 @@ export default function PropertyTab({
       const codes = groupsOf(s).map((g) => g.value);
       setGroup((cur) => (cur && codes.includes(cur) ? cur : saved && codes.includes(saved) ? saved : codes[0]));
     } catch (e) {
+      if (ac.signal.aborted || isAbortError(e)) return;
       setLoadError(e instanceof Error ? e.message : String(e));
     }
   }, [sn]);
@@ -228,7 +233,10 @@ export default function PropertyTab({
     setDelivery({});
     setMissing(new Set());
     load();
-    return () => void finish(pending.current);
+    return () => {
+      loadAcRef.current?.abort();
+      finish(pending.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sn]);
 
@@ -309,7 +317,7 @@ export default function PropertyTab({
       if (!finish(p)) return;
       if (command === "set-property") {
         forced.current = undefined;
-        markDelivery(p.names, { status: "timeout", at: Date.now() });
+        markDelivery(p.names, { status: "timeout", at: platformNow() });
         refreshStored();
       }
       notification.warning({
@@ -340,7 +348,7 @@ export default function PropertyTab({
       }
       return;
     }
-    const now = Date.now();
+    const now = platformNow();
     if (ok) {
       markDelivery(p.names, { status: "ok", at: now });
       // 设备上的值已经是下发的值
@@ -409,7 +417,7 @@ export default function PropertyTab({
   }
 
   function applyDevice(data: Record<string, unknown>, how: DeviceValue["how"]) {
-    const at = Date.now();
+    const at = platformNow();
     const got: Record<string, DeviceValue> = {};
     for (const [k, v] of Object.entries(data)) {
       const name = byKey.get(k) ?? k;
@@ -535,10 +543,10 @@ export default function PropertyTab({
         });
         setStored((s) => {
           const next = { ...s };
-          for (const n of names) next[n] = { ...next[n], value: written[n], deliveryStatus: 2, deliveryAt: dayjs().format("YYYY-MM-DD HH:mm:ss") };
+          for (const n of names) next[n] = { ...next[n], value: written[n], deliveryStatus: 2, deliveryAt: formatPlatformDateTime(platformNow()) };
           return next;
         });
-        markDelivery(names, { status: "ok", at: Date.now() });
+        markDelivery(names, { status: "ok", at: platformNow() });
         message.success("已保存");
         refreshStored();
         return;
@@ -546,7 +554,7 @@ export default function PropertyTab({
       if (pending.current !== p) return;
       if (data === undefined || data === null || data === "") {
         finish(p);
-        markDelivery(names, { status: "error", at: Date.now(), error: "没有返回序列号" });
+        markDelivery(names, { status: "error", at: platformNow(), error: "没有返回序列号" });
         message.error("下发指令没有返回序列号，请稍后重试");
         return;
       }
@@ -555,7 +563,7 @@ export default function PropertyTab({
     } catch (e) {
       if (p && !finish(p)) return;
       forced.current = undefined;
-      markDelivery(names, { status: "error", at: Date.now(), error: e instanceof Error ? e.message : String(e) });
+      markDelivery(names, { status: "error", at: platformNow(), error: e instanceof Error ? e.message : String(e) });
       message.error(`下发失败：${e instanceof Error ? e.message : String(e)}`);
     }
   }
@@ -700,7 +708,7 @@ export default function PropertyTab({
               : busy === "set-property"
                 ? "正在等设备确认…"
                 : lastRead
-                  ? `${dayjs(lastRead).format("HH:mm:ss")} 从设备读取`
+                  ? `${formatPlatformTime(lastRead)} 从设备读取`
                   : readRows.length
                     ? "现在显示的是平台记录的值"
                     : ""}
@@ -850,7 +858,7 @@ function rowState(o: { modified: boolean; error?: string; dev?: DeviceValue; sto
   if (delivery?.status === "pending") return { cls: "busy", text: "正在等设备确认…" };
   if (delivery?.status === "error") return { cls: "err", text: `下发失败：${delivery.error ?? ""}` };
   if (delivery?.status === "timeout") return { cls: "err", text: "设备没有确认，可以到通信日志里查看" };
-  if (delivery?.status === "ok") return { cls: "ok", text: `${dayjs(delivery.at).format("HH:mm")} 已下发到设备` };
+  if (delivery?.status === "ok") return { cls: "ok", text: `${formatPlatformHM(delivery.at)} 已下发到设备` };
   if (modified) return { cls: "mod", text: "已修改，还没下发" };
   if (missing) return { cls: "muted", text: "设备没有返回这一项，可能是固件不支持" };
   if (differs) return { cls: "warn", text: differs };

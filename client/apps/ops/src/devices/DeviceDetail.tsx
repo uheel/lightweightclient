@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { App, Button, Tabs, Tooltip } from "antd";
 import { DeleteOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
-import { deviceLink, POSTURE, type LiveData } from "@radar/core";
+import { deviceLink, formatPlatformAgo, formatPlatformDateTime, formatPlatformTime, isAbortError, platformNow, POSTURE, type LiveData } from "@radar/core";
 import { getDeviceReport, getRoomInfo, INSTALL_DIR, INSTALL_TYPE, isSlim, supportsCall, WORKING_TYPE, type DeviceReport, type Radar, type RoomInfo } from "../api/device";
 import CallTab from "./CallTab";
 import { lastSeen } from "../pages/DevicesPage";
@@ -62,6 +61,8 @@ export default function DeviceDetail({
 }) {
   const { message } = App.useApp();
   const [room, setRoom] = useState<RoomInfo>();
+  const [roomError, setRoomError] = useState<string>();
+  const [roomTick, setRoomTick] = useState(0);
   const [savingArea, setSavingArea] = useState(false);
   const [moving, setMoving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -88,45 +89,70 @@ export default function DeviceDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spot?.seq]);
   // 每 30 秒更新一次"当前时间"，用来判断 10 分钟内有没有收到设备数据
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => platformNow());
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 30_000);
+    const t = setInterval(() => setNow(platformNow()), 30_000);
     return () => clearInterval(t);
   }, []);
 
   useEffect(() => {
     setRoom(undefined);
-    if (d.roomId) getRoomInfo(d.roomId).then(setRoom, () => {});
+    setRoomError(undefined);
+    if (!d.roomId) return;
+    const ac = new AbortController();
+    getRoomInfo(d.roomId, { signal: ac.signal }).then(
+      (r) => !ac.signal.aborted && setRoom(r),
+      (e) => {
+        if (ac.signal.aborted || isAbortError(e)) return;
+        setRoomError(e instanceof Error ? e.message : String(e));
+      },
+    );
+    return () => ac.abort();
+  }, [d.roomId, roomTick]);
+
+  useEffect(() => {
     // 最近一次心跳：先查最近 2 小时；心跳约每分钟一次，之后每分钟查上一条之后的，保持"最近心跳 / 在线"准确。
-    // 上一次返回后才排下一次，平台慢的时候不会越堆越多
-    let alive = true;
+    // 来回切设备时防抖 200ms 再发并在切换时中止在途请求；走 low 优先级，避免和安装区域、楼宇、长者等页面抢通道。
+    const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let lastT: number | undefined;
     setRep({});
+    setHbLoading(true);
+    const merge = (r: DeviceReport) =>
+      setRep((cur) => ({
+        lastReportAt: Math.max(cur.lastReportAt ?? 0, r.lastReportAt ?? 0) || undefined,
+        rssi: r.rssi ?? cur.rssi,
+        angle: cur.angle && r.angle && cur.angle.t >= r.angle.t ? cur.angle : (r.angle ?? cur.angle),
+      }));
     const load = async () => {
       try {
-        const r = await getDeviceReport(d.sn, d.deviceType, lastT);
-        if (alive) {
-          if (r.lastReportAt) lastT = r.lastReportAt;
-          setRep((cur) => ({
-            lastReportAt: Math.max(cur.lastReportAt ?? 0, r.lastReportAt ?? 0) || undefined,
-            rssi: r.rssi ?? cur.rssi,
-            angle: cur.angle && r.angle && cur.angle.t >= r.angle.t ? cur.angle : (r.angle ?? cur.angle),
-          }));
+        const r = await getDeviceReport(d.sn, d.deviceType, lastT, {
+          signal: ac.signal,
+          priority: "low",
+          onPartial: (p) => {
+            if (ac.signal.aborted) return;
+            if (p.lastReportAt) lastT = Math.max(lastT ?? 0, p.lastReportAt);
+            merge(p);
+          },
+        });
+        if (!ac.signal.aborted) {
+          if (r.lastReportAt) lastT = Math.max(lastT ?? 0, r.lastReportAt);
+          merge(r);
         }
-      } catch {
+      } catch (e) {
+        if (ac.signal.aborted || isAbortError(e)) return;
         /* 下次再试 */
       }
-      if (!alive) return;
+      if (ac.signal.aborted) return;
       setHbLoading(false);
       timer = setTimeout(load, 60_000);
     };
-    load();
+    timer = setTimeout(load, 200);
     return () => {
-      alive = false;
+      ac.abort();
       clearTimeout(timer);
     };
-  }, [d.sn, d.roomId, d.deviceType]);
+  }, [d.sn, d.deviceType]);
 
   const cfg = room?.configs.get(d.sn);
   /** 布置里的这台雷达，以及同一个房间里的其他雷达（卧室、卫生间各一台这种） */
@@ -134,7 +160,16 @@ export default function DeviceDetail({
   const peers = room?.radars.filter((x) => x.sn !== d.sn) ?? [];
 
   // 楼宇、房间诊断里改了房间或布置：重取房间信息（房间名、安装方式、区域）
-  useRefreshOn(ROOM_TOPICS, () => d.roomId && getRoomInfo(d.roomId).then(setRoom, () => {}));
+  useRefreshOn(ROOM_TOPICS, () => {
+    if (!d.roomId) return;
+    getRoomInfo(d.roomId).then(
+      (r) => {
+        setRoomError(undefined);
+        setRoom(r);
+      },
+      () => {},
+    );
+  });
 
   async function changeArea(a: InstallArea | null) {
     if (!d.roomId) return;
@@ -194,7 +229,7 @@ export default function DeviceDetail({
         </div>
         <div data-spot="heartbeat">
           <small>最近心跳</small>
-          <b>{rep.lastReportAt ? dayjs(rep.lastReportAt).fromNow() : hbLoading ? "…" : "2 小时内无"}</b>
+          <b>{rep.lastReportAt ? formatPlatformAgo(rep.lastReportAt, now) : hbLoading ? "…" : "2 小时内无"}</b>
         </div>
       </div>
       <div className="ops-grid">
@@ -216,6 +251,13 @@ export default function DeviceDetail({
                 <dd className="area-dd" data-spot="area">
                   {slot ? (
                     <AreaSelect size="small" value={slot.area} loading={savingArea} disabled={savingArea} placeholder="未设置" onChange={changeArea} />
+                  ) : roomError ? (
+                    <span className="muted" title={roomError}>
+                      加载失败
+                      <Button type="link" size="small" onClick={() => setRoomTick((n) => n + 1)} style={{ height: "auto", padding: "0 6px" }}>
+                        重试
+                      </Button>
+                    </span>
                   ) : (
                     <span className="muted">{room ? "房间布置里没有这台雷达" : "…"}</span>
                   )}
@@ -242,7 +284,7 @@ export default function DeviceDetail({
             <dt>最近活动</dt>
             <dd>
               {link.at ? (
-                `${dayjs(link.at).format("YYYY-MM-DD HH:mm:ss")}（${lastSeen(link.at)}）`
+                `${formatPlatformDateTime(link.at)}（${lastSeen(link.at, now)}）`
               ) : d.lastActivityTime ? (
                 <span title="还没收到这台设备的数据，显示的是平台记录，可能有延迟">
                   {d.lastActivityTime}（平台记录）
@@ -280,7 +322,7 @@ export default function DeviceDetail({
               <p className="muted small">
                 {installType === undefined ? "房间布局里没有安装方式，按侧装标准判断。" : `${ev.name}标准，允许偏差 ±${ev.tol}°。`}
                 绿色区间为允许偏差，
-                {slim ? `角度来自 ${dayjs(hb!.t).format("YYYY-MM-DD HH:mm:ss")} 的上报（这类设备只在姿态变化时上报角度）。` : `角度来自 ${dayjs(hb!.t).format("HH:mm:ss")} 的心跳。`}
+                {slim ? `角度来自 ${formatPlatformDateTime(hb!.t)} 的上报（这类设备只在姿态变化时上报角度）。` : `角度来自 ${formatPlatformTime(hb!.t)} 的心跳。`}
               </p>
               <Button size="small" onClick={() => setTab("angle")}>
                 查看角度曲线

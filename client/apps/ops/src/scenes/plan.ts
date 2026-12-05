@@ -339,11 +339,11 @@ export function toggleScene(
   return list.map((s) => ({ ...s, isDisabled: false }));
 }
 
-/** 并发执行，最多 n 个同时进行 */
-export async function pool<T>(items: T[], n: number, fn: (item: T, i: number) => Promise<void>) {
+/** 并发执行，最多 n 个同时进行；传 signal 时中止后不再启动后续任务 */
+export async function pool<T>(items: T[], n: number, fn: (item: T, i: number) => Promise<void>, signal?: AbortSignal) {
   let next = 0;
   const run = async () => {
-    while (next < items.length) {
+    while (next < items.length && !signal?.aborted) {
       const i = next++;
       await fn(items[i]!, i);
     }

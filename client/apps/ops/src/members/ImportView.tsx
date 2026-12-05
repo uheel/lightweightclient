@@ -2,8 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Progress, Segmented, Space, Steps, Table, Tag, Upload } from "antd";
 import type { TableColumnsType } from "antd";
 import { ArrowLeftOutlined, DownloadOutlined, InboxOutlined, UploadOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
-import { session } from "@radar/core";
+import { platformWall, session } from "@radar/core";
 import { checkIn, createMember, findMemberByPhone, getAllBeds, getCodes, getMember } from "../api/member";
 import { applyExisting, bedPath, COLUMNS, headerTitle, parseRows, templateSheets, type Dicts, type ImportRow } from "./importPlan";
 import { readTable, saveBlob, writeXlsx } from "./xlsx";
@@ -167,7 +166,7 @@ export default function ImportView({ onBack }: { onBack: (changed: boolean) => v
     ]);
     saveBlob(
       writeXlsx([{ name: "导入结果", header: true, textColumns: true, rows: [head, ...body], widths: [...COLUMNS.map((c) => c.width ?? 12), 40] }]),
-      `长者导入结果-${dayjs().format("YYYYMMDD-HHmm")}.xlsx`,
+      `长者导入结果-${platformWall().format("YYYYMMDD-HHmm")}.xlsx`,
     );
   }
 

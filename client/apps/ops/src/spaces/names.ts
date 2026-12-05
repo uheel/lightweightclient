@@ -35,17 +35,33 @@ export function floorLabel(n: number, f: FloorFormat) {
   return n < 0 ? `B${-n}` : `${n}${f}`;
 }
 
-/** 床位名：房间名-序号床，例如 301-1床 */
-export function bedLabel(room: string, n: number) {
-  return `${room}-${n}床`;
+export type BedStyle = "num" | "letter";
+
+/** 床位名：房间名-序号床，例如 301-1床 或 301-A床 */
+export function bedLabel(room: string, n: number, style: BedStyle = "num") {
+  const idx = style === "letter" && n >= 1 && n <= 26 ? String.fromCharCode(64 + n) : String(n);
+  return `${room}-${idx}床`;
 }
 
-/** 房间里下一张床的名字（跳过已有的） */
+/** 房间里下一张床的名字（跳过已有的；若已有床位都是字母编号如 301-A床，延续字母风格） */
 export function nextBedName(room: string, existing: string[]) {
   const have = new Set(existing);
+  const prefix = `${room}-`;
+  const isLetter = existing.length > 0 && existing.every((b) => b.startsWith(prefix) && /^[A-Z]床$/.test(b.slice(prefix.length)));
+  if (isLetter) {
+    let n = existing.length + 1;
+    while (n <= 26 && have.has(bedLabel(room, n, "letter"))) n++;
+    if (n <= 26) return bedLabel(room, n, "letter");
+  }
   let n = existing.length + 1;
   while (have.has(bedLabel(room, n))) n++;
   return bedLabel(room, n);
+}
+
+/** 楼层的默认房号前缀：3 层 → "3"，地下 1 层 → "B1"，未设楼层号 → "1" */
+export function defaultFloorPrefix(floorNumber?: number) {
+  if (floorNumber && floorNumber < 0) return `B${-floorNumber}`;
+  return String(floorNumber && floorNumber > 0 ? floorNumber : 1);
 }
 
 /** 楼层的默认房号范围：3 层 → 301-310 */

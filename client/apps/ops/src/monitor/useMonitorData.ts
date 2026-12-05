@@ -1,11 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import dayjs from "dayjs";
-import { ALARM_POSTURES, BED_POSTURES, deviceLink, LIVE_STALE_MS, POSTURE, realtime, type DeviceLink, type LiveData } from "@radar/core";
+import {
+  ALARM_POSTURES,
+  BED_POSTURES,
+  deviceLink,
+  formatPlatformDateTime,
+  LIVE_STALE_MS,
+  parsePlatformTime,
+  platformEndOfDay,
+  platformNow,
+  platformStartOfDay,
+  POSTURE,
+  realtime,
+  type DeviceLink,
+  type LiveData,
+} from "@radar/core";
 import { getAlertPage, getRadars, type OpsAlert, type Radar } from "../api/device";
 import { getRooms, type Room } from "../api/room";
 import { useLiveMap } from "../devices/useLiveMap";
 
-const FMT = "YYYY-MM-DD HH:mm:ss";
 /** 告警分组：1 场景，2 事件，3 离线，4 紧急求助，5 安装姿态 */
 const GROUPS = [1, 2, 3, 4, 5];
 /** 需要人去处理的分组（房间卡片变红）；离线、安装姿态只进告警流 */
@@ -106,7 +118,7 @@ function useAlerts(onNew: (a: OpsAlert[]) => void, paused: boolean) {
   onNewRef.current = onNew;
 
   const reload = useCallback(async () => {
-    const range: [string, string] = [dayjs().startOf("day").format(FMT), dayjs().endOf("day").format(FMT)];
+    const range: [string, string] = [formatPlatformDateTime(platformStartOfDay()), formatPlatformDateTime(platformEndOfDay())];
     try {
       const [today, pending] = await Promise.all([
         Promise.all(GROUPS.map((g) => getAlertPage({ group: g, range, current: 1, pageSize: 200 }).then((r) => tag(r, g)))),
@@ -125,7 +137,7 @@ function useAlerts(onNew: (a: OpsAlert[]) => void, paused: boolean) {
         pending: stream.filter((a) => a.alertStatus === 1),
         pendingTotal: pending.reduce((n, r) => n + r.total, 0),
         todayTotal: today.reduce((n, r) => n + r.total, 0),
-        loadedAt: Date.now(),
+        loadedAt: platformNow(),
       });
     } catch (e) {
       console.error("监控模式：加载告警失败", e);
@@ -181,7 +193,7 @@ export function durationText(ms: number) {
   return m % 60 ? `${h} 小时 ${m % 60} 分` : `${h} 小时`;
 }
 
-const parseTime = (s?: string) => (s ? Date.parse(s.replace(" ", "T")) : NaN);
+const parseTime = (s?: string) => (s ? parsePlatformTime(s) : NaN);
 
 /**
  * 监控模式的全部数据：房间、雷达、实时推送、告警，房间状态在本地推出来。

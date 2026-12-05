@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Skeleton, Table } from "antd";
 import type { TableColumnsType } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
+import { formatPlatformDate, wallFromString } from "@radar/core";
 import { useCare } from "../care/CareContext";
 import { getOrgSleepReports, hm, minutesText, scoreLevel, SLEEP_SOURCES, type SleepReport } from "../care/health";
 
@@ -13,7 +13,7 @@ export default function HealthPage() {
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
-  const today = dayjs().format("YYYY-MM-DD");
+  const today = formatPlatformDate();
 
   const load = (force = false) => {
     if (!members.length) return;
@@ -138,7 +138,7 @@ export default function HealthPage() {
         <div>
           <h1>健康</h1>
           <p>
-            {s.orgName} · {dayjs(today).subtract(1, "day").format("M 月 D 日")}晚的睡眠
+            {s.orgName} · {wallFromString(today).subtract(1, "day").format("M 月 D 日")}晚的睡眠
           </p>
         </div>
         <Button icon={<ReloadOutlined />} onClick={() => load(true)} loading={loading}>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { App, Button, Empty, Spin } from "antd";
 import { ArrowLeftOutlined, DownloadOutlined } from "@ant-design/icons";
+import { parsePlatformTime, platformNow } from "@radar/core";
 import { getGaitReport, type GaitReport, type Range } from "../api/gait";
 import { saveBlob } from "../members/xlsx";
 import { reportToPdf } from "./pdf";
@@ -44,7 +45,7 @@ export function ReportView({ segmentId, reportNo, onBack }: { segmentId: string;
 
   useEffect(() => {
     if (!pending) return;
-    const left = deadline ? Date.parse(deadline) - Date.now() : AI_WAIT_MS;
+    const left = deadline ? parsePlatformTime(deadline) - platformNow() : AI_WAIT_MS;
     const stop = window.setTimeout(() => setAiTimedOut(true), Number.isFinite(left) ? Math.max(0, left) : AI_WAIT_MS);
     const poll = window.setInterval(load, AI_POLL_MS);
     return () => {

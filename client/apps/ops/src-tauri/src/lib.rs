@@ -45,6 +45,7 @@ pub fn run() {
             api_http::api_request,
             api_http::api_request_pages,
             api_http::api_upload,
+            api_http::api_cancel,
             api_http::api_warm,
             api_http::perf_log,
             alert_popup::alert_popup_show,

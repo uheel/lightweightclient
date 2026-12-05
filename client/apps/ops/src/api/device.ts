@@ -1,8 +1,7 @@
-import dayjs from "dayjs";
-import { api, realtime } from "@radar/core";
+import { api, ApiError, formatPlatformDateTime, isAbortError, parsePlatformTime, platformNow, realtime, session, type RequestPriority } from "@radar/core";
 import type { PlanElement, RoomDesign } from "./room";
 import { installAreaOf, type InstallArea } from "../rooms/installArea";
-import { getRoomView } from "./roomView";
+import { getRoomView, type CallOptions } from "./roomView";
 
 /** 运维端专用：设备相关接口（用户端不使用，不放进 core） */
 
@@ -28,8 +27,8 @@ export interface Radar {
 }
 
 /** 当前机构的全部雷达（数量不大，一次取完，在客户端筛选） */
-export async function getRadars() {
-  const res = await api.get<Radar[]>("/api/device/v3/radar-pages", { params: { current: 1, pageSize: 5000 } });
+export async function getRadars(opts?: CallOptions) {
+  const res = await api.get<Radar[]>("/api/device/v3/radar-pages", { ...opts, params: { current: 1, pageSize: 5000 } });
   for (const d of res.data ?? []) deviceIdCache.set(d.sn, Promise.resolve(d.id));
   return res.data ?? [];
 }
@@ -322,8 +321,8 @@ export interface RoomInfo {
 }
 
 /** 房间详情：位置与每台雷达的安装配置（安装方式、方向、高度、工作模式） */
-export async function getRoomInfo(roomId: string): Promise<RoomInfo> {
-  const d = await getRoomView<RoomDetail>(roomId);
+export async function getRoomInfo(roomId: string, opts?: CallOptions): Promise<RoomInfo> {
+  const d = await getRoomView<RoomDetail>(roomId, opts);
   const configs = new Map<string, QingLanConfig>();
   const radars: RoomInfo["radars"] = [];
   const walk = (list?: RoomElement[]) => {
@@ -367,10 +366,12 @@ export interface DeviceLog {
  * 一台设备在时间范围内的全部通信日志（MQTT，按时间倒序，最多 max 条）：各页并发取回后合并，见 api.getAll。
  * 必须带 sn：不带 sn 时平台要求 all=true 扫当天全部设备的日志，设备多的机构会一直不返回（2026-10-15 实测卡住）。
  */
-export async function getAllDeviceLogs(q: { sn: string; command?: string; range: [string, string]; pageSize: number; max: number }) {
+export async function getAllDeviceLogs(q: { sn: string; command?: string; range: [string, string]; pageSize: number; max: number; signal?: AbortSignal; priority?: RequestPriority }) {
   const res = await api.getAll<DeviceLog>("/api/device-log/pages", {
     pageSize: q.pageSize,
     max: q.max,
+    signal: q.signal,
+    priority: q.priority,
     filter: { sn: q.sn, command: q.command, createdAt: q.range.join(",") },
   });
   return { list: res.data ?? [], total: res.total ?? 0, perf: res.perf };
@@ -389,8 +390,7 @@ export interface Heartbeat {
   ip?: string;
 }
 
-const parseTime = (s: string) => Date.parse(s.replace(" ", "T"));
-const LOG_FMT = "YYYY-MM-DD HH:mm:ss";
+const parseTime = (s: string) => parsePlatformTime(s);
 
 /**
  * Ultra 系列（13 UltraFall，15 UltraPlus）走 sdb/slim 这套报文，上报都是 post，params 是 [[类型, 设备时间(秒), …], …]：
@@ -418,9 +418,10 @@ function slimItems(row: DeviceLog): SlimItem[] {
  * 一次 5–40 秒（2026-10-20 实测），会把 Rust 层的 6 个连接名额占住，所有页面的请求都跟着排队。
  * 平台按时间倒序返回前 limit 条，这里返回按时间正序。
  */
-export async function getHeartbeats(sn: string, range: [string, string], limit = 3000, deviceType?: number) {
+export async function getHeartbeats(sn: string, range: [string, string], limit = 3000, deviceType?: number, opts?: CallOptions) {
   const slim = isSlim(deviceType);
   const res = await api.get<DeviceLog[]>("/api/device-log/pages", {
+    ...opts,
     params: { current: 1, pageSize: limit },
     filter: slim ? { sn, command: "post", rawData: "[10,", createdAt: range.join(",") } : { sn, command: "Device.heartbeat", createdAt: range.join(",") },
   });
@@ -450,48 +451,224 @@ export const RECENT_HB_MS = 2 * 3600e3;
 /** Ultra 系列的角度只在姿态变化时上报，最近一次角度要往回查得远一些 */
 export const SLIM_ANGLE_LOOKBACK_MS = 180 * 86400e3;
 
-/** from（毫秒）之后的最新 limit 条角度，默认查最近 2 小时；终点多留 1 分钟，免得本机时钟比平台慢时漏掉刚到的 */
-export function getHeartbeatsSince(sn: string, from = Date.now() - RECENT_HB_MS, limit = 8, deviceType?: number) {
-  return getHeartbeats(sn, [dayjs(from).format(LOG_FMT), dayjs().add(1, "minute").format(LOG_FMT)], limit, deviceType);
+/** from（真实 UTC 毫秒）之后的最新 limit 条角度，默认查最近 2 小时；终点多留 1 分钟 */
+export function getHeartbeatsSince(sn: string, from = platformNow() - RECENT_HB_MS, limit = 8, deviceType?: number, opts?: CallOptions) {
+  return getHeartbeats(sn, [formatPlatformDateTime(from), formatPlatformDateTime(platformNow() + 60_000)], limit, deviceType, opts);
 }
 
 /**
  * Ultra 系列最近一次角度记在本机：查过到哪个时间、查到的角度。下次只查那之后的一段。
  * 平台按 rawData 子串筛时耗时和时间范围成正比（2026-10-23 藕塘社区实测：1 天 0.17 秒、7 天 0.6 秒、30 天 2.9 秒、
- * 半年 2.5–12 秒，没有角度的设备最慢），快速开始逐台查半年要几分钟。
+ * 半年 2.5–12 秒，没有角度的设备最慢；内网机器上并发扫半年极易把库和连接池拖满）。
+ * 因此：首次没缓存时分段往回查（7 天 → 30 天 → 180 天）、同 SN 去重、冷扫描全客户端串行（同时最多 1 个），
+ * 切设备时可取消，超时后冷却一段时间避免来回点击重复扫。
  */
 interface SlimAngleCache {
-  /** 查到这个时间（本机时钟，毫秒）为止 */
+  /** 查到这个时间（平台真实 UTC 时钟，毫秒）为止 */
   to: number;
   hb?: Heartbeat;
 }
-/** 往回多查一段，免得本机时钟比平台快时漏掉 */
+/** 往回多查一段，免得设备时间与平台入库时间存在短差时漏掉 */
 const SLIM_ANGLE_OVERLAP_MS = 10 * 60e3;
-const slimAngleKey = (sn: string) => `ops:slim-angle:${sn}`;
+/** 刚查过不久（来回切设备）：直接复用缓存，不重复查日志 */
+const SLIM_ANGLE_FRESH_MS = 15_000;
+/** 首次长范围扫描超时 / 失败后的冷却时间，避免反复轰炸内网库 */
+const SLIM_ANGLE_COOLDOWN_MS = 5 * 60_000;
+const SLIM_LOOKBACK_STEPS: [days: number, timeoutMs: number][] = [
+  [7, 15_000],
+  [30, 20_000],
+  [180, 25_000],
+];
+const slimAngleKey = (sn: string) => `ops:slim-angle:v2:${sn}`;
 
-async function getLatestSlimAngle(sn: string, deviceType?: number) {
+const slimAngleCooldown = new Map<string, number>();
+session.subscribe((s) => {
+  if (!s) slimAngleCooldown.clear();
+});
+
+let coldSlimBusy = false;
+interface ColdWaiter {
+  signal: AbortSignal;
+  front: boolean;
+  run: () => void;
+}
+const coldSlimWaiters: ColdWaiter[] = [];
+
+function runColdSlimSlot<T>(signal: AbortSignal, front: boolean, fn: () => Promise<T>): Promise<T> {
+  if (signal.aborted) return Promise.reject(new ApiError("请求已取消", undefined, true));
+  const exec = () => {
+    coldSlimBusy = true;
+    return fn().finally(() => {
+      coldSlimBusy = false;
+      const next = coldSlimWaiters.shift();
+      if (next) next.run();
+    });
+  };
+  if (!coldSlimBusy) return exec();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      const i = coldSlimWaiters.indexOf(w);
+      if (i >= 0) coldSlimWaiters.splice(i, 1);
+      reject(new ApiError("请求已取消", undefined, true));
+    };
+    const w: ColdWaiter = {
+      signal,
+      front,
+      run() {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) {
+          reject(new ApiError("请求已取消", undefined, true));
+          const next = coldSlimWaiters.shift();
+          if (next) next.run();
+          return;
+        }
+        exec().then(resolve, reject);
+      },
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (front) {
+      const idx = coldSlimWaiters.findIndex((x) => !x.front);
+      if (idx < 0) coldSlimWaiters.push(w);
+      else coldSlimWaiters.splice(idx, 0, w);
+    } else {
+      coldSlimWaiters.push(w);
+    }
+  });
+}
+
+interface SlimInflight {
+  ac: AbortController;
+  refs: number;
+  promise: Promise<Heartbeat | undefined>;
+}
+const slimAngleInflight = new Map<string, SlimInflight>();
+
+function attachSlimInflight(entry: SlimInflight, signal?: AbortSignal): Promise<Heartbeat | undefined> {
+  if (!signal) {
+    return entry.promise.finally(() => {
+      entry.refs--;
+    });
+  }
+  if (signal.aborted) {
+    entry.refs--;
+    if (entry.refs <= 0) entry.ac.abort();
+    return Promise.reject(new ApiError("请求已取消", undefined, true));
+  }
+  return new Promise<Heartbeat | undefined>((resolve, reject) => {
+    let done = false;
+    const onAbort = () => {
+      if (done) return;
+      done = true;
+      entry.refs--;
+      if (entry.refs <= 0) entry.ac.abort();
+      reject(new ApiError("请求已取消", undefined, true));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    entry.promise.then(
+      (v) => {
+        if (done) return;
+        done = true;
+        signal.removeEventListener("abort", onAbort);
+        entry.refs--;
+        resolve(v);
+      },
+      (e) => {
+        if (done) return;
+        done = true;
+        signal.removeEventListener("abort", onAbort);
+        entry.refs--;
+        reject(e);
+      },
+    );
+  });
+}
+
+export interface SlimAngleOptions extends CallOptions {
+  /** 后台批量检查（快速开始）置 true，让当前正在看的设备优先使用冷扫描名额 */
+  background?: boolean;
+}
+
+async function getLatestSlimAngle(sn: string, deviceType?: number, opts?: SlimAngleOptions) {
+  if (opts?.signal?.aborted) throw new ApiError("请求已取消", undefined, true);
   let cached: SlimAngleCache | undefined;
   try {
     cached = JSON.parse(localStorage.getItem(slimAngleKey(sn)) ?? "null") ?? undefined;
   } catch {
     /* 读不到就从头查 */
   }
-  const now = Date.now();
-  const from = cached ? Math.max(cached.to - SLIM_ANGLE_OVERLAP_MS, now - SLIM_ANGLE_LOOKBACK_MS) : now - SLIM_ANGLE_LOOKBACK_MS;
-  const list = await getHeartbeatsSince(sn, from, 1, deviceType);
-  const hb = list[list.length - 1] ?? cached?.hb;
-  try {
-    localStorage.setItem(slimAngleKey(sn), JSON.stringify({ to: now, hb } satisfies SlimAngleCache));
-  } catch {
-    /* 存不了下次就再查一遍 */
+  const now = platformNow();
+  if (cached && now - cached.to < SLIM_ANGLE_FRESH_MS) return cached.hb;
+  if (!cached) {
+    const until = slimAngleCooldown.get(sn);
+    if (until && now < until) return undefined;
   }
-  return hb;
+
+  const existing = slimAngleInflight.get(sn);
+  if (existing) {
+    existing.refs++;
+    return attachSlimInflight(existing, opts?.signal);
+  }
+
+  const ac = new AbortController();
+  const priority = opts?.priority ?? "low";
+  const run = async (): Promise<Heartbeat | undefined> => {
+    const tNow = platformNow();
+    let hb: Heartbeat | undefined;
+    if (cached) {
+      const from = Math.max(cached.to - SLIM_ANGLE_OVERLAP_MS, tNow - SLIM_ANGLE_LOOKBACK_MS);
+      const list = await getHeartbeatsSince(sn, from, 1, deviceType, {
+        priority,
+        signal: ac.signal,
+        timeoutMs: opts?.timeoutMs ?? 15_000,
+      });
+      hb = list[list.length - 1] ?? cached.hb;
+    } else {
+      try {
+        hb = await runColdSlimSlot(ac.signal, !opts?.background, async () => {
+          let prevDays = 0;
+          for (const [days, timeoutMs] of SLIM_LOOKBACK_STEPS) {
+            if (ac.signal.aborted) throw new ApiError("请求已取消", undefined, true);
+            const start = formatPlatformDateTime(tNow - days * 86400e3);
+            const end = formatPlatformDateTime(prevDays ? tNow - prevDays * 86400e3 + 60e3 : tNow + 60e3);
+            const list = await getHeartbeats(sn, [start, end], 1, deviceType, {
+              priority,
+              signal: ac.signal,
+              timeoutMs: opts?.timeoutMs ?? timeoutMs,
+            });
+            if (list.length) return list[list.length - 1];
+            prevDays = days;
+          }
+          return undefined;
+        });
+        slimAngleCooldown.delete(sn);
+      } catch (e) {
+        if (!isAbortError(e)) slimAngleCooldown.set(sn, platformNow() + SLIM_ANGLE_COOLDOWN_MS);
+        throw e;
+      }
+    }
+    try {
+      localStorage.setItem(slimAngleKey(sn), JSON.stringify({ to: tNow, hb } satisfies SlimAngleCache));
+    } catch {
+      /* 存不了下次就再查一遍 */
+    }
+    return hb;
+  };
+
+  const promise = run();
+  // 所有调用方都中止后底层 promise 可能会 reject，吞掉未捕获告警
+  promise.catch(() => {});
+  const entry: SlimInflight = { ac, refs: 1, promise };
+  slimAngleInflight.set(sn, entry);
+  promise.finally(() => {
+    if (slimAngleInflight.get(sn) === entry) slimAngleInflight.delete(sn);
+  });
+  return attachSlimInflight(entry, opts?.signal);
 }
 
 /** 最近一次角度：AIO 每分钟带一次，查最近 2 小时；Ultra 系列只在变化时报，查最近半年（本机记着查过的部分，见 getLatestSlimAngle） */
-export async function getLatestAngle(sn: string, deviceType?: number) {
-  if (isSlim(deviceType)) return getLatestSlimAngle(sn, deviceType);
-  const list = await getHeartbeatsSince(sn, undefined, 8, deviceType);
+export async function getLatestAngle(sn: string, deviceType?: number, opts?: SlimAngleOptions) {
+  if (isSlim(deviceType)) return getLatestSlimAngle(sn, deviceType, opts);
+  const list = await getHeartbeatsSince(sn, undefined, 8, deviceType, opts);
   return list[list.length - 1];
 }
 
@@ -503,31 +680,50 @@ export interface DeviceReport {
   angle?: Heartbeat;
 }
 
+export interface DeviceReportOptions extends SlimAngleOptions {
+  /** Ultra 设备的近期心跳（2 小时）比历史角度快得多，先返回时立刻回调，不用等角度扫描完成 */
+  onPartial?: (r: DeviceReport) => void;
+}
+
 /**
  * 最近上报：心跳时间、信号、安装角度。AIO 三样都在同一条心跳里；
  * Ultra 系列的心跳 [3, …] 和信号 [1, …] 每一两分钟一条，角度另查（只在变化时报）。from 之后没有心跳时 lastReportAt 为空。
  */
-export async function getDeviceReport(sn: string, deviceType?: number, from = Date.now() - RECENT_HB_MS): Promise<DeviceReport> {
+export async function getDeviceReport(
+  sn: string,
+  deviceType?: number,
+  from = platformNow() - RECENT_HB_MS,
+  opts?: DeviceReportOptions,
+): Promise<DeviceReport> {
+  const callOpts: CallOptions | undefined = opts ? { signal: opts.signal, priority: opts.priority, timeoutMs: opts.timeoutMs } : undefined;
   if (!isSlim(deviceType)) {
-    const list = await getHeartbeatsSince(sn, from);
+    const list = await getHeartbeatsSince(sn, from, 8, deviceType, callOpts);
     const hb = list[list.length - 1];
     return hb ? { lastReportAt: hb.t, rssi: hb.rssi, angle: hb } : {};
   }
-  const [res, angle] = await Promise.all([
-    api.get<DeviceLog[]>("/api/device-log/pages", {
+  const postP = api
+    .get<DeviceLog[]>("/api/device-log/pages", {
+      ...callOpts,
       params: { current: 1, pageSize: 10 },
-      filter: { sn, command: "post", createdAt: [dayjs(from).format(LOG_FMT), dayjs().add(1, "minute").format(LOG_FMT)].join(",") },
-    }),
-    getLatestAngle(sn, deviceType),
-  ]);
-  const out: DeviceReport = { angle };
-  // 平台的 command 筛选是子串匹配，post-hex（雷达原始帧）也会混进来，它同样是设备在上报；按时间倒序
-  for (const row of res.data ?? []) {
-    if (row.direction !== 1) continue;
-    out.lastReportAt ??= parseTime(row.createdAt);
-    if (out.rssi === undefined) for (const it of slimItems(row)) if (it[0] === 1 && typeof it[2] === "number") out.rssi = it[2];
-  }
-  return out;
+      filter: { sn, command: "post", createdAt: [formatPlatformDateTime(from), formatPlatformDateTime(platformNow() + 60_000)].join(",") },
+    })
+    .then((res) => {
+      const partial: DeviceReport = {};
+      // 平台的 command 筛选是子串匹配，post-hex（雷达原始帧）也会混进来，它同样是设备在上报；按时间倒序
+      for (const row of res.data ?? []) {
+        if (row.direction !== 1) continue;
+        partial.lastReportAt ??= parseTime(row.createdAt);
+        if (partial.rssi === undefined) for (const it of slimItems(row)) if (it[0] === 1 && typeof it[2] === "number") partial.rssi = it[2];
+      }
+      opts?.onPartial?.(partial);
+      return partial;
+    });
+  const angleP = getLatestAngle(sn, deviceType, { ...callOpts, priority: opts?.priority ?? "low", background: opts?.background }).catch((e) => {
+    if (isAbortError(e)) throw e;
+    return undefined;
+  });
+  const [partial, angle] = await Promise.all([postP, angleP]);
+  return { ...partial, angle };
 }
 
 // ---------- 告警 ----------
@@ -734,10 +930,10 @@ interface RawValue extends Omit<StoredProperty, "value"> {
  * 平台记录的全部值（GET /api/device-property/raw-values?deviceId=），包括隐藏分组里的属性；
  * 没有 deliveryError、updatedAt、updatedBy。找不到 deviceId 时返回空
  */
-async function getRawValues(sn: string): Promise<Record<string, StoredProperty>> {
+async function getRawValues(sn: string, opts?: CallOptions): Promise<Record<string, StoredProperty>> {
   const deviceId = await deviceIdOf(sn);
-  if (!deviceId) return {};
-  const list = (await api.get<RawValue[]>("/api/device-property/raw-values", { params: { deviceId } })).data ?? [];
+  if (!deviceId || opts?.signal?.aborted) return {};
+  const list = (await api.get<RawValue[]>("/api/device-property/raw-values", { ...opts, params: { deviceId } })).data ?? [];
   const out: Record<string, StoredProperty> = {};
   for (const r of list) {
     const key = Object.keys(r).find((k) => k.endsWith("Value"));
@@ -763,10 +959,10 @@ function mergeValues(raw: Record<string, StoredProperty>, schema: Record<string,
  * 定义和值都去掉；这里用属性字典把隐藏分组和里面的属性补回来（单个属性设成全部隐藏的仍不显示），
  * 值用 raw-values 补。隐藏只影响平台网页显示，下发、读取照常（2026-10-24 李虎 AIO雷达2 实测）。
  */
-export async function getPropertySchema(sn: string): Promise<PropertySchema> {
+export async function getPropertySchema(sn: string, opts?: CallOptions): Promise<PropertySchema> {
   const [d, raw] = await Promise.all([
-    api.get<RawSchema>("/api/device-property/property-schema-values", { params: { sn } }).then((r) => r.data ?? {}),
-    getRawValues(sn).catch(() => ({})),
+    api.get<RawSchema>("/api/device-property/property-schema-values", { ...opts, params: { sn } }).then((r) => r.data ?? {}),
+    getRawValues(sn, opts).catch(() => ({})),
   ]);
   const dict = d.deviceTypeCode !== undefined ? await getPropertyDict(d.deviceTypeCode).catch(() => undefined) : undefined;
   const platformGroups = (d.groups ?? []).map((g) => g.stringCode ?? String(g.code));
@@ -785,10 +981,10 @@ export async function getPropertySchema(sn: string): Promise<PropertySchema> {
 }
 
 /** 只取平台记录的值（下发后刷新状态用），包括隐藏分组里的属性 */
-export async function getStoredProperties(sn: string) {
+export async function getStoredProperties(sn: string, opts?: CallOptions) {
   const [schema, raw] = await Promise.all([
-    api.get<RawSchema>("/api/device-property/property-schema-values", { params: { sn } }).then((r) => r.data?.values),
-    getRawValues(sn).catch(() => ({})),
+    api.get<RawSchema>("/api/device-property/property-schema-values", { ...opts, params: { sn } }).then((r) => r.data?.values),
+    getRawValues(sn, opts).catch(() => ({})),
   ]);
   return mergeValues(raw, schema);
 }

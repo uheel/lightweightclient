@@ -1,4 +1,4 @@
-import { ALARM_POSTURES, api, LIVE_STALE_MS, type DeviceLink, type LiveData } from "@radar/core";
+import { ALARM_POSTURES, api, LIVE_STALE_MS, parsePlatformTime, platformParts, type DeviceLink, type LiveData } from "@radar/core";
 import type { OpsAlert } from "../api/device";
 import { ALERT_FRESH_MS, bedName, bedVitals, CARE_GROUPS, deviceState, hasVitals, type RoomTile } from "../monitor/useMonitorData";
 
@@ -98,9 +98,9 @@ const LONG_OUT_MS = 15 * 60_000;
  * 2026-11-01 藕塘社区实测：有人在床的设备都在 4 秒内推送；床上没人时设备不推心率呼吸，只偶尔报一帧，第一帧要 8～23 秒才到
  */
 const SILENT_MS = 5_000;
-/** 监测时段同睡眠报告：晚上 20:00 到早上 08:00 */
+/** 监测时段同睡眠报告：晚上 20:00 到早上 08:00（按平台真实时区） */
 const isNight = (t: number) => {
-  const h = new Date(t).getHours();
+  const h = platformParts(t).hour;
   return h >= 20 || h < 8;
 };
 const naturally = (a?: string, b?: string) => (a ?? "").localeCompare(b ?? "", "zh-CN", { numeric: true });
@@ -155,12 +155,12 @@ const SOS_GROUP = 4;
  */
 const RECENT_MS = 10 * 60_000;
 export function isUrgent(a: OpsAlert, now: number) {
-  return a.alertTypeGroup === SOS_GROUP || SERIOUS_RE.test(a.alertTypeName) || now - Date.parse(a.createdAt.replace(" ", "T")) <= RECENT_MS;
+  return a.alertTypeGroup === SOS_GROUP || SERIOUS_RE.test(a.alertTypeName) || now - parsePlatformTime(a.createdAt) <= RECENT_MS;
 }
 
 /** 未处理的护理告警里还新鲜的（24 小时内），和监控模式房间变红同一规则；更早的积压不让屏幕一直红 */
 export const freshCareAlerts = (pending: OpsAlert[], now: number) =>
-  pending.filter((a) => CARE_GROUPS.has(a.alertTypeGroup ?? 0) && now - Date.parse(a.createdAt.replace(" ", "T")) <= ALERT_FRESH_MS);
+  pending.filter((a) => CARE_GROUPS.has(a.alertTypeGroup ?? 0) && now - parsePlatformTime(a.createdAt) <= ALERT_FRESH_MS);
 
 /** 房间按楼栋、楼层（高层在上）、房间排，位置不随状态变；没绑雷达的房间没有可显示的，不上墙 */
 export function buildRooms(

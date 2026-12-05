@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, DatePicker, Segmented, Table, Tag } from "antd";
+import { Alert, Button, Segmented, Table, Tag } from "antd";
 import type { TableColumnsType } from "antd";
-import dayjs, { type Dayjs } from "dayjs";
+import type { Dayjs } from "dayjs";
+import { PlatformDatePicker, platformWall } from "@radar/core";
 import { useCare } from "../care/CareContext";
 import { ALERT_GROUPS, getAlertPage, type AlertRecord } from "../care/api";
 import { alertLocation, sinceText } from "../care/state";
@@ -13,7 +14,7 @@ export default function AlertsPage() {
   const { s, alerts, members, process, openElder, now } = useCare();
   const [group, setGroup] = useState(ALERT_GROUPS[0].value);
   const [status, setStatus] = useState<Status>("pending");
-  const [range, setRange] = useState<[Dayjs, Dayjs]>(() => [dayjs().subtract(6, "day").startOf("day"), dayjs().endOf("day")]);
+  const [range, setRange] = useState<[Dayjs, Dayjs]>(() => [platformWall().subtract(6, "day").startOf("day"), platformWall().endOf("day")]);
   const [page, setPage] = useState({ current: 1, pageSize: 20 });
   const [data, setData] = useState<{ list: AlertRecord[]; total: number }>({ list: [], total: 0 });
   const [loading, setLoading] = useState(false);
@@ -142,13 +143,13 @@ export default function AlertsPage() {
               { value: "all", label: "全部" },
             ]}
           />
-          <DatePicker.RangePicker
+          <PlatformDatePicker.RangePicker
             value={range}
             allowClear={false}
             presets={[
-              { label: "今天", value: [dayjs().startOf("day"), dayjs().endOf("day")] },
-              { label: "近 7 天", value: [dayjs().subtract(6, "day").startOf("day"), dayjs().endOf("day")] },
-              { label: "近 30 天", value: [dayjs().subtract(29, "day").startOf("day"), dayjs().endOf("day")] },
+              { label: "今天", value: [platformWall().startOf("day"), platformWall().endOf("day")] },
+              { label: "近 7 天", value: [platformWall().subtract(6, "day").startOf("day"), platformWall().endOf("day")] },
+              { label: "近 30 天", value: [platformWall().subtract(29, "day").startOf("day"), platformWall().endOf("day")] },
             ]}
             onChange={(v) => {
               if (v?.[0] && v[1]) {

@@ -1,8 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { Button, Spin } from "antd";
 import { CheckCircleFilled, RightOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
-import type { Session } from "@radar/core";
+import { platformParts, type Session } from "@radar/core";
 import { useGuide } from "../guide/GuideContext";
 import { MODULES, type ModuleKey } from "./modules";
 import { isLink, linkUrl, useNames, type ItemKey } from "./names";
@@ -35,7 +34,8 @@ export function Workbench({ s, unread, onOpen }: { s: Session; unread: number; o
   const flags: Partial<Record<ModuleKey, string>> = unread ? { realtime: `${unread > 99 ? "99+" : unread} 条新` } : {};
 
   const todo = (g?.steps ?? []).filter((x) => x.status === "todo" || x.status === "doing");
-  const hour = dayjs().hour();
+  const nowP = platformParts();
+  const hour = nowP.hour;
   const hello = hour < 6 ? "夜深了" : hour < 12 ? "上午好" : hour < 18 ? "下午好" : "晚上好";
 
   return (
@@ -46,7 +46,7 @@ export function Workbench({ s, unread, onOpen }: { s: Session; unread: number; o
             {hello}，{s.realName || s.nickName || s.userName}
           </h1>
           <span className="muted">
-            {s.orgName} · {dayjs().format("M 月 D 日 dddd")}
+            {s.orgName} · {nowP.month} 月 {nowP.day} 日 星期{"日一二三四五六"[nowP.weekday]}
           </span>
         </div>
         {names.desk.map((grp) => (

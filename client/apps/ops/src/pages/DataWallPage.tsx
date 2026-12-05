@@ -2,8 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import { Button, Empty, InputNumber, Popover, Radio, Segmented, Switch, TreeSelect } from "antd";
 import { CaretRightOutlined, ControlOutlined, ExclamationCircleOutlined, FullscreenOutlined, LeftOutlined, PauseOutlined, RightOutlined, SettingOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
-import { isTauri, session, type RealtimeState, type Session } from "@radar/core";
+import { formatPlatformTime, isTauri, parsePlatformTime, platformNow, platformParts, session, type RealtimeState, type Session } from "@radar/core";
 import type { OpsAlert } from "../api/device";
 import { bedName, CARE_GROUPS, durationText, useMonitorData } from "../monitor/useMonitorData";
 import { buildRooms, countCells, freshCareAlerts, getSlots, inScope, isUrgent, layoutHint, layoutWall, loadSavedSlots, loadSettings, saveSettings, saveSlots, scopeTree, suggestGrid, type Cell, type PlacedRoom, type Slot, type Tier, type WallRow, type WallSettings } from "../datawall/model";
@@ -206,16 +205,16 @@ function Wall({
   onUrgent: () => void;
 }) {
   const s = session.get()!;
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => platformNow());
   useEffect(() => {
     if (!active) return;
-    setNow(Date.now());
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    setNow(platformNow());
+    const t = setInterval(() => setNow(platformNow()), 1000);
     return () => clearInterval(t);
   }, [active]);
   /** 实时连接连上的时间（断开后重新计） */
   const [listeningSince, setListeningSince] = useState<number>();
-  useEffect(() => setListeningSince(rt === "connected" ? Date.now() : undefined), [rt]);
+  useEffect(() => setListeningSince(rt === "connected" ? platformNow() : undefined), [rt]);
 
   const data = useMonitorData(now, noAlerts, !active);
   const [slots, setSlots] = useState<Map<string, Slot> | undefined>(() => loadSavedSlots(s.orgId));
@@ -385,16 +384,19 @@ function Wall({
               <button className="wall-banner" onClick={() => newestRoom && open(newestRoom)}>
                 <b>{newest.alertTypeName}</b>
                 <span>{alertPlace(newest)}</span>
-                <span>已 {durationText(now - Date.parse(newest.createdAt.replace(" ", "T")))}</span>
+                <span>已 {durationText(now - parsePlatformTime(newest.createdAt))}</span>
                 {urgent.length > 1 && <span className="wall-banner-more">共 {urgent.length} 条紧急</span>}
               </button>
             ) : (
               <div className="wall-kpi-ok">{rt === "connected" && !alerts.length ? "当前没有待处理告警" : ""}</div>
             )}
             <div className="wall-clock">
-              <b>{dayjs(now).format("HH:mm:ss")}</b>
+              <b>{formatPlatformTime(now)}</b>
               <span>
-                {dayjs(now).format("YYYY年M月D日")} 星期{"日一二三四五六"[dayjs(now).day()]}
+                {(() => {
+                  const p = platformParts(now);
+                  return `${p.year}年${p.month}月${p.day}日 星期${"日一二三四五六"[p.weekday]}`;
+                })()}
               </span>
             </div>
           </header>

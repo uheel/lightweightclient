@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isAbortError } from "@radar/core";
 import { onDataChanged } from "../workspace/dataChange";
 import { computeSteps, isSmallOrg, loadGuideData, type GuideData, type NavKey, type Step, type StepKey, type Target } from "./steps";
 
@@ -100,11 +101,18 @@ export function GuideProvider({ orgId, nav, onNav, children }: { orgId: string; 
   const handled = useRef(0);
   const [banner, setBanner] = useState<Banner>();
   const running = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
   const lastAt = useRef(0);
   const openRef = useRef(false);
   const prevDone = useRef<Set<StepKey> | undefined>(undefined);
   /** 上次检查之后有页面改过数据 */
   const stale = useRef(false);
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+    },
+    [],
+  );
   useEffect(
     () =>
       onDataChanged((topics) => {
@@ -134,11 +142,15 @@ export function GuideProvider({ orgId, nav, onNav, children }: { orgId: string; 
       lastAt.current = Date.now();
       setLoading(true);
       setError(undefined);
+      const ac = new AbortController();
+      abortRef.current = ac;
       try {
         const d = await loadGuideData(
           (x) => openRef.current || isSmallOrg(x),
-          (done, total) => setProgress({ done, total }),
+          (done, total) => !ac.signal.aborted && setProgress({ done, total }),
+          ac.signal,
         );
+        if (ac.signal.aborted) return;
         setData(d);
         // 新机构（没有房间也没有雷达）第一次进来自动打开清单
         if (!prevDone.current && !d.rooms.length && !d.radars.length && !readSaved(orgId).hidden) {
@@ -146,11 +158,15 @@ export function GuideProvider({ orgId, nav, onNav, children }: { orgId: string; 
           setOpenState(true);
         }
       } catch (e) {
+        if (ac.signal.aborted || isAbortError(e)) return;
         setError(e instanceof Error ? e.message : String(e));
       } finally {
+        if (abortRef.current === ac) abortRef.current = null;
         running.current = false;
-        setLoading(false);
-        setProgress(undefined);
+        if (!ac.signal.aborted) {
+          setLoading(false);
+          setProgress(undefined);
+        }
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,5 +1,7 @@
-import { api } from "@radar/core";
+import { api, type RequestOptions } from "@radar/core";
 import type { PlanElement } from "./room";
+
+export type CallOptions = Pick<RequestOptions, "signal" | "priority" | "timeoutMs">;
 
 /**
  * 房间视图详情（/api/room-view/v3/detail），外框尺寸换成布置里的。
@@ -7,11 +9,17 @@ import type { PlanElement } from "./room";
  * 2026-10-23 芦坪社区孝老食堂 / 卫生间过道，布置 roomStyle 已是 290×400，视图 background 还是 100×100，设备属性里的区域画布和轨迹回放都按 1×1 米画。
  * 所以同时取布置（/api/room/v3/design），以布置的 roomStyle 为准，没有时用房间长宽
  */
-export async function getRoomView<T extends { background?: { width?: number; height?: number }; designElements?: PlanElement[] }>(roomId: string) {
+export async function getRoomView<T extends { background?: { width?: number; height?: number }; designElements?: PlanElement[] }>(
+  roomId: string,
+  opts?: CallOptions,
+) {
   const [view, design] = await Promise.all([
-    api.get<T>("/api/room-view/v3/detail", { params: { roomId } }),
+    api.get<T>("/api/room-view/v3/detail", { ...opts, params: { roomId } }),
     api
-      .get<{ roomStyle?: { width?: number; height?: number }; roomWidth?: number; roomLong?: number; elements?: PlanElement[] }>("/api/room/v3/design", { params: { roomId } })
+      .get<{ roomStyle?: { width?: number; height?: number }; roomWidth?: number; roomLong?: number; elements?: PlanElement[] }>("/api/room/v3/design", {
+        ...opts,
+        params: { roomId },
+      })
       .then((r) => r.data, () => undefined),
   ]);
   const d = view.data;

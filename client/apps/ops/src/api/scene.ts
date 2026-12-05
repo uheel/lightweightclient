@@ -1,4 +1,4 @@
-import { api, realtime } from "@radar/core";
+import { api, formatPlatformDateTime, parsePlatformTime, platformNow, realtime, type RequestOptions } from "@radar/core";
 import { getAllDeviceLogs, isResponseOk, type DeviceResponse } from "./device";
 import type { PlanElement } from "./room";
 import { installAreaOf } from "../rooms/installArea";
@@ -80,8 +80,8 @@ export function getTemplateScene(templateId: string) {
 }
 
 /** 设备当前场景（平台库里的记录） */
-export async function getDeviceScenes(deviceId: string) {
-  return (await api.get<Scene[]>("/api/device-scene/scene", { params: { deviceId } })).data ?? [];
+export async function getDeviceScenes(deviceId: string, opts?: Pick<RequestOptions, "signal" | "priority" | "timeoutMs">) {
+  return (await api.get<Scene[]>("/api/device-scene/scene", { ...opts, params: { deviceId } })).data ?? [];
 }
 
 /**
@@ -197,14 +197,14 @@ export async function getSceneIssueStatus(deviceId: string) {
 
 export type SendState = { status: "waiting" | "sending" | "ok" | "fail"; text?: string };
 
-const parseLogTime = (s: string) => Date.parse(s.replace(" ", "T"));
+const parseLogTime = (s: string) => parsePlatformTime(s);
 
 /**
  * 13 型回的 set-tact：平台不更新这类设备的下发状态（2026-10-23 录屏演示 …D339：设备 0.7 秒回 code 0，scene-status 一直是 0、没有 sceneIssueAt），
  * 从通信日志里找。先按 seq 对，对不上时取发送之后最近的一条应答。code 100 = 设备不收这类场景（超时 / 表达式）
  */
 async function setTactReply(sn: string, seq: number | undefined, t0: number): Promise<SendState | undefined> {
-  const { list } = await getAllDeviceLogs({ sn, command: "set-tact", range: [fmtTime(t0 - 5000), fmtTime(Date.now() + 60_000)], pageSize: 20, max: 20 });
+  const { list } = await getAllDeviceLogs({ sn, command: "set-tact", range: [fmtTime(t0 - 5000), fmtTime(platformNow() + 60_000)], pageSize: 20, max: 20 });
   const replies = list
     .map((l) => {
       try {
@@ -225,9 +225,9 @@ async function setTactReply(sn: string, seq: number | undefined, t0: number): Pr
  * 下发状态没变时再看通信日志里设备回的 set-tact（13 型平台不更新下发状态）。seq = saveDeviceScenes 的返回值
  */
 export async function waitIssued(d: { id: string; sn: string }, before: string | undefined, seq?: number, timeoutMs = 30_000) {
-  const t0 = Date.now();
+  const t0 = platformNow();
   const end = t0 + timeoutMs;
-  while (Date.now() < end) {
+  while (platformNow() < end) {
     await new Promise((r) => setTimeout(r, 2000));
     const s = await getSceneIssueStatus(d.id);
     if (s.sceneIssueAt && s.sceneIssueAt !== before && s.sceneIssueStatus !== 1) {
@@ -241,11 +241,7 @@ export async function waitIssued(d: { id: string; sn: string }, before: string |
 
 // ---------- 表达式求值 ----------
 
-const pad2 = (n: number) => String(n).padStart(2, "0");
-const fmtTime = (ms: number) => {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-};
+const fmtTime = (ms: number) => formatPlatformDateTime(ms);
 
 export interface VerifyResult {
   seq?: number;
@@ -260,23 +256,23 @@ export interface VerifyResult {
  * 平台网页端听 SignalR VerifyExpression / VerifyExpressionResult，实测浏览器收不到，所以按 seq 从通信日志里取结果。
  */
 export async function verifyExpression(d: { id: string; sn: string }, expression: string, timeoutMs = 15_000): Promise<VerifyResult> {
-  const t0 = Date.now();
+  const t0 = platformNow();
   const seq = (await api.post<number>("/api/device-config/verify-expression", { deviceId: d.id, expression })).data;
   const tag = `"seq": ${seq},`;
-  while (Date.now() - t0 < timeoutMs) {
+  while (platformNow() - t0 < timeoutMs) {
     await new Promise((r) => setTimeout(r, 800));
-    const { list } = await getAllDeviceLogs({ sn: d.sn, command: "Device.postevent", range: [fmtTime(t0 - 5000), fmtTime(Date.now() + 60_000)], pageSize: 100, max: 300 });
+    const { list } = await getAllDeviceLogs({ sn: d.sn, command: "Device.postevent", range: [fmtTime(t0 - 5000), fmtTime(platformNow() + 60_000)], pageSize: 100, max: 300 });
     const hit = list.find((l) => l.rawData?.includes(tag) && l.rawData.includes("Event_service_result"));
     if (hit) {
       try {
         const r = (JSON.parse(hit.rawData!) as { params?: { Event_service_result?: { service_result?: unknown } } }).params?.Event_service_result?.service_result;
-        return { seq, result: typeof r === "string" ? r : JSON.stringify(r), ms: Date.now() - t0 };
+        return { seq, result: typeof r === "string" ? r : JSON.stringify(r), ms: platformNow() - t0 };
       } catch {
-        return { seq, result: hit.rawData, ms: Date.now() - t0 };
+        return { seq, result: hit.rawData, ms: platformNow() - t0 };
       }
     }
   }
-  return { seq, ms: Date.now() - t0 };
+  return { seq, ms: platformNow() - t0 };
 }
 
 // ---------- 房间布局：区域与雷达安装区域 ----------

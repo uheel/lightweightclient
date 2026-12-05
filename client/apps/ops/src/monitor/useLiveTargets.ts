@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { realtime, type DeviceDataMessage } from "@radar/core";
+import { platformNow, realtime, type DeviceDataMessage } from "@radar/core";
 
 /** 实时轨迹里的一个人（雷达坐标，cm） */
 export interface LiveTarget {
@@ -57,7 +57,7 @@ export function useLiveTargets(sns: string[]) {
     const off = realtime.on("DeviceData", (payload) => {
       const m = payload as DeviceDataMessage;
       if (m?.msgType !== 5 || !want.has(m.sn) || !Array.isArray(m.payload)) return;
-      const at = Date.now();
+      const at = platformNow();
       const list = (m.payload.filter(Array.isArray) as unknown[][])
         .filter((t) => Number(t[0]) > 0 && Number.isFinite(Number(t[1])) && Number.isFinite(Number(t[2])))
         .map((t) => {
@@ -90,7 +90,7 @@ export function useLiveTargets(sns: string[]) {
     });
 
     const tick = setInterval(() => {
-      const now = Date.now();
+      const now = platformNow();
       let changed = dirty.current;
       for (const [sn, f] of frames.current) {
         if (now - f.at > HOLD_MS && f.list.length) {

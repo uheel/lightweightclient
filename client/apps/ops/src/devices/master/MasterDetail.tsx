@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button, Tabs } from "antd";
 import { DeleteOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
+import { formatPlatformDateTime, parsePlatformTime } from "@radar/core";
 import { lastSeen } from "../../pages/DevicesPage";
 import DetailHead from "../DetailHead";
 import LogTable from "../LogTable";
@@ -11,7 +11,7 @@ import CallRecords from "./CallRecords";
 import MasterSipActions from "./MasterSip";
 import DeleteOtherDialog from "../DeleteOtherDialog";
 
-const fmt = (t?: string) => (t ? `${dayjs(t).format("YYYY-MM-DD HH:mm:ss")}（${lastSeen(t)}）` : "—");
+const fmt = (t?: string) => (t ? `${formatPlatformDateTime(parsePlatformTime(t))}（${lastSeen(t)}）` : "—");
 
 /** 管理主机详情：SIP 状态、覆盖的房间和通讯录、通话记录、通信日志 */
 export default function MasterDetail({

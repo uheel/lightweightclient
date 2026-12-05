@@ -1,4 +1,4 @@
-import { ALARM_POSTURES, LIVE_STALE_MS, POSTURE } from "@radar/core";
+import { ALARM_POSTURES, LIVE_STALE_MS, parsePlatformTime, POSTURE } from "@radar/core";
 import type { CareAlert, Member } from "./api";
 import type { MemberLive } from "./devices";
 
@@ -89,7 +89,7 @@ export function durationText(minutes: number) {
 }
 
 export function sinceText(time: string, now: number) {
-  const t = Date.parse(time.replace(" ", "T"));
+  const t = parsePlatformTime(time);
   if (Number.isNaN(t)) return time;
   const min = Math.max(0, (now - t) / 60000);
   if (min < 1) return "刚刚";

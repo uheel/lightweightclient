@@ -2,6 +2,7 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isTauri } from "./http";
+import { getPlatformTimeZone, platformNow } from "./time";
 
 /**
  * 告警弹窗和桌面提醒（用户端、运维端共用；只在 Tauri 里生效，浏览器调试时全部跳过）：
@@ -36,6 +37,9 @@ export interface PopupAlert {
 export interface PopupState {
   alerts: PopupAlert[];
   visible: boolean;
+  /** 主窗口同步过来的平台时区与真实 UTC 时钟，独立弹窗窗口不访问网络也不看本机时间 */
+  timeZone?: string;
+  serverNow?: number;
 }
 
 export const POPUP_LABEL = "alert-popup";
@@ -45,7 +49,12 @@ export const isPopupWindow = location.hash === `#${POPUP_LABEL}`;
 /** 主窗口 → 弹窗 */
 export function pushPopup(state: PopupState) {
   if (!isTauri) return;
-  emitTo(POPUP_LABEL, "popup:state", state).catch(() => {});
+  const payload: PopupState = {
+    ...state,
+    timeZone: state.timeZone ?? getPlatformTimeZone(),
+    serverNow: state.serverNow ?? platformNow(),
+  };
+  emitTo(POPUP_LABEL, "popup:state", payload).catch(() => {});
 }
 
 /** 主窗口监听弹窗上的操作：ready（弹窗页面刚加载好，要一份当前状态）、open（去处理）、snooze（稍后提醒） */

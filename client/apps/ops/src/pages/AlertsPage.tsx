@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { App, Button, DatePicker, Segmented, Select, Table, Tag } from "antd";
+import { App, Button, Segmented, Select, Table, Tag } from "antd";
 import type { TableColumnsType } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
 import type { Dayjs } from "dayjs";
+import { PlatformDatePicker } from "@radar/core";
 import { ALERT_GROUPS, getAlertPage, type OpsAlert } from "../api/device";
 import { ProcessDialog } from "../alerts/ProcessDialog";
 import { ModuleName } from "../workspace/ModuleName";
@@ -111,7 +112,7 @@ export default function AlertsPage() {
               { label: "全部状态", value: 0 },
             ]}
           />
-          <DatePicker.RangePicker
+          <PlatformDatePicker.RangePicker
             showTime
             value={range}
             onChange={(v) => {

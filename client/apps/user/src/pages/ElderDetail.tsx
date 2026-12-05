@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, Empty, Skeleton } from "antd";
 import { ArrowLeftOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
+import { formatPlatformDate, parsePlatformTime, platformNow, platformWall, wallFromString, wallToUtc } from "@radar/core";
 import type { CareAlert, Member } from "../care/api";
 import { attentionReasons, useAttentionRules } from "../care/attention";
 import NightTimeline from "../care/NightTimeline";
@@ -64,14 +64,15 @@ export default function ElderDetail({
 
     // 昨夜睡眠：按长者绑定设备对应的报告来源（AIO / Ultra / UltraFall …）查询，没有再用健康画像兜底（没有评分）。
     // 不使用驾驶舱数据：驾驶舱只统计 AIO 来源，而且平台的汇总页面有不少问题
-    const today = dayjs().format("YYYY-MM-DD");
+    const today = formatPlatformDate();
     getMemberSleepReport(member, today).then(
       (r) => !cancelled && setReport(r ?? null),
       () => !cancelled && setReport(null),
     );
 
     // 近 7 天睡眠时长（同样按来源逐天查询）
-    const days = Array.from({ length: 7 }, (_, i) => dayjs().subtract(6 - i, "day").format("YYYY-MM-DD"));
+    const nowWall = platformWall();
+    const days = Array.from({ length: 7 }, (_, i) => nowWall.subtract(6 - i, "day").format("YYYY-MM-DD"));
     Promise.all(days.map((d) => getMemberSleepReport(member, d).catch(() => undefined))).then(
       (rs) => !cancelled && setWeek(days.map((d, i) => ({ date: d, minutes: rs[i]?.totalNightSleepMinutes ?? rs[i]?.totalSleepMinutes }))),
     );
@@ -88,13 +89,13 @@ export default function ElderDetail({
     if (!report) return;
     let cancelled = false;
     const segs = report.sleepDetails ?? [];
-    const p = (t?: string) => (t ? Date.parse(t.replace(" ", "T")) : NaN);
-    const night = dayjs(report.reportDate);
+    const p = (t?: string) => (t ? parsePlatformTime(t) : NaN);
+    const night = wallFromString(report.reportDate);
     const startC = [segs[0]?.startTime, p(report.bedTime)].filter((x): x is number => !!x && !Number.isNaN(x));
     const endC = [segs[segs.length - 1]?.endTime, p(report.getUpTime)].filter((x): x is number => !!x && !Number.isNaN(x));
-    const start = startC.length ? Math.min(...startC) : night.subtract(1, "day").hour(20).valueOf();
+    const start = startC.length ? Math.min(...startC) : wallToUtc(night.subtract(1, "day").hour(20));
     // 报告有固定的统计窗口（例如到 08:00 截止），人可能之后才起床；设备数据在报告结束后多取 3 小时
-    const end = Math.min(Date.now(), (endC.length ? Math.max(...endC) : night.hour(9).valueOf()) + 3 * 3_600_000);
+    const end = Math.min(platformNow(), (endC.length ? Math.max(...endC) : wallToUtc(night.hour(9))) + 3 * 3_600_000);
     // 设备原始心率呼吸（约每 2 秒一条），客户端自己按分钟求平均：曲线和"在床"判断都以它为准
     const sns = (member.devices ?? []).map((d) => d.sn).filter(Boolean);
     getDeviceVitals(member.memberId, sns, start, end)
@@ -175,7 +176,7 @@ export default function ElderDetail({
       <div className="detail-grid">
         <section className="card detail-sleep">
           <h2>
-            昨夜睡眠{report?.reportDate ? ` · ${dayjs(report.reportDate).subtract(1, "day").format("M 月 D 日")}晚` : ""}
+            昨夜睡眠{report?.reportDate ? ` · ${wallFromString(report.reportDate).subtract(1, "day").format("M 月 D 日")}晚` : ""}
             {report?.reportSource && SLEEP_SOURCES[report.reportSource] ? <span className="source-tag">睡眠-{SLEEP_SOURCES[report.reportSource]}</span> : null}
           </h2>
           {report === undefined ? (
@@ -323,7 +324,7 @@ function WeekBars({ week }: { week: { date: string; minutes?: number }[] }) {
         <div key={d.date} className="week-col">
           <small className="mono">{d.minutes ? (d.minutes / 60).toFixed(1) : "—"}</small>
           <span style={{ height: `${((d.minutes ?? 0) / max) * 96}px`, background: (d.minutes ?? 0) < 300 ? "#F5C26B" : "#8EA0FF" }} />
-          <small>{dayjs(d.date).format("ddd")}</small>
+          <small>{wallFromString(d.date).locale("zh-cn").format("ddd")}</small>
         </div>
       ))}
     </div>

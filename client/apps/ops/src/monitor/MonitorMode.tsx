@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfigProvider, Dropdown, Modal, theme as antdTheme } from "antd";
 import { BgColorsOutlined, CheckOutlined, CompressOutlined, ExpandOutlined } from "@ant-design/icons";
-import { baseTheme, isTauri, POSTURE, WindowControls, type LiveData, type RealtimeState, type Session } from "@radar/core";
+import { baseTheme, formatPlatformDateTime, isTauri, platformNow, POSTURE, WindowControls, type LiveData, type RealtimeState, type Session } from "@radar/core";
 import type { OpsAlert } from "../api/device";
 import { ProcessDialog } from "../alerts/ProcessDialog";
 import { getRoomDesign, radarElements, roomSize, type RoomDesign } from "../api/room";
@@ -16,11 +16,7 @@ import { enterFullscreen, isFullscreen, leaveFullscreen } from "../workspace/ful
 import { BrandLogo, brandName } from "../workspace/brand";
 import "./monitor.css";
 
-const pad = (n: number) => String(n).padStart(2, "0");
-const clock = (t: number) => {
-  const d = new Date(t);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-};
+const clock = (t: number) => formatPlatformDateTime(t);
 
 /** antd 主题跟着配色方案（弹窗、下拉、输入框） */
 const themeOf = (sc: Scheme) => ({
@@ -61,9 +57,9 @@ const KIND_LABEL: Record<RoomKind, string> = { alert: "告警", busy: "有人", 
  * 左边房间卡片（告警优先 · 有人 · 无人 · 离线），中间选中房间的平面图和实时目标，右边今天的告警流。
  */
 export default function MonitorMode({ s, rt, initialRoom, onExit }: { s: Session; rt: RealtimeState; /** 打开时选中的房间（从数据魔墙点进来时） */ initialRoom?: string; onExit: (to?: "alerts") => void }) {
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => platformNow());
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => setNow(platformNow()), 1000);
     return () => clearInterval(t);
   }, []);
 

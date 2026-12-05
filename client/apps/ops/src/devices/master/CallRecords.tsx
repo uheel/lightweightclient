@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { App, Button, Table, Tag } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
-import dayjs from "dayjs";
+import { formatPlatformMDHMS, parsePlatformTime } from "@radar/core";
 import { CALL_STATUS, getCallRecords, type CallRecord } from "../../api/master";
 
 /** 通话一方：设备名（房间 · 区域），手机等没有设备的写号码 */
@@ -53,7 +53,7 @@ export default function CallRecords({ sn, sip, orgId }: { sn: string; sip?: stri
         pagination={{ pageSize: 20, hideOnSinglePage: true }}
         locale={{ emptyText: "没有通话记录" }}
         columns={[
-          { title: "时间", dataIndex: "startAt", width: 116, render: (v) => (v ? dayjs(v).format("MM-DD HH:mm:ss") : "—") },
+          { title: "时间", dataIndex: "startAt", width: 116, render: (v) => (v ? formatPlatformMDHMS(parsePlatformTime(v)) : "—") },
           {
             title: "通话",
             key: "who",

@@ -29,13 +29,18 @@ async function findOrCreateFolder() {
   return (await api.post<string>("/sapi/oss/folder", { osName: FOLDER_NAME, serviceKey: SERVICE_KEY })).data!;
 }
 
+function folderKey() {
+  const s = session.get();
+  return `${s?.server ?? ""}|${s?.orgId ?? ""}`;
+}
+
 function folderId() {
-  const org = session.get()?.orgId ?? "";
-  let p = folders.get(org);
+  const key = folderKey();
+  let p = folders.get(key);
   if (!p) {
     p = findOrCreateFolder();
-    folders.set(org, p);
-    p.catch(() => folders.delete(org));
+    folders.set(key, p);
+    p.catch(() => folders.delete(key));
   }
   return p;
 }
@@ -51,7 +56,7 @@ export async function uploadFile(file: Blob, name: string) {
   try {
     return await send();
   } catch {
-    folders.delete(session.get()?.orgId ?? "");
+    folders.delete(folderKey());
     return send();
   }
 }

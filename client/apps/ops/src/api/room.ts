@@ -1,6 +1,8 @@
-import { api } from "@radar/core";
+import { api, type RequestOptions } from "@radar/core";
 import { renumberZones, type QlConfig } from "../rooms/qinglan";
 import { awaitDeviceResponse, readDeviceProperties } from "./device";
+
+type CallOptions = Pick<RequestOptions, "signal" | "priority" | "timeoutMs">;
 
 /** 房间与房间布置（v3 接口，见 docs/site-analysis.md"房间户型与雷达区域下发"） */
 
@@ -24,8 +26,8 @@ export interface Room {
 }
 
 /** 当前机构的全部房间（数量不大，一次取完，在客户端筛选） */
-export async function getRooms() {
-  return (await api.get<Room[]>("/api/room/pages", { params: { current: 1, pageSize: 5000 } })).data ?? [];
+export async function getRooms(opts?: CallOptions) {
+  return (await api.get<Room[]>("/api/room/pages", { ...opts, params: { current: 1, pageSize: 5000 } })).data ?? [];
 }
 
 /** 平面图元素：1 组合，2 矩形，3 设备（雷达），4 图片，5 文本，6 线段 */
@@ -72,8 +74,8 @@ export interface RoomDesign {
 }
 
 /** 房间布置（平台"房间设计"保存的那份，房间详情页读的也是它） */
-export async function getRoomDesign(roomId: string) {
-  return (await api.get<RoomDesign>("/api/room/v3/design", { params: { roomId } })).data;
+export async function getRoomDesign(roomId: string, opts?: CallOptions) {
+  return (await api.get<RoomDesign>("/api/room/v3/design", { ...opts, params: { roomId } })).data;
 }
 
 /**

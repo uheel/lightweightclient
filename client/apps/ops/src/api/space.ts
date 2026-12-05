@@ -1,5 +1,5 @@
-import { api } from "@radar/core";
-import { getRoomDesign, getRooms, saveRoomDesign, type PlanElement, type Room } from "./room";
+import { api, type RequestOptions } from "@radar/core";
+import { getRoomDesign, getRooms, saveRoomDesign, type PlanElement, type Room, type RoomDesign } from "./room";
 
 /**
  * 楼栋 / 楼层 / 房间 / 床位的增删改（见 docs/site-analysis.md"楼栋、楼层、房间、床位的增删改"）。
@@ -44,13 +44,19 @@ function affected(n: number | undefined, what: string) {
 
 const PAGE = { pageSize: 500, max: 20_000 };
 
+/** 当前机构的全部床位（平台 /api/bed/pages 不支持按 roomId 筛选，一次取全量） */
+export async function getBeds(opts?: Pick<RequestOptions, "signal" | "priority" | "timeoutMs">) {
+  return (await api.getAll<BedRow>("/api/bed/pages", { ...opts, ...PAGE })).data ?? [];
+}
+
 /** 当前机构的楼栋、楼层、房间、床位，一次取完（平台列表里的统计数不准，数量都在本地算） */
-export async function getSpaces() {
+export async function getSpaces(opts?: Pick<RequestOptions, "signal" | "priority" | "timeoutMs">) {
+  const page = { ...opts, ...PAGE };
   const [buildings, floors, rooms, beds] = await Promise.all([
-    api.getAll<Building>("/api/building/pages", PAGE).then((r) => r.data ?? []),
-    api.getAll<Floor>("/api/floor/pages", PAGE).then((r) => r.data ?? []),
-    getRooms(),
-    api.getAll<BedRow>("/api/bed/pages", PAGE).then((r) => r.data ?? []),
+    api.getAll<Building>("/api/building/pages", page).then((r) => r.data ?? []),
+    api.getAll<Floor>("/api/floor/pages", page).then((r) => r.data ?? []),
+    getRooms(opts),
+    getBeds(opts),
   ]);
   return { buildings, floors, rooms, beds };
 }
@@ -119,6 +125,8 @@ export interface NewRoom {
   long: number;
   /** 照着这间房的布置（家具、区域、雷达位置）；雷达只拷安装和区域，不拷设备绑定 */
   copyFrom?: string;
+  /** 已提前取好的源房间布置（批量建房共用同一源房间时直接传入，避免每间重复请求） */
+  copyDesign?: RoomDesign;
   /** 要建的床位名 */
   beds: string[];
 }
@@ -142,7 +150,7 @@ export async function createRoom(orgKey: string, r: NewRoom) {
   ).data;
   if (!created?.id) throw new Error("平台没有返回房间 id");
   const id = created.id;
-  const src = r.copyFrom ? await getRoomDesign(r.copyFrom) : undefined;
+  const src = r.copyDesign ?? (r.copyFrom ? await getRoomDesign(r.copyFrom) : undefined);
   if (src?.roomStyle) await saveRoomDesign(id, { roomStyle: { ...src.roomStyle }, elements: unbound(src.elements) ?? [] });
   else await setRoomSize(id, r.width, r.long);
   // 床位号在楼层内唯一，不填床位号（可以为空），只用名字
@@ -150,10 +158,14 @@ export async function createRoom(orgKey: string, r: NewRoom) {
   return id;
 }
 
-export async function renameRoom(id: string, roomName: string) {
+export async function updateRoom(id: string, patch: { roomName?: string; sortOrder?: number }) {
   const rec = (await api.get<Room & { id: string }>("/api/room", { params: { id } })).data;
   if (!rec) throw new Error("房间记录读不到");
-  await api.put("/api/room", { ...rec, roomName });
+  await api.put("/api/room", { ...rec, ...patch });
+}
+
+export async function renameRoom(id: string, roomName: string) {
+  await updateRoom(id, { roomName });
 }
 
 /** 改尺寸（米），布置里的外框跟着改，家具和区域不动 */
@@ -168,14 +180,32 @@ export async function deleteRoom(r: Room) {
 
 // ---------- 床位 ----------
 
-export async function createBed(roomId: string, bedName: string) {
-  return (await api.post<string>("/api/bed", { roomId, bedName })).data!;
+/** GET /api/bed?id= 返回的整条记录（含病区 ward、平面图区域 rangeId、备注 description 等，PUT 要原样带回） */
+export type BedRecord = BedRow & Record<string, unknown>;
+
+export async function getBed(id: string): Promise<BedRecord> {
+  const rec = (await api.get<BedRecord>("/api/bed", { params: { id } })).data;
+  if (!rec) throw new Error("床位记录读不到");
+  return rec;
+}
+
+export async function putBed(rec: BedRecord) {
+  await api.put("/api/bed", rec);
+}
+
+export async function createBed(roomId: string, bedName: string, bedNumber?: number) {
+  const body: { roomId: string; bedName: string; bedNumber?: number } = { roomId, bedName };
+  if (bedNumber !== undefined) body.bedNumber = bedNumber;
+  return (await api.post<string>("/api/bed", body)).data!;
+}
+
+export async function updateBed(id: string, patch: { bedName?: string; bedNumber?: number; sortOrder?: number }) {
+  const rec = await getBed(id);
+  await putBed({ ...rec, ...patch });
 }
 
 export async function renameBed(id: string, bedName: string) {
-  const rec = (await api.get<BedRow>("/api/bed", { params: { id } })).data;
-  if (!rec) throw new Error("床位记录读不到");
-  await api.put("/api/bed", { ...rec, bedName });
+  await updateBed(id, { bedName });
 }
 
 /** 平台删床位不核对名字，调用方先确认没人入住 */

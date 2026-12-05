@@ -14,6 +14,7 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
     sync::{LazyLock, Mutex, Once},
     time::{Duration, Instant},
 };
@@ -26,15 +27,60 @@ use tokio::sync::Semaphore;
 const POOL: usize = 6;
 /// 保活间隔：要短于服务器关闭空闲连接的时间（常见 60 秒）
 const KEEP_WARM: Duration = Duration::from_secs(25);
+/// 提前到达的取消信号保留时间（处理前端刚发起 invoke 就立刻 cancel 的极短竞态）
+const EARLY_CANCEL_TTL: Duration = Duration::from_secs(15);
 
 static GATE: Semaphore = Semaphore::const_new(POOL);
 /// 当前要保活的服务器地址
 static WARM_TARGET: Mutex<Option<String>> = Mutex::new(None);
 static WARM_LOOP: Once = Once::new();
 
+#[derive(Default)]
+struct CancelRegistry {
+    inflight: HashMap<String, tokio::task::AbortHandle>,
+    early: HashMap<String, Instant>,
+}
+
+static CANCEL: LazyLock<Mutex<CancelRegistry>> = LazyLock::new(|| Mutex::new(CancelRegistry::default()));
+
+struct InflightGuard(String);
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut reg) = CANCEL.lock() {
+            reg.inflight.remove(&self.0);
+        }
+    }
+}
+
+/// 在可取消的任务里执行请求：前端调 api_cancel 后立刻中止任务，释放 GATE 名额并断开底层连接
+async fn run_cancellable<F>(request_id: Option<String>, fut: F) -> Result<Response, String>
+where
+    F: Future<Output = Result<Response, String>> + Send + 'static,
+{
+    let Some(id) = request_id.filter(|s| !s.is_empty()) else {
+        return fut.await;
+    };
+    let handle = tokio::spawn(fut);
+    {
+        let mut reg = CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+        if reg.early.remove(&id).is_some() {
+            handle.abort();
+            return Err("ABORTED".to_string());
+        }
+        reg.inflight.insert(id.clone(), handle.abort_handle());
+    }
+    let _guard = InflightGuard(id);
+    match handle.await {
+        Ok(res) => res,
+        Err(e) if e.is_cancelled() => Err("ABORTED".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
-        .pool_idle_timeout(Duration::from_secs(90))
+        // 短于内网常见 nginx 60s keepalive_timeout，避免复用到已被服务端关闭的半开连接
+        .pool_idle_timeout(Duration::from_secs(55))
         .pool_max_idle_per_host(POOL * 2)
         .tcp_keepalive(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(15))
@@ -59,16 +105,19 @@ struct Timing {
 struct Meta {
     status: u16,
     timing: Timing,
+    /// HTTP 响应头的 Date（RFC 7231，UTC），前端用来校准平台真实时钟，不依赖本机系统时间
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<String>,
 }
 
 fn ms(d: Duration) -> f64 {
     (d.as_secs_f64() * 10000.0).round() / 10.0
 }
 
-/// 返回给前端的原始字节：第一行是 Meta 的 JSON（状态码、耗时），换行后是响应体原样。
+/// 返回给前端的原始字节：第一行是 Meta 的 JSON（状态码、耗时、服务器时间），换行后是响应体原样。
 /// 不再把响应体当字符串塞进 JSON 返回：那样几 MB 的响应体要在 Rust 里转义一遍、在 WebView 里再解析一遍。
-fn pack(status: u16, timing: Timing, body: &[u8]) -> Response {
-    let mut out = serde_json::to_vec(&Meta { status, timing }).unwrap_or_default();
+fn pack(status: u16, timing: Timing, date: Option<String>, body: &[u8]) -> Response {
+    let mut out = serde_json::to_vec(&Meta { status, timing, date }).unwrap_or_default();
     out.reserve(body.len() + 1);
     out.push(b'\n');
     out.extend_from_slice(body);
@@ -76,15 +125,15 @@ fn pack(status: u16, timing: Timing, body: &[u8]) -> Response {
 }
 
 fn check_url(url: &str) -> Result<(), String> {
-    if url.starts_with("https://") || url.starts_with("http://") {
-        Ok(())
-    } else {
-        Err(format!("不支持的地址：{url}"))
+    match reqwest::Url::parse(url) {
+        Ok(u) if (u.scheme() == "https" || u.scheme() == "http") && u.has_host() => Ok(()),
+        _ => Err(format!("不支持或无效的地址：{url}")),
     }
 }
 
 struct Fetched {
     status: u16,
+    date: Option<String>,
     body: Vec<u8>,
     queue: Duration,
     ttfb: Duration,
@@ -101,21 +150,28 @@ impl Fetched {
 }
 
 /// 排队拿到名额后再发，保证在途请求不超过预热好的连接数
-async fn fetch(req: reqwest::RequestBuilder) -> Result<Fetched, String> {
+async fn fetch(req: reqwest::RequestBuilder, custom_timeout: bool) -> Result<Fetched, String> {
     let t0 = Instant::now();
     let _permit = GATE.acquire().await.map_err(|e| e.to_string())?;
     let t1 = Instant::now();
     let res = req.send().await.map_err(|e| {
-        if e.is_timeout() {
-            "平台 60 秒内没有响应，请缩小查询范围后重试".to_string()
+        if e.is_connect() {
+            format!("无法连接到服务器，请检查地址、端口和网络连接（{e}）")
+        } else if e.is_timeout() {
+            if custom_timeout {
+                "连接超时，请检查服务器地址、端口和网络连接".to_string()
+            } else {
+                "平台 60 秒内没有响应，请检查网络或缩小查询范围后重试".to_string()
+            }
         } else {
             e.to_string()
         }
     })?;
     let t2 = Instant::now();
     let status = res.status().as_u16();
+    let date = res.headers().get(reqwest::header::DATE).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let body: Vec<u8> = res.bytes().await.map_err(|e| e.to_string())?.into();
-    Ok(Fetched { status, body, queue: t1 - t0, ttfb: t2 - t1, download: t2.elapsed() })
+    Ok(Fetched { status, date, body, queue: t1 - t0, ttfb: t2 - t1, download: t2.elapsed() })
 }
 
 fn with_headers(mut req: reqwest::RequestBuilder, headers: &HashMap<String, String>) -> reqwest::RequestBuilder {
@@ -131,6 +187,8 @@ pub async fn api_request(
     url: String,
     headers: HashMap<String, String>,
     body: Option<String>,
+    timeout_ms: Option<u64>,
+    request_id: Option<String>,
 ) -> Result<Response, String> {
     check_url(&url)?;
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
@@ -138,8 +196,15 @@ pub async fn api_request(
     if let Some(b) = body {
         req = req.body(b);
     }
-    let f = fetch(req).await?;
-    Ok(pack(f.status, f.timing(), &f.body))
+    if let Some(ms) = timeout_ms.filter(|&v| v > 0) {
+        req = req.timeout(Duration::from_millis(ms));
+    }
+    let custom_timeout = timeout_ms.is_some();
+    run_cancellable(request_id, async move {
+        let f = fetch(req, custom_timeout).await?;
+        Ok(pack(f.status, f.timing(), f.date, &f.body))
+    })
+    .await
 }
 
 /// 上传文件（multipart）：前端把 FormData 编码成原始字节直接作为 IPC 请求体传过来（不转成 JSON 数组，几百 KB 的图片也只拷一次），
@@ -154,9 +219,29 @@ pub async fn api_upload(request: tauri::ipc::Request<'_>) -> Result<Response, St
     check_url(&url)?;
     let headers: HashMap<String, String> = serde_json::from_str(&header("x-headers").unwrap_or_default()).map_err(|e| e.to_string())?;
     let method = reqwest::Method::from_bytes(header("x-method").as_deref().unwrap_or("POST").as_bytes()).map_err(|e| e.to_string())?;
+    let request_id = header("x-request-id");
     let req = with_headers(CLIENT.request(method, &url), &headers).body(body.clone());
-    let f = fetch(req).await?;
-    Ok(pack(f.status, f.timing(), &f.body))
+    run_cancellable(request_id, async move {
+        let f = fetch(req, false).await?;
+        Ok(pack(f.status, f.timing(), f.date, &f.body))
+    })
+    .await
+}
+
+/// 取消指定 request_id 对应的在途或排队请求（切换设备、卸载页面、退出登录时由前端调用）
+#[tauri::command]
+pub fn api_cancel(request_id: String) {
+    if request_id.is_empty() {
+        return;
+    }
+    let mut reg = CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(h) = reg.inflight.remove(&request_id) {
+        h.abort();
+    } else {
+        let now = Instant::now();
+        reg.early.retain(|_, t| now.duration_since(*t) < EARLY_CANCEL_TTL);
+        reg.early.insert(request_id, now);
+    }
 }
 
 /// 平台分页接口的一页：只解析外层，data 保持原始 JSON 文本，合并时直接拼接，不逐条反序列化
@@ -180,61 +265,65 @@ pub async fn api_request_pages(
     headers: HashMap<String, String>,
     page_size: u32,
     max_rows: u32,
+    request_id: Option<String>,
 ) -> Result<Response, String> {
     check_url(&url)?;
-    let t0 = Instant::now();
-    let page_size = page_size.max(1);
-    let page_req = |n: u32| with_headers(CLIENT.get(&url).query(&[("current", n), ("pageSize", page_size)]), &headers);
+    run_cancellable(request_id, async move {
+        let t0 = Instant::now();
+        let page_size = page_size.max(1);
+        let page_req = |n: u32| with_headers(CLIENT.get(&url).query(&[("current", n), ("pageSize", page_size)]), &headers);
 
-    let first = fetch(page_req(1)).await?;
-    let first_total = match serde_json::from_slice::<Page>(&first.body) {
-        Ok(p) if first.ok() && p.succeeded => p.total.unwrap_or(0),
-        _ => return Ok(pack(first.status, first.timing(), &first.body)),
-    };
-    let pages = first_total.min(max_rows as u64).div_ceil(page_size as u64).max(1) as u32;
-
-    let mut tasks = tokio::task::JoinSet::new();
-    for n in 2..=pages {
-        let req = page_req(n);
-        tasks.spawn(async move { (n, fetch(req).await) });
-    }
-    let mut rest: Vec<(u32, Fetched)> = Vec::with_capacity(pages as usize);
-    while let Some(r) = tasks.join_next().await {
-        let (n, f) = r.map_err(|e| e.to_string())?;
-        rest.push((n, f?));
-    }
-    rest.sort_by_key(|(n, _)| *n);
-
-    let mut bodies: Vec<&Fetched> = vec![&first];
-    bodies.extend(rest.iter().map(|(_, f)| f));
-    let mut out = Vec::with_capacity(bodies.iter().map(|f| f.body.len()).sum::<usize>() + 64);
-    out.extend_from_slice(format!("{{\"succeeded\":true,\"total\":{first_total},\"data\":[").as_bytes());
-    let mut empty = true;
-    for f in &bodies {
-        let page = match serde_json::from_slice::<Page>(&f.body) {
-            Ok(p) if f.ok() && p.succeeded => p,
-            _ => return Ok(pack(f.status, f.timing(), &f.body)),
+        let first = fetch(page_req(1), false).await?;
+        let first_total = match serde_json::from_slice::<Page>(&first.body) {
+            Ok(p) if first.ok() && p.succeeded => p.total.unwrap_or(0),
+            _ => return Ok(pack(first.status, first.timing(), first.date, &first.body)),
         };
-        let raw = page.data.map(|d| d.get().trim()).unwrap_or("[]");
-        let inner = raw.strip_prefix('[').and_then(|r| r.strip_suffix(']')).unwrap_or("").trim();
-        if !inner.is_empty() {
-            if !empty {
-                out.push(b',');
-            }
-            out.extend_from_slice(inner.as_bytes());
-            empty = false;
-        }
-    }
-    out.extend_from_slice(b"]}");
+        let pages = first_total.min(max_rows as u64).div_ceil(page_size as u64).max(1) as u32;
 
-    let timing = Timing {
-        queue: ms(first.queue),
-        ttfb: ms(first.ttfb),
-        body: ms(t0.elapsed().saturating_sub(first.queue + first.ttfb)),
-        bytes: bodies.iter().map(|f| f.body.len()).sum(),
-        pages,
-    };
-    Ok(pack(200, timing, &out))
+        let mut tasks = tokio::task::JoinSet::new();
+        for n in 2..=pages {
+            let req = page_req(n);
+            tasks.spawn(async move { (n, fetch(req, false).await) });
+        }
+        let mut rest: Vec<(u32, Fetched)> = Vec::with_capacity(pages as usize);
+        while let Some(r) = tasks.join_next().await {
+            let (n, f) = r.map_err(|e| e.to_string())?;
+            rest.push((n, f?));
+        }
+        rest.sort_by_key(|(n, _)| *n);
+
+        let mut bodies: Vec<&Fetched> = vec![&first];
+        bodies.extend(rest.iter().map(|(_, f)| f));
+        let mut out = Vec::with_capacity(bodies.iter().map(|f| f.body.len()).sum::<usize>() + 64);
+        out.extend_from_slice(format!("{{\"succeeded\":true,\"total\":{first_total},\"data\":[").as_bytes());
+        let mut empty = true;
+        for f in &bodies {
+            let page = match serde_json::from_slice::<Page>(&f.body) {
+                Ok(p) if f.ok() && p.succeeded => p,
+                _ => return Ok(pack(f.status, f.timing(), f.date.clone(), &f.body)),
+            };
+            let raw = page.data.map(|d| d.get().trim()).unwrap_or("[]");
+            let inner = raw.strip_prefix('[').and_then(|r| r.strip_suffix(']')).unwrap_or("").trim();
+            if !inner.is_empty() {
+                if !empty {
+                    out.push(b',');
+                }
+                out.extend_from_slice(inner.as_bytes());
+                empty = false;
+            }
+        }
+        out.extend_from_slice(b"]}");
+
+        let timing = Timing {
+            queue: ms(first.queue),
+            ttfb: ms(first.ttfb),
+            body: ms(t0.elapsed().saturating_sub(first.queue + first.ttfb)),
+            bytes: bodies.iter().map(|f| f.body.len()).sum(),
+            pages,
+        };
+        Ok(pack(200, timing, first.date, &out))
+    })
+    .await
 }
 
 /// 建好 / 保持 POOL 个到服务器的连接：同时发 POOL 个 HEAD 请求，空闲连接不够时 reqwest 会新建。
@@ -255,7 +344,7 @@ async fn warm_once() {
 /// 设置要预热的服务器（登录页出现时、每次请求时调用，地址没变就什么都不做）
 #[tauri::command]
 pub fn api_warm(server: String) {
-    if !(server.starts_with("https://") || server.starts_with("http://")) {
+    if check_url(&server).is_err() {
         return;
     }
     let changed = {

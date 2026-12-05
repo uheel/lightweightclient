@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   deviceChannels,
+  formatPlatformDate,
   parseDeviceData,
+  platformNow,
   realtime,
   subscribeChannels,
   type DeviceDataMessage,
   type LiveData,
 } from "@radar/core";
-import dayjs from "dayjs";
 import { getMembers, type CareAlert, type Member } from "./api";
 import { getOrgSleepReports, type SleepReport } from "./health";
 import { buildAttention, useAttentionRules } from "./attention";
@@ -29,7 +30,7 @@ export function useCareData(orgId: string, pendingAlerts: CareAlert[]) {
   const [liveBySn, setLiveBySn] = useState<Record<string, LiveData>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => platformNow());
 
   // 初次加载 / 切换机构
   useEffect(() => {
@@ -60,7 +61,7 @@ export function useCareData(orgId: string, pendingAlerts: CareAlert[]) {
       return;
     }
     let cancelled = false;
-    getOrgSleepReports(orgId, members, dayjs().format("YYYY-MM-DD")).then(
+    getOrgSleepReports(orgId, members, formatPlatformDate()).then(
       (list) => !cancelled && setSleepReports(new Map(list.map((x) => [x.memberId, x]))),
       () => !cancelled && setSleepReports(new Map()),
     );
@@ -96,7 +97,7 @@ export function useCareData(orgId: string, pendingAlerts: CareAlert[]) {
 
   // 每 30 秒刷新一次"已持续多久"之类的相对时间
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 30_000);
+    const t = window.setInterval(() => setNow(platformNow()), 30_000);
     return () => window.clearInterval(t);
   }, []);
 

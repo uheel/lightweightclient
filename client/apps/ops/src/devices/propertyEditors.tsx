@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Checkbox, InputNumber, Segmented, Select, Switch, TimePicker, Tooltip } from "antd";
+import { Button, Checkbox, InputNumber, Segmented, Select, Switch, Tooltip } from "antd";
 import { DeleteOutlined, PlusOutlined, QuestionCircleOutlined } from "@ant-design/icons";
-import dayjs, { type Dayjs } from "dayjs";
+import type { Dayjs } from "dayjs";
+import { PlatformDatePicker, wallFromString } from "@radar/core";
 import { getAllDevices, getDeviceTypeMap, getRadarTypes, type AnyDevice, type PropertyDef } from "../api/device";
 import ZoneCanvas, { CUSTOM, limitOf, surroundsRadar, type CanvasRoom, type DmRect, type ZoneType } from "./ZoneCanvas";
 import { SPACE_TYPE } from "../api/scene";
@@ -1062,7 +1063,7 @@ const writeRanges = (list: Range[], flat: boolean) =>
 
 const rangeText = ([a, b]: Range) => `${pad(a[0])}:${pad(a[1])}～${pad(b[0])}:${pad(b[1])}${b[0] * 60 + b[1] < a[0] * 60 + a[1] ? "（次日）" : ""}`;
 
-const dj = (h: number, m: number, s = 0) => dayjs("2024-01-01").hour(h).minute(m).second(s);
+const dj = (h: number, m: number, s = 0) => wallFromString("2024-01-01").hour(h).minute(m).second(s);
 
 function timeRanges(p: PropertyDef): Structured {
   const flat = p.fieldProps?.timeRangeFormat === "H,m";
@@ -1082,7 +1083,8 @@ function timeRanges(p: PropertyDef): Structured {
         <div className="st st-ranges">
           {list.map((r, i) => (
             <div key={i} className="st-range-row">
-              <TimePicker.RangePicker
+              <PlatformDatePicker.RangePicker
+                picker="time"
                 size="small"
                 format="HH:mm"
                 order={false}
@@ -1119,7 +1121,7 @@ const RS_SLEEP_TIME: Structured = {
   Editor: ({ value, onChange, disabled }) => {
     const a = toArray(value);
     const t: Dayjs | null = a && a.length >= 2 ? dj(num(a[0], 0), num(a[1], 0), num(a[2], 0)) : null;
-    return <TimePicker size="small" format="HH:mm" value={t} disabled={disabled} allowClear={false} onChange={(d) => d && onChange([d.hour(), d.minute(), 0])} />;
+    return <PlatformDatePicker.TimePicker size="small" format="HH:mm" value={t} disabled={disabled} allowClear={false} onChange={(d) => d && onChange([d.hour(), d.minute(), 0])} />;
   },
 };
 
@@ -1134,7 +1136,8 @@ const RS_SLEEP_SLOT: Structured = {
     const a = (toArray(value) ?? []).map((x) => num(x, 0));
     const v: [Dayjs, Dayjs] | null = a.length >= 6 ? [dj(a[0], a[1], a[2]), dj(a[3], a[4], a[5])] : null;
     return (
-      <TimePicker.RangePicker
+      <PlatformDatePicker.RangePicker
+        picker="time"
         size="small"
         format="HH:mm"
         order={false}

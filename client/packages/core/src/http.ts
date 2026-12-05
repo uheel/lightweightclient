@@ -1,6 +1,7 @@
 import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { session } from "./session";
 import { formatBytes, perfLog } from "./perf";
+import { resetServerClock, syncServerClock } from "./time";
 
 /** 平台统一的响应格式 */
 export interface ApiResult<T> {
@@ -40,66 +41,267 @@ interface RustTiming {
 interface Fetched {
   status: number;
   text: string;
+  date?: string;
   timing?: RustTiming;
   /** Tauri 里解码原始字节的耗时，算进 parse */
   decode: number;
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(message: string, readonly status?: number, readonly aborted?: boolean) {
     super(message);
   }
 }
+
+export function isAbortError(e: unknown): boolean {
+  return (e instanceof ApiError && !!e.aborted) || (e instanceof DOMException && e.name === "AbortError") || (e instanceof Error && e.name === "AbortError");
+}
+
+function abortedError() {
+  return new ApiError("请求已取消", undefined, true);
+}
+
+export type RequestPriority = "high" | "normal" | "low";
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
 const utf8 = new TextDecoder();
 
 /**
+ * 前端请求调度（优先级 + 并发上限 + 取消）：
+ * - Windows WebView2 上 Tauri invoke 经 http://ipc.localhost 发出，同源最多 6 个并发 fetch。
+ *   总并发压到 5，永远留出 1 个 IPC 通道给 api_cancel、窗口控制、保活等命令，避免慢请求把整个 IPC 堵死。
+ * - low 优先级（快速开始后台检查、设备详情慢日志）最多同时 2 个且总在途不超过 4，
+ *   始终给页面正常交互（high / normal）留出通道，排队按 high > normal > low 优先放行。
+ */
+const MAX_ACTIVE = 5;
+const MAX_LOW_ACTIVE = 2;
+const LOW_TOTAL_CAP = 4;
+
+interface QueuedTask {
+  priority: RequestPriority;
+  start: () => void;
+  cancel: () => void;
+}
+
+const queues: Record<RequestPriority, QueuedTask[]> = { high: [], normal: [], low: [] };
+const activeCancels = new Set<() => void>();
+let activeTotal = 0;
+let activeLow = 0;
+let reqSeq = 0;
+
+function nextRequestId() {
+  return `r${++reqSeq}`;
+}
+
+function cancelRust(requestId: string) {
+  if (isTauri) invoke("api_cancel", { requestId }).catch(() => {});
+}
+
+/** 退出登录 / 会话失效时中止所有排队中和在途的请求，避免旧会话的慢请求拖住下次登录 */
+export function cancelAllRequests() {
+  for (const p of ["high", "normal", "low"] as const) {
+    const list = queues[p].splice(0);
+    for (const t of list) t.cancel();
+  }
+  for (const cancel of [...activeCancels]) cancel();
+}
+
+session.subscribe((s) => {
+  if (!s) cancelAllRequests();
+});
+
+function pump() {
+  while (activeTotal < MAX_ACTIVE) {
+    let task: QueuedTask | undefined;
+    if (queues.high.length) task = queues.high.shift();
+    else if (queues.normal.length) task = queues.normal.shift();
+    else if (queues.low.length && activeTotal < LOW_TOTAL_CAP && activeLow < MAX_LOW_ACTIVE) task = queues.low.shift();
+    if (!task) break;
+    task.start();
+  }
+}
+
+function schedule<T>(priority: RequestPriority, signal: AbortSignal | undefined, fn: (innerSignal: AbortSignal) => Promise<T>): Promise<T> {
+  if (signal?.aborted) return Promise.reject(abortedError());
+  return new Promise<T>((resolve, reject) => {
+    const ac = new AbortController();
+    let settled = false;
+    let started = false;
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      if (!started) {
+        const q = queues[priority];
+        const i = q.indexOf(task);
+        if (i >= 0) q.splice(i, 1);
+        settled = true;
+        cleanup();
+        reject(abortedError());
+      } else {
+        ac.abort();
+      }
+    };
+    const task: QueuedTask = {
+      priority,
+      cancel: onAbort,
+      start() {
+        if (settled) return;
+        started = true;
+        activeTotal++;
+        if (priority === "low") activeLow++;
+        const abortActive = () => ac.abort();
+        activeCancels.add(abortActive);
+        fn(ac.signal)
+          .then(
+            (v) => {
+              if (!settled) {
+                settled = true;
+                resolve(v);
+              }
+            },
+            (e) => {
+              if (!settled) {
+                settled = true;
+                reject(ac.signal.aborted ? abortedError() : e);
+              }
+            },
+          )
+          .finally(() => {
+            cleanup();
+            activeCancels.delete(abortActive);
+            activeTotal--;
+            if (priority === "low") activeLow--;
+            pump();
+          });
+      },
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    queues[priority].push(task);
+    pump();
+  });
+}
+
+/**
  * 调用 Rust 的请求命令（请求由 Rust 层发出，绕开 WebView 的 CORS，共用连接池，开了 gzip，见 rust/api_http.rs）。
  * 返回的是原始字节：第一行是状态码和耗时的 JSON，换行后是响应体。
  */
-async function tauriInvoke(cmd: string, args: InvokeArgs, headers?: Record<string, string>): Promise<Fetched> {
-  const buf = await invoke<ArrayBuffer>(cmd, args, headers && { headers });
-  const t = performance.now();
-  const bytes = new Uint8Array(buf);
-  const nl = bytes.indexOf(10);
-  const meta = JSON.parse(utf8.decode(bytes.subarray(0, nl))) as { status: number; timing: RustTiming };
-  const text = utf8.decode(bytes.subarray(nl + 1));
-  return { status: meta.status, text, timing: meta.timing, decode: performance.now() - t };
+async function tauriInvoke(
+  cmd: string,
+  args: InvokeArgs,
+  headers?: Record<string, string>,
+  signal?: AbortSignal,
+  requestId?: string,
+): Promise<Fetched> {
+  if (signal?.aborted) throw abortedError();
+  const onAbort = requestId ? () => cancelRust(requestId) : undefined;
+  if (onAbort) signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const buf = await invoke<ArrayBuffer>(cmd, args, headers && { headers });
+    const t = performance.now();
+    const bytes = new Uint8Array(buf);
+    const nl = bytes.indexOf(10);
+    const meta = JSON.parse(utf8.decode(bytes.subarray(0, nl))) as { status: number; timing: RustTiming; date?: string };
+    const text = utf8.decode(bytes.subarray(nl + 1));
+    return { status: meta.status, text, date: meta.date, timing: meta.timing, decode: performance.now() - t };
+  } catch (e) {
+    if (signal?.aborted || String(e) === "ABORTED") throw abortedError();
+    throw e;
+  } finally {
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 /**
  * 上传：浏览器先把 FormData 编码成 multipart 字节（借 Request 拿到带 boundary 的 content-type），
  * 原始字节作为 IPC 请求体交给 Rust 的 api_upload，地址和请求头放在 IPC 请求头里
  */
-async function tauriUpload(method: string, url: string, headers: Record<string, string>, form: FormData): Promise<Fetched> {
+async function tauriUpload(
+  method: string,
+  url: string,
+  headers: Record<string, string>,
+  form: FormData,
+  signal?: AbortSignal,
+): Promise<Fetched> {
+  if (signal?.aborted) throw abortedError();
   const encoded = new Request("http://upload.invalid/", { method: "POST", body: form });
   const body = new Uint8Array(await encoded.arrayBuffer());
   const all = { ...headers, "content-type": encoded.headers.get("content-type")! };
-  return tauriInvoke("api_upload", body, { "x-url": url, "x-method": method, "x-headers": JSON.stringify(all) });
+  const requestId = nextRequestId();
+  return tauriInvoke("api_upload", body, { "x-url": url, "x-method": method, "x-headers": JSON.stringify(all), "x-request-id": requestId }, signal, requestId);
 }
 
 /** 普通浏览器调试时走 vite 的 /__proxy 代理，目标服务器见 vite.js */
-async function doFetch(url: string, init: { method: string; headers: Record<string, string>; body?: string | FormData }): Promise<Fetched> {
+async function doFetch(
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string | FormData; timeoutMs?: number; signal?: AbortSignal },
+): Promise<Fetched> {
   if (isTauri) {
-    if (init.body instanceof FormData) return tauriUpload(init.method, url, init.headers, init.body);
-    return tauriInvoke("api_request", { method: init.method, url, headers: init.headers, body: init.body ?? null });
+    if (init.body instanceof FormData) return tauriUpload(init.method, url, init.headers, init.body, init.signal);
+    const requestId = nextRequestId();
+    return tauriInvoke(
+      "api_request",
+      {
+        method: init.method,
+        url,
+        headers: init.headers,
+        body: init.body ?? null,
+        timeoutMs: init.timeoutMs ?? null,
+        requestId,
+      },
+      undefined,
+      init.signal,
+      requestId,
+    );
   }
-  const res = await window.fetch(url, init);
-  return { status: res.status, text: await res.text(), decode: 0 };
+  const ac = init.timeoutMs || init.signal ? new AbortController() : undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const onAbort = () => ac?.abort();
+  if (ac) {
+    if (init.signal?.aborted) throw abortedError();
+    init.signal?.addEventListener("abort", onAbort, { once: true });
+    if (init.timeoutMs) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        ac.abort();
+      }, init.timeoutMs);
+    }
+  }
+  try {
+    const res = await window.fetch(url, { method: init.method, headers: init.headers, body: init.body, signal: ac?.signal });
+    return { status: res.status, text: await res.text(), date: res.headers.get("date") ?? undefined, decode: 0 };
+  } catch (e) {
+    if (timedOut) throw new Error("timeout");
+    if (init.signal?.aborted) throw abortedError();
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+    init.signal?.removeEventListener("abort", onAbort);
+  }
 }
+
+let warmedServer: string | undefined;
 
 /**
  * 让 Rust 层提前建好并保持到服务器的连接（平台只支持 HTTP/1.1，新建连接在丢包网络下握手常卡 3–19 秒，见 rust/api_http.rs）。
- * 地址没变时 Rust 那边什么都不做，可以随便多次调用。浏览器调试时不需要。
+ * 地址没变时前端直接跳过，不再每次请求都发一条无意义的 IPC。浏览器调试时不需要。
  */
 export function warmUp(server: string) {
-  if (isTauri) invoke("api_warm", { server }).catch(() => {});
+  if (!isTauri || server === warmedServer) return;
+  warmedServer = server;
+  invoke("api_warm", { server }).catch(() => {
+    if (warmedServer === server) warmedServer = undefined;
+  });
 }
 
 export function apiBase(server: string) {
-  return isTauri ? server.replace(/\/+$/, "") : "/__proxy";
+  const clean = server.replace(/\/+$/, "");
+  if (isTauri) return clean;
+  const m = /^(https?):\/\/(.+)$/i.exec(clean);
+  return m ? `/__proxy/${m[1].toLowerCase()}/${m[2]}` : "/__proxy";
 }
 
 /**
@@ -108,10 +310,76 @@ export function apiBase(server: string) {
  */
 export function assetUrl(src: string) {
   if (/^(https?:|data:|blob:)/i.test(src)) return src;
-  if (src.startsWith("//")) return "https:" + src;
   const server = session.get()?.server;
+  if (src.startsWith("//")) {
+    const proto = server && /^http:\/\//i.test(server) ? "http:" : "https:";
+    return proto + src;
+  }
   if (!server) return src;
   return apiBase(server) + (src.startsWith("/") ? src : "/" + src);
+}
+
+export interface PingResult {
+  ok: boolean;
+  latencyMs?: number;
+  message: string;
+}
+
+/**
+ * 测试服务器地址和端口是否连通且为有效的平台服务。
+ * 通过请求未鉴权的 /sapi/permission/resources 探测：平台正常会返回 401（或含 succeeded 字段的 JSON），
+ * 不会影响当前登录态；若连到无关网页或返回 404/5xx 会给出明确提示。
+ */
+let lastClockServer: string | undefined;
+function syncClockFromFetch(server: string, res: Fetched, netElapsedMs: number) {
+  if (!res.date) return;
+  if (lastClockServer && lastClockServer !== server) resetServerClock();
+  lastClockServer = server;
+  const rtt = res.timing ? res.timing.ttfb : netElapsedMs;
+  const afterHeaderMs = res.timing ? res.timing.body + res.decode : undefined;
+  syncServerClock(res.date, rtt, afterHeaderMs);
+}
+
+export async function pingServer(server: string): Promise<PingResult> {
+  const url = apiBase(server) + "/sapi/permission/resources";
+  const t0 = performance.now();
+  let res: Fetched;
+  try {
+    res = await doFetch(url, {
+      method: "GET",
+      headers: { locale: "zh-CN", accept: "application/json" },
+      timeoutMs: 6000,
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/timeout|aborted/i.test(msg)) {
+      return { ok: false, message: "连接超时，请检查服务器地址、端口和网络连接" };
+    }
+    return { ok: false, message: msg.startsWith("无法连接") ? msg : `无法连接到服务器：${msg}` };
+  }
+  const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+  syncClockFromFetch(server, res, latencyMs);
+  if (res.status === 401) {
+    return { ok: true, latencyMs, message: `连接成功（${latencyMs} ms）` };
+  }
+  if (res.status >= 200 && res.status < 300) {
+    try {
+      const parsed = JSON.parse(res.text) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && "succeeded" in parsed) {
+        return { ok: true, latencyMs, message: `连接成功（${latencyMs} ms）` };
+      }
+    } catch {
+      /* 非 JSON */
+    }
+    return { ok: false, latencyMs, message: "地址可连通，但返回的不是平台接口，请核对地址和端口" };
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return { ok: false, latencyMs, message: `无法连接到目标服务器（HTTP ${res.status}），请检查地址和端口` };
+  }
+  if (res.status === 404 || res.status >= 500) {
+    return { ok: false, latencyMs, message: `服务器响应异常（HTTP ${res.status}），请核对地址和端口` };
+  }
+  return { ok: true, latencyMs, message: `服务器已连通（HTTP ${res.status}，${latencyMs} ms）` };
 }
 
 type ParamValue = string | number | boolean | undefined | null;
@@ -127,6 +395,12 @@ export interface RequestOptions {
   server?: string;
   /** 覆盖当前机构（跨机构查询时用） */
   org?: { orgId: string; orgType: number };
+  /** 调度优先级：high（写操作、登录登出）> normal（页面交互，默认）> low（后台检查、慢日志） */
+  priority?: RequestPriority;
+  /** 取消信号：组件卸载或切换设备时中止排队及在途请求 */
+  signal?: AbortSignal;
+  /** 单次请求超时（毫秒），不传时 Tauri 默认 60 秒 */
+  timeoutMs?: number;
 }
 
 function buildQuery(o: RequestOptions) {
@@ -174,16 +448,31 @@ export async function request<T>(method: string, path: string, o: RequestOptions
   if (o.body !== undefined && !form) headers["content-type"] = "application/json";
 
   const t0 = performance.now();
+  let tSend = t0;
+  const priority: RequestPriority = o.priority ?? (method === "GET" ? "normal" : "high");
   let res: Fetched;
   try {
     const url = apiBase(server) + path + buildQuery(o);
-    res = pages
-      ? await tauriInvoke("api_request_pages", { url, headers, pageSize: pages.pageSize, maxRows: pages.max })
-      : await doFetch(url, { method, headers, body: form ?? (o.body === undefined ? undefined : JSON.stringify(o.body)) });
+    res = await schedule(priority, o.signal, (innerSignal) => {
+      tSend = performance.now();
+      if (pages) {
+        const requestId = nextRequestId();
+        return tauriInvoke("api_request_pages", { url, headers, pageSize: pages.pageSize, maxRows: pages.max, requestId }, undefined, innerSignal, requestId);
+      }
+      return doFetch(url, {
+        method,
+        headers,
+        body: form ?? (o.body === undefined ? undefined : JSON.stringify(o.body)),
+        timeoutMs: o.timeoutMs,
+        signal: innerSignal,
+      });
+    });
   } catch (e) {
+    if (isAbortError(e)) throw e;
     perfLog({ label: `${method} ${path}`, total: performance.now() - t0, stages: {}, info: { error: e instanceof Error ? e.message : String(e) } });
     throw new ApiError(`网络请求失败：${e instanceof Error ? e.message : String(e)}`);
   }
+  syncClockFromFetch(server, res, performance.now() - tSend);
 
   if (res.status === 401) {
     // 只有用当前会话的 token 请求时才认为是会话过期
@@ -193,7 +482,12 @@ export async function request<T>(method: string, path: string, o: RequestOptions
   if (res.status < 200 || res.status >= 300) throw new ApiError(`HTTP ${res.status}`, res.status);
 
   const t1 = performance.now();
-  const json = JSON.parse(res.text) as ApiResult<T>;
+  let json: ApiResult<T>;
+  try {
+    json = JSON.parse(res.text) as ApiResult<T>;
+  } catch {
+    throw new ApiError("服务器返回的内容不是有效的平台接口数据，请检查服务器地址和端口", res.status);
+  }
   const t2 = performance.now();
   const tm = res.timing;
   const parse = t2 - t1 + res.decode;
