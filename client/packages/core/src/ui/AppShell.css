@@ -2,57 +2,57 @@
 * { box-sizing: border-box; }
 html, body, #root, #root > .ant-app { height: 100%; margin: 0; }
 body {
-  background: #F6F7FB; color: #1B1D2E;
-  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, "PingFang SC", sans-serif;
+  background: var(--rc-page-bg); color: var(--rc-text);
+  font-family: var(--rc-font-sans);
 }
-.mono { font-family: ui-monospace, "JetBrains Mono", Consolas, monospace; }
+.mono { font-family: var(--rc-font-mono); }
 
 .shell { height: 100%; display: flex; flex-direction: column; }
 .shell-header {
   height: 40px; flex: none; display: flex; align-items: center; gap: 12px;
-  padding: 0 0 0 14px; -webkit-user-select: none; user-select: none; background: #fff; border-bottom: 1px solid #E8EAF2;
+  padding: 0 0 0 14px; -webkit-user-select: none; user-select: none; background: var(--rc-surface); border-bottom: 1px solid var(--rc-border);
 }
-.shell-brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; color: #111441; white-space: nowrap; flex: none; }
+.shell-brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; color: var(--rc-navy); white-space: nowrap; flex: none; }
 .shell-org { width: 220px; }
 .shell-header .ant-select-selector { height: 28px !important; }
 .shell-pill {
-  height: 26px; padding: 0 10px; border: 1px solid #E8EAF2; border-radius: 13px;
-  background: #F8F9FC; font-size: 12px; line-height: 24px;
+  height: 26px; padding: 0 10px; border: 1px solid var(--rc-border); border-radius: 13px;
+  background: var(--rc-hover-bg); font-size: 12px; line-height: 24px;
 }
-.shell-live { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #5B6078; }
+.shell-live { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--rc-text-secondary); }
 .shell-live i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 .shell-user { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 3px 8px; border-radius: 6px; margin-right: 8px; }
-.shell-user:hover { background: #F4F5FA; }
+.shell-user:hover { background: var(--rc-subtle-bg); }
 .shell-user-name { display: flex; flex-direction: column; line-height: 1.2; font-size: 13px; }
-.shell-user-name small { font-size: 11px; color: #8A8FA8; }
+.shell-user-name small { font-size: 11px; color: var(--rc-text-muted); }
 .shell-header .shell-user-name { flex-direction: row; align-items: baseline; gap: 6px; }
 .avatar {
-  width: 24px; height: 24px; border-radius: 50%; background: #E3E7FF; color: #3B4FD8;
+  width: 24px; height: 24px; border-radius: 50%; background: #E3E7FF; color: var(--rc-primary);
   display: flex; align-items: center; justify-content: center; font-weight: 500; font-size: 12px;
 }
 .shell-body { flex: 1; display: flex; min-height: 0; }
 .shell-rail {
-  flex: 0 0 60px; background: #fff; border-right: 1px solid #E8EAF2;
+  flex: 0 0 60px; background: var(--rc-surface); border-right: 1px solid var(--rc-border);
   display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 8px 0;
 }
 .rail-item {
-  position: relative; margin: 0 6px; padding: 7px 0 6px; border: 0; border-radius: 6px; background: transparent; color: #5B6078;
+  position: relative; margin: 0 6px; padding: 7px 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--rc-text-secondary);
   display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; cursor: pointer; font-family: inherit;
 }
 .rail-item .ant-badge { color: inherit; }
 .rail-item .anticon { font-size: 18px; color: inherit; }
-.rail-item:hover { background: #F4F5FA; color: #1B1D2E; }
+.rail-item:hover { background: var(--rc-subtle-bg); color: var(--rc-text); }
 /* 选中：左侧一条竖线 + 浅底色 */
-.rail-item.active { background: #F1F3FF; color: #3B4FD8; font-weight: 500; }
+.rail-item.active { background: #F1F3FF; color: var(--rc-primary); font-weight: 500; }
 .rail-item.active::before {
-  content: ""; position: absolute; left: -6px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: #3B4FD8;
+  content: ""; position: absolute; left: -6px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--rc-primary);
 }
 .shell-content { flex: 1; min-width: 0; overflow: auto; }
 
 /* 自绘窗口按钮：尺寸和悬停色照 Win11 */
 .win-ctrl { display: flex; align-self: stretch; flex: none; }
 .win-ctrl button {
-  width: 46px; border: 0; padding: 0; background: transparent; color: #1B1D2E;
+  width: 46px; border: 0; padding: 0; background: transparent; color: var(--rc-text);
   display: flex; align-items: center; justify-content: center; cursor: default;
 }
 .win-ctrl button:hover { background: rgba(0, 0, 0, 0.06); }
@@ -73,7 +73,7 @@ body {
 .has-mica .shell-header { background: transparent; border-bottom: 0; }
 .has-mica .shell-rail { background: transparent; border-right: 0; }
 .has-mica .shell-content {
-  background: #F6F7FB; border-top-left-radius: 8px;
+  background: var(--rc-page-bg); border-top-left-radius: 8px;
   border-top: 1px solid rgba(17, 20, 65, 0.07); border-left: 1px solid rgba(17, 20, 65, 0.07);
 }
 .has-mica .rail-item:hover { background: rgba(17, 20, 65, 0.05); }
@@ -81,3 +81,16 @@ body {
 .has-mica .win-ctrl button:hover { background: rgba(17, 20, 65, 0.06); }
 .has-mica .shell-user:hover { background: rgba(17, 20, 65, 0.05); }
 .has-mica .lp { background: rgba(244, 245, 250, 0.85); }
+
+/* 窄屏（960px–1200px）自动收敛顶栏附属元素，给多标签条留出足够宽度 */
+@media (max-width: 1200px) {
+  .shell-header { gap: 8px; padding-left: 10px; }
+  .shell-org { width: 156px; }
+  .shell-live-text { display: none; }
+  .shell-user { padding: 3px 6px; margin-right: 4px; }
+  .shell-user-name small { display: none; }
+}
+@media (max-width: 1040px) {
+  .shell-brand-name { display: none; }
+  .shell-org { width: 136px; }
+}

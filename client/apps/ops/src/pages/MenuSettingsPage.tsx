@@ -23,6 +23,7 @@ import {
 } from "../workspace/names";
 import { BUILTIN_ICONS, ItemIcon, itemStyle, shrinkImage } from "../workspace/icons";
 import { ModuleName } from "../workspace/ModuleName";
+import { ScopeBadge, HelpTip } from "../workspace/ScopeBadge";
 
 /**
  * 菜单设置：工作台的类别和模块：改名字、换图标、换类别、调顺序、新增空类别、隐藏；新增链接模块（点开在标签里显示第三方网址）。
@@ -41,9 +42,12 @@ export default function MenuSettingsPage() {
       <div className="ops-card settings-names">
         <h2>
           类别和模块
-          <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>
-            改工作台上类别和模块方块、标题栏标签显示的名字和图标（点图标换），调整类别顺序，新增类别和链接模块，把模块换到别的类别，或在工作台上隐藏（系统设置默认隐藏，从右上角用户菜单进；菜单设置隐藏后从系统设置里进），只存在这台电脑上；名字清空恢复默认
-          </span>
+          <ScopeBadge scope="local" />
+          <span className="settings-sub">自定义工作台分组、名称、图标、排序与链接模块</span>
+          <HelpTip
+            title="菜单设置说明"
+            content="支持重命名工作台类别/模块和标签名称（清空恢复默认）、点图标更换图标、调整类别顺序、移动模块归属、新增类别与第三方链接模块，或在工作台隐藏（系统设置默认隐藏，可随时从右上角用户菜单进入；菜单设置隐藏后可从系统设置进入）。所有改动仅保存在当前电脑。"
+          />
           <Button size="small" icon={<PlusOutlined />} onClick={() => addGroup()} style={{ marginLeft: "auto" }}>
             新增类别
           </Button>
@@ -107,7 +111,7 @@ export default function MenuSettingsPage() {
                           className="settings-link-url"
                           placeholder="https://… 点开后显示的网址"
                           status={badUrl || !link.url.trim() ? "warning" : undefined}
-                          title={badUrl ? "不像网址" : !link.url.trim() ? "还没填网址" : link.url}
+                          title={badUrl ? "仅支持 http:// 或 https:// 网址" : !link.url.trim() ? "还没填网址" : link.url}
                           value={link.url}
                           onChange={(e) => updateLink(link.key, { url: e.target.value })}
                         />

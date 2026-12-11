@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Input, Select, Spin, Table, Tag, Tooltip } from "antd";
+import { App, Button, Empty, Input, Select, Table, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { DeleteOutlined, FileTextOutlined, ReloadOutlined, SearchOutlined, SyncOutlined } from "@ant-design/icons";
-import { hasPermission, perfTimer, session } from "@radar/core";
+import { perfTimer } from "@radar/core";
 import { deleteSegment, getGaitSegments, getSegmentMembers, regenerateSegment, type GaitSegment, type SegmentMember } from "../api/gait";
 import { ReportView } from "../gait/ReportView";
 import "../gait/gait.css";
 import { ModuleName } from "../workspace/ModuleName";
+import { MasterDetailLayout } from "../workspace/MasterDetailLayout";
+import { PermButton } from "../workspace/Perm";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -38,8 +40,6 @@ const riskText = (r: GaitSegment) => r.fallRiskTypeDsp || (r.fallRiskType === 1 
  */
 export default function GaitRecordsPage({ focus }: { focus?: RecordFocus }) {
   const { message, modal } = App.useApp();
-  const s = session.get();
-  const can = (a: "update" | "delete") => !!s && hasPermission(s, `GAIT_COLLECTION_RECORD:${a}`);
   const [rows, setRows] = useState<GaitSegment[]>([]);
   const [people, setPeople] = useState<Map<string, SegmentMember>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -197,83 +197,88 @@ export default function GaitRecordsPage({ focus }: { focus?: RecordFocus }) {
       render: (_, r) => (
         <span onClick={(e) => e.stopPropagation()}>
           <Button type="text" size="small" icon={<FileTextOutlined />} title="查看报告" onClick={() => setReport(r)} />
-          {can("update") && <Button type="text" size="small" icon={<SyncOutlined />} title="重新生成报告" loading={busy === r.id} disabled={!r.memberId} onClick={() => regenerate(r)} />}
-          {can("delete") && <Button type="text" size="small" danger icon={<DeleteOutlined />} title="删除采集记录" onClick={() => askDelete(r)} />}
+          <PermButton perm="GAIT_COLLECTION_RECORD:update" type="text" size="small" icon={<SyncOutlined />} title="重新生成报告" loading={busy === r.id} disabled={!r.memberId} onClick={() => regenerate(r)} />
+          <PermButton perm="GAIT_COLLECTION_RECORD:delete" type="text" size="small" danger icon={<DeleteOutlined />} title="删除采集记录" onClick={() => askDelete(r)} />
         </span>
       ),
     },
   ];
 
   const person = memberId ? people.get(memberId) : undefined;
+  const navKeys = ["", ...shownGroups.map((g) => g.id)];
 
   return (
-    <div className="workbench gait-records">
-      {report && <ReportView key={report.id} segmentId={report.id} reportNo={report.title} onBack={() => setReport(undefined)} />}
-      <section className="dev-list" style={{ width: 260 }} hidden={!!report}>
-        <div className="dev-list-head">
-          <div className="dev-list-title">
-            <h1>
-              <ModuleName k="gaitRecords" />
-            </h1>
-            <span className="muted">{rows.length} 条</span>
-            <span style={{ flex: 1 }} />
-            <Button type="text" icon={<ReloadOutlined />} loading={loading} onClick={() => load()} title="刷新" />
+    <MasterDetailLayout
+      storageKey="ops:gait-record-list-width"
+      defaultWidth={260}
+      minWidth={220}
+      className="gait-records"
+      detailClassName="gait-records-main"
+      overlay={report && <ReportView key={report.id} segmentId={report.id} reportNo={report.title} onBack={() => setReport(undefined)} />}
+      hidePanes={!!report}
+      title={<ModuleName k="gaitRecords" />}
+      subtitle={`${rows.length} 条`}
+      actions={<Button type="text" size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => load()} title="刷新" />}
+      controls={<Input allowClear prefix={<SearchOutlined style={{ color: "var(--rc-text-muted)" }} />} placeholder="搜索用户" value={memberQ} onChange={(e) => setMemberQ(e.target.value)} />}
+      listAriaLabel="用户"
+      loading={loading && !rows.length}
+      navKeys={navKeys}
+      selectedKey={memberId ?? ""}
+      onSelectKey={(k) => setMemberId(k || undefined)}
+      footer={`显示 ${shownGroups.length} 位用户 · ↑↓ 切换`}
+      virtual={{
+        items: shownGroups,
+        getKey: (g) => g.id,
+        prefix: (
+          <div data-id="" role="option" aria-selected={!memberId} className={`dev-row${!memberId ? " on" : ""}`} onClick={() => setMemberId(undefined)}>
+            <span className="dev-row-main">
+              <b>全部用户</b>
+            </span>
+            <span className="dev-row-last">{rows.length} 条</span>
           </div>
-          <Input allowClear prefix={<SearchOutlined style={{ color: "#8A8FA8" }} />} placeholder="搜索用户" value={memberQ} onChange={(e) => setMemberQ(e.target.value)} />
-        </div>
-        <div className="dev-rows" role="listbox" aria-label="用户">
-          {loading && !rows.length ? (
-            <Spin style={{ margin: 40 }} />
+        ),
+        prefixHeight: 38,
+        renderItem: (g) => {
+          const info = people.get(g.id);
+          return (
+            <div key={g.id} data-id={g.id} role="option" aria-selected={g.id === memberId} className={`dev-row${g.id === memberId ? " on" : ""}`} onClick={() => setMemberId(g.id)}>
+              <span className="dev-row-main">
+                <b>{g.name}</b>
+                <small>{[info?.gender ? GENDER[info.gender] : undefined, info?.age ? `${info.age} 岁` : undefined, g.last.slice(0, 10)].filter(Boolean).join(" · ")}</small>
+              </span>
+              <span className="dev-row-last">{g.count} 条</span>
+            </div>
+          );
+        },
+      }}
+      detail={
+        <>
+          <div className="gait-records-tools">
+            <b>{memberId ? (person?.realName ?? groups.find((g) => g.id === memberId)?.name ?? "用户") : "全部用户"}</b>
+            <span className="muted small">
+              显示 {shown.length} / {rows.length}
+            </span>
+            <span style={{ flex: 1 }} />
+            <Input allowClear style={{ width: 200 }} prefix={<SearchOutlined style={{ color: "var(--rc-text-muted)" }} />} placeholder="编号 / 设备 / SN" value={q} onChange={(e) => setQ(e.target.value)} />
+            <Select allowClear showSearch optionFilterProp="label" style={{ width: 220 }} placeholder="全部设备" value={sn} onChange={setSn} options={devices} />
+            <Select style={{ width: 110 }} value={risk} onChange={setRisk} options={RISK_OPTIONS} />
+          </div>
+          {!loading && !rows.length ? (
+            <Empty style={{ marginTop: 120 }} description="这个机构还没有采集记录" />
           ) : (
-            <>
-              <div role="option" aria-selected={!memberId} className={`dev-row${!memberId ? " on" : ""}`} onClick={() => setMemberId(undefined)}>
-                <span className="dev-row-main">
-                  <b>全部用户</b>
-                </span>
-                <span className="dev-row-last">{rows.length} 条</span>
-              </div>
-              {shownGroups.map((g) => {
-                const info = people.get(g.id);
-                return (
-                  <div key={g.id} role="option" aria-selected={g.id === memberId} className={`dev-row${g.id === memberId ? " on" : ""}`} onClick={() => setMemberId(g.id)}>
-                    <span className="dev-row-main">
-                      <b>{g.name}</b>
-                      <small>{[info?.gender ? GENDER[info.gender] : undefined, info?.age ? `${info.age} 岁` : undefined, g.last.slice(0, 10)].filter(Boolean).join(" · ")}</small>
-                    </span>
-                    <span className="dev-row-last">{g.count} 条</span>
-                  </div>
-                );
-              })}
-            </>
+            <Table<GaitSegment>
+              size="small"
+              rowKey="id"
+              loading={loading}
+              columns={columns}
+              dataSource={shown}
+              onRow={(r) => ({ onClick: () => setReport(r), style: { cursor: "pointer" } })}
+              pagination={{ defaultPageSize: 50, showSizeChanger: true, pageSizeOptions: [20, 50, 100], hideOnSinglePage: true, showTotal: (t) => `共 ${t} 条` }}
+              locale={{ emptyText: "没有符合条件的记录" }}
+            />
           )}
-        </div>
-      </section>
-      <section className="dev-detail gait-records-main" hidden={!!report}>
-        <div className="gait-records-tools">
-          <b>{memberId ? (person?.realName ?? groups.find((g) => g.id === memberId)?.name ?? "用户") : "全部用户"}</b>
-          <span className="muted small">
-            显示 {shown.length} / {rows.length}
-          </span>
-          <span style={{ flex: 1 }} />
-          <Input allowClear style={{ width: 200 }} prefix={<SearchOutlined style={{ color: "#8A8FA8" }} />} placeholder="编号 / 设备 / SN" value={q} onChange={(e) => setQ(e.target.value)} />
-          <Select allowClear showSearch optionFilterProp="label" style={{ width: 220 }} placeholder="全部设备" value={sn} onChange={setSn} options={devices} />
-          <Select style={{ width: 110 }} value={risk} onChange={setRisk} options={RISK_OPTIONS} />
-        </div>
-        {!loading && !rows.length ? (
-          <Empty style={{ marginTop: 120 }} description="这个机构还没有采集记录" />
-        ) : (
-          <Table<GaitSegment>
-            size="small"
-            rowKey="id"
-            loading={loading}
-            columns={columns}
-            dataSource={shown}
-            onRow={(r) => ({ onClick: () => setReport(r), style: { cursor: "pointer" } })}
-            pagination={{ defaultPageSize: 50, showSizeChanger: true, pageSizeOptions: [20, 50, 100], hideOnSinglePage: true, showTotal: (t) => `共 ${t} 条` }}
-            locale={{ emptyText: "没有符合条件的记录" }}
-          />
-        )}
-      </section>
-    </div>
+        </>
+      }
+    />
   );
 }

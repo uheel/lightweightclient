@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { App, Button, Tabs, Tooltip } from "antd";
-import { DeleteOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from "@ant-design/icons";
+import { DeleteOutlined, MenuFoldOutlined, MenuUnfoldOutlined, RocketOutlined } from "@ant-design/icons";
 import { deviceLink, formatPlatformAgo, formatPlatformDateTime, formatPlatformTime, isAbortError, platformNow, POSTURE, type LiveData } from "@radar/core";
 import { getDeviceReport, getRoomInfo, INSTALL_DIR, INSTALL_TYPE, isSlim, supportsCall, WORKING_TYPE, type DeviceReport, type Radar, type RoomInfo } from "../api/device";
 import CallTab from "./CallTab";
@@ -21,6 +21,8 @@ import AreaSelect from "../rooms/AreaSelect";
 import { areaText, type InstallArea } from "../rooms/installArea";
 import { setSlotArea } from "../rooms/radarSlot";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
+import { PermButton, usePerm } from "../workspace/Perm";
+import { useSetupWizard } from "../setup/SetupContext";
 
 /** 每个位置在哪个页签、闪哪个元素（按顺序取第一个找得到的）；prop 是属性页要切到的那个属性所在的分组 */
 const ROOM_TOPICS: Topic[] = ["space", "design"];
@@ -60,6 +62,8 @@ export default function DeviceDetail({
   onDeleted?: () => void;
 }) {
   const { message } = App.useApp();
+  const setup = useSetupWizard();
+  const { allowed: canEditArea } = usePerm(["BASIC_INFO_ROOM:update", "DEVICE_RADAR_MANAGE:update"]);
   const [room, setRoom] = useState<RoomInfo>();
   const [roomError, setRoomError] = useState<string>();
   const [roomTick, setRoomTick] = useState(0);
@@ -241,16 +245,16 @@ export default function DeviceDetail({
             <dt>房间</dt>
             <dd data-spot="room">
               {room?.place || d.roomName || "未绑定房间"}
-              <Button type="link" size="small" onClick={() => setMoving(true)} style={{ height: "auto", padding: "0 6px" }}>
+              <PermButton perm="DEVICE_RADAR_MANAGE:update" type="link" size="small" onClick={() => setMoving(true)} style={{ height: "auto", padding: "0 6px" }}>
                 {d.roomId ? "更改" : "设置"}
-              </Button>
+              </PermButton>
             </dd>
             {d.roomId && (
               <>
                 <dt>安装区域</dt>
                 <dd className="area-dd" data-spot="area">
                   {slot ? (
-                    <AreaSelect size="small" value={slot.area} loading={savingArea} disabled={savingArea} placeholder="未设置" onChange={changeArea} />
+                    <AreaSelect size="small" value={slot.area} loading={savingArea} disabled={savingArea || !canEditArea} placeholder="未设置" onChange={changeArea} />
                   ) : roomError ? (
                     <span className="muted" title={roomError}>
                       加载失败
@@ -336,9 +340,9 @@ export default function DeviceDetail({
         </div>
       </div>
       <div className="dev-danger">
-        <Button danger icon={<DeleteOutlined />} onClick={() => setDeleting(true)}>
+        <PermButton perm="DEVICE_RADAR_MANAGE:delete" danger icon={<DeleteOutlined />} onClick={() => setDeleting(true)}>
           删除设备
-        </Button>
+        </PermButton>
         <span className="muted small">房间、床位、长者上的绑定会一起解除</span>
       </div>
     </div>
@@ -359,6 +363,19 @@ export default function DeviceDetail({
           </Tooltip>
           <NameEdit d={d} onRenamed={onMoved} />
           <span className={`status-tag ${statusCls}`}>{statusText}</span>
+          {setup && !d.isDisabled && (
+            <PermButton
+              perm="DEVICE_RADAR_MANAGE:update"
+              size="small"
+              type="primary"
+              ghost
+              icon={<RocketOutlined />}
+              style={{ marginLeft: "auto" }}
+              onClick={() => setup.openForDevice(d)}
+            >
+              一键自动配置
+            </PermButton>
+          )}
         </div>
         <div className="detail-sub">
           <span>

@@ -6,6 +6,7 @@ import { getHeartbeats, getHeartbeatsSince, getLatestAngle, isSlim, RECENT_HB_MS
 import { ANGLE_STD, AXES, AXIS_COLOR, deg, evaluate, GRADE_COLOR, heartbeatInterval, signed, type Axis } from "./angle";
 import { BubbleLevel, PitchView } from "./angleviews/Gauges";
 import AttitudeView from "./angleviews/AttitudeView";
+import { readNumber, STORAGE_KEYS, writeString } from "../workspace/storage";
 
 /**
  * 安装角度检查（移植自油猴脚本 room-install-angle.user.js）：
@@ -19,7 +20,7 @@ import AttitudeView from "./angleviews/AttitudeView";
 const POLL_MS = 5000;
 /** 超过 3 分钟没有新心跳，提示数据过期 */
 const STALE_MS = 3 * 60 * 1000;
-const WINDOW_KEY = "ops:angle-window";
+const WINDOW_KEY = STORAGE_KEYS.angleWindow;
 /** Ultra 系列的"雷达安装姿态上报开关"：0 只在姿态大变化时上报，写 1 后持续上报一段时间再自己改回 0 */
 const CONTINUOUS_PROP = "QL_radar_install";
 /** 持续上报的时长：2026-10-16、10-21 两次实测都是约 70 秒 */
@@ -37,12 +38,8 @@ const LABEL_W = 90;
 const RANGE_W = 44;
 
 function loadWindow() {
-  try {
-    const v = Number(localStorage.getItem(WINDOW_KEY));
-    return WINDOWS.some((w) => w.value === v) ? v : 120;
-  } catch {
-    return 120;
-  }
+  const v = readNumber(WINDOW_KEY);
+  return v !== null && WINDOWS.some((w) => w.value === v) ? v : 120;
 }
 
 function fmtAgo(ms: number) {
@@ -287,11 +284,7 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
             value={minutes}
             onChange={(v) => {
               setMinutes(v as number);
-              try {
-                localStorage.setItem(WINDOW_KEY, String(v));
-              } catch {
-                /* 忽略 */
-              }
+              writeString(WINDOW_KEY, String(v));
             }}
           />
         </h2>

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { ALERT_GROUPS } from "../api/device";
+import { readJson, STORAGE_KEYS, writeJson } from "../workspace/storage";
 
 /** 告警弹窗设置（系统设置里改），存在本机，所有机构共用；默认关闭 */
 export interface PopupSettings {
@@ -8,15 +9,11 @@ export interface PopupSettings {
   groups: number[];
 }
 
-const KEY = "ops.alertPopup";
+const KEY = STORAGE_KEYS.alertPopup;
 const DEFAULT: PopupSettings = { enabled: false, groups: ALERT_GROUPS.map((g) => g.value) };
 
 function load(): PopupSettings {
-  try {
-    return { ...DEFAULT, ...(JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<PopupSettings>) };
-  } catch {
-    return DEFAULT;
-  }
+  return { ...DEFAULT, ...readJson<Partial<PopupSettings>>(KEY, {}) };
 }
 
 let current = load();
@@ -24,11 +21,7 @@ const listeners = new Set<() => void>();
 
 export function setPopupSettings(patch: Partial<PopupSettings>) {
   current = { ...current, ...patch };
-  try {
-    localStorage.setItem(KEY, JSON.stringify(current));
-  } catch {
-    /* 存不了也照样生效到关窗 */
-  }
+  writeJson(KEY, current);
   listeners.forEach((f) => f());
 }
 

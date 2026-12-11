@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Input, Spin } from "antd";
+import { App, Button, Empty, Input } from "antd";
 import { HolderOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, TeamOutlined } from "@ant-design/icons";
 import { perfTimer } from "@radar/core";
 import {
@@ -24,7 +24,9 @@ import { CaregiverDetail, GroupDetail } from "../caregivers/details";
 import { locateDevices } from "../caregivers/model";
 import "../caregivers/caregivers.css";
 import { ModuleName } from "../workspace/ModuleName";
+import { MasterDetailLayout } from "../workspace/MasterDetailLayout";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
+import { PermButton, usePerm } from "../workspace/Perm";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const byName = (a: string, b: string) => a.localeCompare(b, "zh-CN", { numeric: true });
@@ -40,6 +42,7 @@ const REFRESH_ON: Topic[] = ["device", "space"];
 
 export default function CaregiversPage() {
   const { message, modal } = App.useApp();
+  const { allowed: canSortGroups } = usePerm("BASIC_INFO_CAREGIVER_GROUP:update");
   const guide = useGuide();
   const [mode, setMode] = useState<Mode>("people");
   const [caregivers, setCaregivers] = useState<Caregiver[]>([]);
@@ -255,17 +258,39 @@ export default function CaregiversPage() {
   const pickingGroup = picking ? groupById.get(picking) : undefined;
   const isPeople = mode === "people";
 
+  const navKeys = isPeople ? shownPeople.map((c) => c.id) : shownGroups.map((g) => g.id);
+  const selectedKey = isPeople ? person?.id : group?.id;
+  const footText = isPeople
+    ? ungroupedPeople
+      ? `${ungroupedPeople} 名还没分组`
+      : caregivers.length
+        ? "都已分组"
+        : ""
+    : groups.length
+      ? `${uncovered ? `${uncovered} 台雷达不在任何组` : "雷达都已分到组"} · 拖动排顺序`
+      : "";
+
   return (
-    <div className="workbench">
-      <section className="dev-list">
-        <div className="dev-list-head">
-          <div className="dev-list-title">
-            <h1><ModuleName k="caregivers" /></h1>
-            <span className="muted">
-              {caregivers.length} 名护理员 · {groups.length} 个组
-            </span>
-            <Button type="text" icon={<ReloadOutlined />} onClick={load} title="刷新" style={{ marginLeft: "auto" }} />
-          </div>
+    <MasterDetailLayout
+      storageKey="ops:cg-list-width"
+      defaultWidth={340}
+      title={<ModuleName k="caregivers" />}
+      subtitle={`${caregivers.length} 名护理员 · ${groups.length} 个组`}
+      actions={
+        <>
+          <PermButton
+            perm={isPeople ? "BASIC_INFO_CAREGIVER:add" : "BASIC_INFO_CAREGIVER_GROUP:add"}
+            type="primary"
+            size="small"
+            icon={<PlusOutlined />}
+            onClick={() => (isPeople ? setPersonDlg({}) : setGroupDlg({}))}
+            title={isPeople ? "新建护理员" : "新建护理组"}
+          />
+          <Button type="text" size="small" icon={<ReloadOutlined />} onClick={load} title="刷新" />
+        </>
+      }
+      controls={
+        <>
           <div className="seg">
             <button className={isPeople ? "on" : ""} onClick={() => setMode("people")}>
               护理员 <b>{caregivers.length}</b>
@@ -274,24 +299,40 @@ export default function CaregiversPage() {
               护理组 <b>{groups.length}</b>
             </button>
           </div>
-          <div className="dev-list-search">
-            <Input allowClear prefix={<SearchOutlined style={{ color: "#8A8FA8" }} />} placeholder={isPeople ? "姓名 / 编号 / 手机号 / 组名" : "组名"} value={q} onChange={(e) => setQ(e.target.value)} />
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => (isPeople ? setPersonDlg({}) : setGroupDlg({}))}>
-              新建
-            </Button>
-          </div>
-        </div>
-        <div className="dev-rows" role="listbox" aria-label={isPeople ? "护理员" : "护理组"}>
-          {loading && !caregivers.length && !groups.length ? (
-            <Spin style={{ margin: 40 }} />
-          ) : isPeople ? (
-            shownPeople.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={caregivers.length ? "没有符合条件的护理员" : "还没有护理员"} />
-            ) : (
-              shownPeople.map((c) => {
+          <Input
+            allowClear
+            prefix={<SearchOutlined style={{ color: "var(--rc-text-muted)" }} />}
+            placeholder={isPeople ? "姓名 / 编号 / 手机号 / 组名" : "组名"}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        </>
+      }
+      listAriaLabel={isPeople ? "护理员" : "护理组"}
+      loading={loading && !caregivers.length && !groups.length}
+      empty={isPeople ? shownPeople.length === 0 : shownGroups.length === 0}
+      emptyDescription={
+        isPeople
+          ? caregivers.length
+            ? "没有符合条件的护理员"
+            : "还没有护理员"
+          : groups.length
+            ? "没有符合条件的护理组"
+            : "还没有护理组"
+      }
+      navKeys={navKeys}
+      selectedKey={selectedKey}
+      onSelectKey={(id) => (isPeople ? setSelPerson(id) : setSelGroup(id))}
+      footer={footText ? `${footText} · ↑↓ 切换` : navKeys.length ? "↑↓ 切换" : undefined}
+      virtual={
+        isPeople
+          ? {
+              items: shownPeople,
+              getKey: (c) => c.id,
+              renderItem: (c) => {
                 const gs = (groupsOfPerson.get(c.id) ?? []).map((g) => groupById.get(g)?.groupName);
                 return (
-                  <div key={c.id} role="option" aria-selected={c.id === person?.id} className={`dev-row${c.id === person?.id ? " on" : ""}`} onClick={() => setSelPerson(c.id)}>
+                  <div key={c.id} data-id={c.id} role="option" aria-selected={c.id === person?.id} className={`dev-row${c.id === person?.id ? " on" : ""}`} onClick={() => setSelPerson(c.id)}>
                     <span className="dev-row-main">
                       <b>{c.realName}</b>
                       <small>
@@ -304,61 +345,12 @@ export default function CaregiversPage() {
                     </span>
                   </div>
                 );
-              })
-            )
-          ) : shownGroups.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={groups.length ? "没有符合条件的护理组" : "还没有护理组"} />
-          ) : (
-            shownGroups.map((g) => {
-              const m = members.get(g.id);
-              const canDrag = !q.trim();
-              return (
-                <div
-                  key={g.id}
-                  role="option"
-                  aria-selected={g.id === group?.id}
-                  className={`dev-row cg-group-row${g.id === group?.id ? " on" : ""}${dragId === g.id ? " dragging" : ""}`}
-                  onClick={() => setSelGroup(g.id)}
-                  draggable={canDrag}
-                  onDragStart={(e) => {
-                    e.dataTransfer.effectAllowed = "move";
-                    orderBeforeDrag.current = groups.map((x) => x.id);
-                    setDragId(g.id);
-                  }}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    dragOver(g.id);
-                  }}
-                  onDragEnd={dragEnd}
-                >
-                  {canDrag && <HolderOutlined className="cg-handle" title="拖动排顺序" />}
-                  <span className="dev-row-main">
-                    <b>{g.groupName}</b>
-                    <small>
-                      {m?.caregivers.length ?? 0} 名护理员 · {m?.devices.length ?? 0} 台设备
-                    </small>
-                  </span>
-                  {!m?.caregivers.length && m?.devices.length ? <span className="dev-row-last err-text">没有护理员</span> : null}
-                </div>
-              );
-            })
-          )}
-        </div>
-        <div className="dev-list-foot muted">
-          {isPeople
-            ? ungroupedPeople
-              ? `${ungroupedPeople} 名还没分组`
-              : caregivers.length
-                ? "都已分组"
-                : ""
-            : groups.length
-              ? `${uncovered ? `${uncovered} 台雷达不在任何组` : "雷达都已分到组"} · 拖动排顺序`
-              : ""}
-        </div>
-      </section>
-
-      <section className="dev-detail">
-        {loading && !caregivers.length && !groups.length ? null : isPeople ? (
+              },
+            }
+          : undefined
+      }
+      detail={
+        loading && !caregivers.length && !groups.length ? null : isPeople ? (
           person ? (
             <CaregiverDetail
               key={person.id}
@@ -377,9 +369,9 @@ export default function CaregiversPage() {
             />
           ) : (
             <Empty className="cg-empty" image={<TeamOutlined className="cg-empty-icon" />} description="把护理员录进来，再按楼层或班次分组，指定每组负责哪些房间的设备。">
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setPersonDlg({})}>
+              <PermButton perm="BASIC_INFO_CAREGIVER:add" type="primary" icon={<PlusOutlined />} onClick={() => setPersonDlg({})}>
                 新建护理员
-              </Button>
+              </PermButton>
             </Empty>
           )
         ) : group ? (
@@ -404,66 +396,105 @@ export default function CaregiversPage() {
           />
         ) : (
           <Empty className="cg-empty" image={<TeamOutlined className="cg-empty-icon" />} description="护理组把一批护理员和所负责的设备放在一起，例如按楼层或班次分。">
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setGroupDlg({})}>
+            <PermButton perm="BASIC_INFO_CAREGIVER_GROUP:add" type="primary" icon={<PlusOutlined />} onClick={() => setGroupDlg({})}>
               新建护理组
-            </Button>
+            </PermButton>
           </Empty>
-        )}
-      </section>
-
-      <CaregiverDialog
-        target={personDlg}
-        groups={groups}
-        groupsOf={(id) => groupsOfPerson.get(id) ?? []}
-        codes={codes}
-        onClose={() => setPersonDlg(undefined)}
-        onSaved={async (c, groupIds) => {
-          setCaregivers((l) => (l.some((x) => x.id === c.id) ? l.map((x) => (x.id === c.id ? { ...x, ...c } : x)) : [...l, c]));
-          setPersonDlg(undefined);
-          setSelPerson(c.id);
-          try {
-            await setPersonGroups(c.id, groupIds);
-            message.success(personDlg?.id ? "已保存" : "已新建");
-          } catch (e) {
-            message.error(`护理员已保存，但分组没保存上：${errText(e)}`);
-          }
-        }}
-      />
-      <GroupDialog
-        target={groupDlg}
-        names={groupNames}
-        onClose={() => setGroupDlg(undefined)}
-        onSaved={async (g) => {
-          const isNew = !groupDlg?.id;
-          setGroupDlg(undefined);
-          setGroups((l) => (isNew ? [...l, g] : l.map((x) => (x.id === g.id ? { ...x, ...g } : x))));
-          setSelGroup(g.id);
-          message.success(isNew ? "已新建，接着把护理员和设备加进来" : "已保存");
-          if (isNew) {
-            patchMembers(g.id, { caregivers: [], devices: [] });
-            // 第一个组建好后才拿得到可选设备
-            if (!candidates.length) getGroupMembers(g.id).then((r) => setCandidates(r.candidates), () => {});
-          }
-        }}
-      />
-      <DevicePicker
-        open={!!pickingGroup}
-        title={`${pickingGroup?.groupName ?? ""} 负责的雷达`}
-        spots={[...spots.values()]}
-        selected={pickingGroup ? (members.get(pickingGroup.id)?.devices ?? []) : []}
-        otherGroups={(id) => (groupsOfDevice.get(id) ?? []).filter((g) => g !== picking).map((g) => groupById.get(g)?.groupName ?? "")}
-        onClose={() => setPicking(undefined)}
-        onOk={async (ids) => {
-          if (!picking) return;
-          try {
-            await writeDevices(picking, ids.filter((id) => radarIds.has(id)));
-            message.success("已保存");
-            setPicking(undefined);
-          } catch (e) {
-            message.error(`保存失败：${errText(e)}`);
-          }
-        }}
-      />
-    </div>
+        )
+      }
+      extra={
+        <>
+          <CaregiverDialog
+            target={personDlg}
+            groups={groups}
+            groupsOf={(id) => groupsOfPerson.get(id) ?? []}
+            codes={codes}
+            onClose={() => setPersonDlg(undefined)}
+            onSaved={async (c, groupIds) => {
+              setCaregivers((l) => (l.some((x) => x.id === c.id) ? l.map((x) => (x.id === c.id ? { ...x, ...c } : x)) : [...l, c]));
+              setPersonDlg(undefined);
+              setSelPerson(c.id);
+              try {
+                await setPersonGroups(c.id, groupIds);
+                message.success(personDlg?.id ? "已保存" : "已新建");
+              } catch (e) {
+                message.error(`护理员已保存，但分组没保存上：${errText(e)}`);
+              }
+            }}
+          />
+          <GroupDialog
+            target={groupDlg}
+            names={groupNames}
+            onClose={() => setGroupDlg(undefined)}
+            onSaved={async (g) => {
+              const isNew = !groupDlg?.id;
+              setGroupDlg(undefined);
+              setGroups((l) => (isNew ? [...l, g] : l.map((x) => (x.id === g.id ? { ...x, ...g } : x))));
+              setSelGroup(g.id);
+              message.success(isNew ? "已新建，接着把护理员和设备加进来" : "已保存");
+              if (isNew) {
+                patchMembers(g.id, { caregivers: [], devices: [] });
+                // 第一个组建好后才拿得到可选设备
+                if (!candidates.length) getGroupMembers(g.id).then((r) => setCandidates(r.candidates), () => {});
+              }
+            }}
+          />
+          <DevicePicker
+            open={!!pickingGroup}
+            title={`${pickingGroup?.groupName ?? ""} 负责的雷达`}
+            spots={[...spots.values()]}
+            selected={pickingGroup ? (members.get(pickingGroup.id)?.devices ?? []) : []}
+            otherGroups={(id) => (groupsOfDevice.get(id) ?? []).filter((g) => g !== picking).map((g) => groupById.get(g)?.groupName ?? "")}
+            onClose={() => setPicking(undefined)}
+            onOk={async (ids) => {
+              if (!picking) return;
+              try {
+                await writeDevices(picking, ids.filter((id) => radarIds.has(id)));
+                message.success("已保存");
+                setPicking(undefined);
+              } catch (e) {
+                message.error(`保存失败：${errText(e)}`);
+              }
+            }}
+          />
+        </>
+      }
+    >
+      {!isPeople &&
+        shownGroups.map((g) => {
+          const m = members.get(g.id);
+          const canDrag = canSortGroups && !q.trim();
+          return (
+            <div
+              key={g.id}
+              data-id={g.id}
+              role="option"
+              aria-selected={g.id === group?.id}
+              className={`dev-row cg-group-row${g.id === group?.id ? " on" : ""}${dragId === g.id ? " dragging" : ""}`}
+              onClick={() => setSelGroup(g.id)}
+              draggable={canDrag}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = "move";
+                orderBeforeDrag.current = groups.map((x) => x.id);
+                setDragId(g.id);
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                dragOver(g.id);
+              }}
+              onDragEnd={dragEnd}
+            >
+              {canDrag && <HolderOutlined className="cg-handle" title="拖动排顺序" />}
+              <span className="dev-row-main">
+                <b>{g.groupName}</b>
+                <small>
+                  {m?.caregivers.length ?? 0} 名护理员 · {m?.devices.length ?? 0} 台设备
+                </small>
+              </span>
+              {!m?.caregivers.length && m?.devices.length ? <span className="dev-row-last err-text">没有护理员</span> : null}
+            </div>
+          );
+        })}
+    </MasterDetailLayout>
   );
 }

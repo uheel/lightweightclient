@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
-import { App, Button, Checkbox, Input, Radio, Spin, Switch } from "antd";
+import { App, Checkbox, Input, Radio, Spin, Switch } from "antd";
 import { MenuOutlined, UploadOutlined } from "@ant-design/icons";
+import { RES } from "@radar/core";
 import { ModuleName } from "../workspace/ModuleName";
+import { ScopeBadge, HelpTip } from "../workspace/ScopeBadge";
+import { PermButton, ReadOnlyHint, usePerm } from "../workspace/Perm";
 import { BRAND_NAME_MAX, BrandLogo, DEFAULT_NAME, resetBrandLogo, saveBrandLogo, saveBrandName, useBrand } from "../workspace/brand";
 import { IMAGE_ACCEPT } from "../api/files";
 import { ALERT_GROUPS } from "../api/device";
@@ -15,10 +18,10 @@ export default function SettingsPage({ onOpen }: { onOpen: (k: "menus") => void 
     <div className="page">
       <div className="page-head">
         <h1><ModuleName k="settings" /></h1>
-        {/* 菜单设置在工作台上隐藏后从这里进 */}
-        <Button size="small" icon={<MenuOutlined />} onClick={() => onOpen("menus")} style={{ marginLeft: "auto" }}>
+        {/* 菜单设置在工作台上隐藏后从这里进；仅管理员或有菜单配置权限可调整 */}
+        <PermButton perm={{ orgAdmin: true, anyOf: RES.menuConfig }} size="small" icon={<MenuOutlined />} onClick={() => onOpen("menus")} style={{ marginLeft: "auto" }}>
           <ModuleName k="menus" />
-        </Button>
+        </PermButton>
       </div>
       <BrandCard />
       <AlertPopupCard />
@@ -30,6 +33,8 @@ export default function SettingsPage({ onOpen }: { onOpen: (k: "menus") => void 
 /** 客户端名称和 Logo：存在平台、按机构；切换机构时外壳重新读，这里跟着变 */
 function BrandCard() {
   const { message } = App.useApp();
+  const brandPerm = { orgAdmin: true, anyOf: RES.systemTheme } as const;
+  const { allowed: canBrand } = usePerm(brandPerm, "需机构管理员或主题设置权限");
   const b = useBrand();
   const [draft, setDraft] = useState(b.customName ?? "");
   const [busy, setBusy] = useState<"name" | "logo">();
@@ -63,9 +68,13 @@ function BrandCard() {
     <div className="ops-card settings-popup">
       <h2>
         名称和 Logo
-        <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>
-          显示在登录页、标题栏、监控模式、告警弹窗和窗口标题上。存在平台上，当前机构的人都生效；登录页显示这台电脑上次用过的。安装包和桌面图标不会变
-        </span>
+        <ScopeBadge scope="org" />
+        <span className="settings-sub">自定义客户端标题栏、登录页与监控模式的品牌展示</span>
+        <HelpTip
+          title="名称和 Logo 说明"
+          content="修改后保存在平台，对当前机构的所有账号生效；显示在登录页、标题栏、监控模式、告警弹窗和窗口标题上。登录页展示本机上次登录机构的品牌，安装包和桌面快捷方式图标保持不变。"
+        />
+        {!canBrand && <ReadOnlyHint reason="需机构管理员或主题设置权限" />}
       </h2>
       <div className="settings-popup-row">
         <span style={{ width: 64, flex: "none" }}>名称</span>
@@ -73,26 +82,27 @@ function BrandCard() {
           style={{ width: 240 }}
           maxLength={BRAND_NAME_MAX}
           showCount
+          disabled={!canBrand}
           placeholder={DEFAULT_NAME}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onPressEnter={() => nameChanged && run("name", () => saveBrandName(draft))}
+          onPressEnter={() => canBrand && nameChanged && run("name", () => saveBrandName(draft))}
         />
-        <Button type="primary" loading={busy === "name"} disabled={!nameChanged} onClick={() => run("name", () => saveBrandName(draft))}>
+        <PermButton perm={brandPerm} denyReason="需机构管理员或主题设置权限" type="primary" loading={busy === "name"} disabled={!nameChanged} onClick={() => run("name", () => saveBrandName(draft))}>
           保存
-        </Button>
+        </PermButton>
         <span className="muted">留空用默认名称</span>
       </div>
       <div className="settings-popup-row">
         <span style={{ width: 64, flex: "none" }}>Logo</span>
         <BrandLogo size={48} />
-        <Button icon={<UploadOutlined />} loading={busy === "logo"} onClick={pickLogo}>
+        <PermButton perm={brandPerm} denyReason="需机构管理员或主题设置权限" icon={<UploadOutlined />} loading={busy === "logo"} onClick={pickLogo}>
           更换
-        </Button>
+        </PermButton>
         {b.customLogo && (
-          <Button disabled={busy === "logo"} onClick={() => run("logo", resetBrandLogo)}>
+          <PermButton perm={brandPerm} denyReason="需机构管理员或主题设置权限" disabled={busy === "logo"} onClick={() => run("logo", resetBrandLogo)}>
             恢复默认
-          </Button>
+          </PermButton>
         )}
         <span className="muted">建议用正方形、透明底的 PNG</span>
       </div>
@@ -107,9 +117,12 @@ function AlertPopupCard() {
     <div className="ops-card settings-popup">
       <h2>
         告警弹窗
-        <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>
-          打开后，当前机构有新告警时在右下角提醒；窗口最小化或切到别的程序时，在屏幕右下角弹窗、响提示音、任务栏闪烁。打开时已有的告警不提醒。只存在这台电脑上
-        </span>
+        <ScopeBadge scope="local" />
+        <span className="settings-sub">新告警到达时在右下角弹窗提醒并响铃闪烁</span>
+        <HelpTip
+          title="告警弹窗机制"
+          content="开启后，当前机构有新告警时在应用内右下角提醒；窗口最小化或切到其他程序时，在屏幕右下角弹出独立提醒窗口、响提示音并闪烁任务栏。开启前已积压的旧告警不会补弹。此开关仅保存在当前电脑。"
+        />
       </h2>
       <div className="settings-popup-row">
         <Switch checked={p.enabled} onChange={(enabled) => setPopupSettings({ enabled })} />
@@ -138,6 +151,8 @@ type WatchMode = "off" | "all" | "some";
  */
 function WatchPushCard() {
   const { message, modal } = App.useApp();
+  const { allowed: canOrg } = usePerm({ orgAdmin: true, anyOf: RES.systemOrg });
+  const { allowed: canAlertType } = usePerm({ orgAdmin: true, anyOf: RES.alertTypeUpdate });
   const [all, setAll] = useState<boolean>();
   const [types, setTypes] = useState<AlertType[]>([]);
   const [cfg, setCfg] = useState<Map<string, AlertTypeConfig>>(new Map());
@@ -216,15 +231,19 @@ function WatchPushCard() {
     <div className="ops-card settings-popup">
       <h2>
         推送告警到护工手表
-        <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>
-          推送到的告警会在护工手表上弹窗。存在平台上，按机构设置，和网页端系统设置、告警事件类型里的是同一份
-        </span>
+        <ScopeBadge scope="org" />
+        <span className="settings-sub">控制当前机构哪些告警在护工手表上弹窗提醒</span>
+        <HelpTip
+          title="护工手表推送规则"
+          content="此配置保存在平台（与网页端系统设置、告警事件类型共用同一份），按机构生效。选择「指定告警」并勾选某类告警时，该告警的微信/App/Web 弹窗渠道会复制一份当前机构配置独立保存；后续修改机构总开关不会影响已单独勾选的类型，取消勾选后自动恢复跟随机构设置。"
+        />
+        {!canOrg && !canAlertType && <ReadOnlyHint reason="需机构管理员或项目设置权限" />}
       </h2>
       <div className="settings-popup-row">
         <Radio.Group
           optionType="button"
           value={mode}
-          disabled={mode === undefined || !!busy}
+          disabled={!canOrg || mode === undefined || !!busy}
           onChange={(e) => changeMode(e.target.value)}
           options={[
             { value: "off", label: "不推送" },
@@ -245,7 +264,7 @@ function WatchPushCard() {
                 <span className="muted" style={{ width: 64, flex: "none" }}>{g.label}</span>
                 <span style={{ flex: 1, display: "flex", flexWrap: "wrap", rowGap: 6 }}>
                   {list.map((t) => (
-                    <Checkbox key={t.id} checked={watchPushOn(cfg.get(t.id))} disabled={!!busy || !cfg.has(t.id)} onChange={(e) => toggle(t, e.target.checked)}>
+                    <Checkbox key={t.id} checked={watchPushOn(cfg.get(t.id))} disabled={!canAlertType || !!busy || !cfg.has(t.id)} onChange={(e) => toggle(t, e.target.checked)}>
                       {t.alertTypeName}
                       {busy === t.id && <Spin size="small" style={{ marginLeft: 4 }} />}
                     </Checkbox>
@@ -254,9 +273,6 @@ function WatchPushCard() {
               </div>
             );
           })}
-          <p className="muted small" style={{ margin: "4px 0 0" }}>
-            勾选后这类告警的微信、App、Web 弹窗推送改成按它自己的设置（勾选时照机构设置抄一份，所以现在没变化）；之后在平台改机构的这几项，勾选的告警不会跟着变，取消勾选后恢复跟机构走。
-          </p>
         </>
       )}
     </div>

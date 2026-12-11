@@ -1,0 +1,50 @@
+/* 系统设置与菜单设置 */
+.settings-names h2 { flex-wrap: wrap; }
+.settings-group { padding: 10px 0; border-top: 1px solid #F0F1F6; }
+.settings-group:first-of-type { border-top: 0; }
+.settings-modules { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 8px 16px; margin: 8px 0 0 28px; }
+.settings-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.settings-name-tag { flex: none; width: 28px; text-align: center; font-size: 12px; color: var(--rc-text-secondary); }
+.settings-name .ant-input-affix-wrapper { width: 180px; flex: none; }
+.settings-name-def { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-name-group { width: 104px; flex: none; }
+.settings-empty { font-size: 12px; }
+.settings-name.is-hidden > .ant-input-affix-wrapper, .settings-name.is-hidden > .settings-name-tag { opacity: 0.45; }
+.settings-name.is-hidden > .settings-hide { color: var(--rc-alert-fg); }
+
+.settings-popup { display: flex; flex-direction: column; gap: 10px; }
+.settings-popup h2 { flex-wrap: wrap; }
+.settings-popup-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.settings-popup-row > .muted { font-size: 12px; }
+.settings-sub { font-weight: 400; font-size: 12px; color: var(--rc-text-muted); }
+
+/* 作用域徽标、? 帮助提示、只读权限提示 */
+.scope-badge {
+  display: inline-flex; align-items: center; padding: 0 7px; height: 20px; border-radius: 4px;
+  font-size: 11px; font-weight: 500; line-height: 1; white-space: nowrap; flex: none;
+}
+.scope-badge.org { background: var(--rc-selected-bg); color: var(--rc-primary-text); }
+.scope-badge.local { background: var(--rc-muted-bg); color: var(--rc-text-secondary); }
+.help-tip-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--rc-text-muted); cursor: pointer; font-size: 13px;
+}
+.help-tip-btn:hover { background: var(--rc-muted-bg); color: var(--rc-primary); }
+.help-tip-body { max-width: 340px; font-size: 12.5px; line-height: 1.6; color: var(--rc-text-secondary); }
+.perm-ro-hint {
+  font-size: 11.5px; font-weight: 400; padding: 1px 8px; border-radius: 4px;
+  background: var(--rc-warn-bg); color: var(--rc-warn-fg); white-space: nowrap;
+}
+
+/* 菜单设置：模块图标（点开换图标）、链接模块的网址 */
+.settings-icon-btn { width: 26px; height: 26px; border: 0; border-radius: 6px; display: grid; place-items: center; font-size: 14px; cursor: pointer; padding: 0; }
+.settings-icon-btn:hover { box-shadow: 0 0 0 2px rgba(59, 79, 216, 0.25); }
+.settings-modules .settings-name.is-wide { grid-column: 1 / -1; }
+.settings-name .settings-link-url { flex: 0 1 420px; min-width: 160px; }
+.icon-picker { width: 296px; }
+.icon-picker-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+.icon-picker-grid button { height: 32px; border: 1px solid transparent; border-radius: 6px; background: transparent; font-size: 16px; color: #3A3F58; cursor: pointer; }
+.icon-picker-grid button:hover { background: var(--rc-muted-bg); }
+.icon-picker-grid button.active { border-color: var(--rc-primary); color: var(--rc-primary); background: var(--rc-selected-bg); }
+.icon-picker-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rc-border-subtle); }
+.item-icon-img { width: 1em; height: 1em; object-fit: contain; display: block; }

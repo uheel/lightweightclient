@@ -1,26 +1,10 @@
 import { useContext, useEffect, useState } from "react";
-import { Alert, Button, Card, Empty, Tag, Typography } from "antd";
-import { formatPlatformTime, realtime, startRealtime, status, type RealtimeEvent, type RealtimeState } from "@radar/core";
+import { Alert, Button, Empty, Tag, Typography } from "antd";
+import { formatPlatformTime, realtime, startRealtime, type RealtimeState } from "@radar/core";
 import { PaneActive } from "../workspace/dataChange";
+import { clearEvents, latestEvents, STATE_TEXT } from "../workspace/realtimeLog";
 
-/** 实时推送页只留最近这么多条 */
-const LOG_SIZE = 500;
-/** 推送记录放在 React 外面，收到推送不触发渲染；这个页面显示着时才每秒取一次 */
-let log: RealtimeEvent[] = [];
-
-export function logEvent(e: RealtimeEvent) {
-  log.push(e);
-  if (log.length > LOG_SIZE * 2) log = log.slice(-LOG_SIZE);
-}
-
-const latestEvents = () => log.slice(-LOG_SIZE).reverse();
-
-export const STATE_TEXT: Record<RealtimeState, { text: string; color: string; dot: string }> = {
-  connected: { text: "已连接", color: "success", dot: status.online.dot },
-  connecting: { text: "连接中", color: "processing", dot: status.warning.dot },
-  reconnecting: { text: "重连中", color: "warning", dot: status.warning.dot },
-  disconnected: { text: "未连接", color: "default", dot: status.alert.dot },
-};
+export { logEvent, STATE_TEXT } from "../workspace/realtimeLog";
 
 export default function RealtimePage({ state }: { state: RealtimeState }) {
   const active = useContext(PaneActive);
@@ -32,12 +16,12 @@ export default function RealtimePage({ state }: { state: RealtimeState }) {
     return () => clearInterval(t);
   }, [active]);
   const onClear = () => {
-    log = [];
+    clearEvents();
     setEvents([]);
   };
   return (
     <div className="page">
-      <Card size="small">
+      <div className="ops-card">
         <div className="realtime-head">
           <span>
             SignalR <Typography.Text code>/hub/message</Typography.Text>
@@ -60,9 +44,10 @@ export default function RealtimePage({ state }: { state: RealtimeState }) {
         <Typography.Paragraph type="secondary" style={{ margin: "12px 0 0" }}>
           连接后会加入当前机构的消息组，这里按时间倒序列出服务器推送的所有消息（包括尚未识别的推送方法），用来摸清实时通道的消息格式。
         </Typography.Paragraph>
-      </Card>
+      </div>
 
-      <Card size="small" title={`推送消息（${events.length}）`} className="table-card">
+      <div className="ops-card table-card">
+        <h2>推送消息（{events.length}）</h2>
         {events.length === 0 ? (
           <Empty description="暂无推送，等待服务器消息…" />
         ) : (
@@ -78,7 +63,7 @@ export default function RealtimePage({ state }: { state: RealtimeState }) {
             ))}
           </div>
         )}
-      </Card>
+      </div>
     </div>
   );
 }

@@ -265,6 +265,8 @@ export interface Mark {
   /** event = 进出房间/区域；posture = 姿态时间线；alert = 平台告警记录（不含目标编号，可能与瞬时姿态有延迟） */
   source: MarkSource;
   sn: string;
+  /** source === "posture" 时对应的姿态编码，用于时间线按状态筛选 */
+  posture?: number;
 }
 
 export interface ReplayData {
@@ -1122,7 +1124,7 @@ function build(
       // 同一姿态被切成相邻的几段时只算一次
       const prev = tr.postures[i - 1];
       if (!def?.event || (prev && prev.p === seg.p && seg.s - prev.e <= 2000)) return;
-      marks.push({ t: seg.s, color: def.color, text: `${tr.label} ${def.text}`, alarm: !!def.alarm, source: "posture", sn: tr.sn });
+      marks.push({ t: seg.s, color: def.color, text: `${tr.label} ${def.text}`, alarm: !!def.alarm, source: "posture", sn: tr.sn, posture: seg.p });
       postureEvents.push({ t: seg.s, sn: tr.sn, kind: eventKind(def.text) });
     });
   }

@@ -14,6 +14,7 @@ import { useLiveTargets, type LiveTarget } from "./useLiveTargets";
 import { replayPalette, saveScheme, savedScheme, SCHEMES, schemeCss, type Scheme } from "./schemes";
 import { enterFullscreen, isFullscreen, leaveFullscreen } from "../workspace/fullscreen";
 import { BrandLogo, brandName } from "../workspace/brand";
+import { readString, STORAGE_KEYS, writeString } from "../workspace/storage";
 import "./monitor.css";
 
 const clock = (t: number) => formatPlatformDateTime(t);
@@ -293,20 +294,12 @@ export default function MonitorMode({ s, rt, initialRoom, onExit }: { s: Session
 }
 
 /** 监控平面图是否画雷达区域：每台电脑自己记住，换房间、下次打开都沿用 */
-const ZONES_KEY = "RC_MONITOR_ZONES";
+const ZONES_KEY = STORAGE_KEYS.monitorZones;
 function savedShowZones() {
-  try {
-    return localStorage.getItem(ZONES_KEY) !== "0";
-  } catch {
-    return true;
-  }
+  return readString(ZONES_KEY) !== "0";
 }
 function saveShowZones(on: boolean) {
-  try {
-    localStorage.setItem(ZONES_KEY, on ? "1" : "0");
-  } catch {
-    /* 存不了就只在本次生效 */
-  }
+  writeString(ZONES_KEY, on ? "1" : "0");
 }
 
 function Kpi({ label, value, total, tone }: { label: string; value: number; total?: number; tone?: "ok" | "alert" }) {

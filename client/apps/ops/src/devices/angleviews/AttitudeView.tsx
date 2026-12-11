@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Checkbox, Segmented } from "antd";
+import { SYSTEM_FONT } from "@radar/core";
 import { ANGLE_STD, attitudeFromAngles, AXES, AXIS_COLOR, deg, GRADE_COLOR, v3, type Axis, type evaluate, type V3 } from "../angle";
 
 type Ev = ReturnType<typeof evaluate>;
@@ -12,7 +13,7 @@ const PRESETS: Record<Preset, [number, number, number]> = {
   side: [Math.PI / 2, 0, 1],
   top: [-0.75, 1.5, 1],
 };
-const FONT = '"Noto Sans SC", "Microsoft YaHei", sans-serif';
+const FONT = SYSTEM_FONT;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 /**

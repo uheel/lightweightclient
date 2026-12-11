@@ -3,6 +3,7 @@ import { Alert, App, Button, Empty, QRCode, Select, Tag } from "antd";
 import { CloseOutlined, DeleteOutlined, EditOutlined, HolderOutlined, PhoneOutlined, PlusOutlined } from "@ant-design/icons";
 import { caregiverTypeName, type Caregiver, type CaregiverGroup, type GroupMembers } from "../api/caregiver";
 import { deviceLabel, groupByFloor, type DeviceSpot } from "./model";
+import { PermButton, usePerm } from "../workspace/Perm";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const GENDER: Record<number, string> = { 1: "男", 2: "女" };
@@ -58,6 +59,7 @@ export function CaregiverDetail({
   onOpenGroup: (groupId: string) => void;
 }) {
   const [busy, setBusy] = useState<string>();
+  const { allowed: canEditGroup } = usePerm("BASIC_INFO_CAREGIVER_GROUP:update");
   const mine = groups.filter((g) => members.get(g.id)?.caregivers.includes(c.id));
 
   // 几个组都有同一台设备时只列一次，标出来自哪几个组
@@ -90,10 +92,10 @@ export function CaregiverDetail({
             <Tag>不接来电</Tag>
           )}
           <span style={{ marginLeft: "auto" }} />
-          <Button icon={<EditOutlined />} onClick={onEdit}>
+          <PermButton perm="BASIC_INFO_CAREGIVER:update" icon={<EditOutlined />} onClick={onEdit}>
             编辑
-          </Button>
-          <Button danger icon={<DeleteOutlined />} onClick={onDelete} title="删除" />
+          </PermButton>
+          <PermButton perm="BASIC_INFO_CAREGIVER:delete" danger icon={<DeleteOutlined />} onClick={onDelete} title="删除" />
         </div>
       </div>
 
@@ -126,7 +128,7 @@ export function CaregiverDetail({
                   checked={on}
                   className={busy === g.id ? "busy" : undefined}
                   onChange={async (v) => {
-                    if (busy) return;
+                    if (busy || !canEditGroup) return;
                     setBusy(g.id);
                     await onToggle(g.id, v);
                     setBusy(undefined);
@@ -196,6 +198,7 @@ export function GroupDetail({
   onOpenPerson: (id: string) => void;
 }) {
   const { message } = App.useApp();
+  const { allowed: canEditGroup } = usePerm("BASIC_INFO_CAREGIVER_GROUP:update");
   const [adding, setAdding] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   /** 拖动中的顺序（松手前只在本地） */
@@ -242,10 +245,10 @@ export function GroupDetail({
             {m.caregivers.length} 名护理员 · {m.devices.length} 台设备
           </span>
           <span style={{ marginLeft: "auto" }} />
-          <Button icon={<EditOutlined />} onClick={onEdit}>
+          <PermButton perm="BASIC_INFO_CAREGIVER_GROUP:update" icon={<EditOutlined />} onClick={onEdit}>
             编辑
-          </Button>
-          <Button danger icon={<DeleteOutlined />} onClick={onDelete} title="删除这个组" />
+          </PermButton>
+          <PermButton perm="BASIC_INFO_CAREGIVER_GROUP:delete" danger icon={<DeleteOutlined />} onClick={onDelete} title="删除这个组" />
         </div>
         {g.description && <div className="muted cg-desc">{g.description}</div>}
       </div>
@@ -262,13 +265,14 @@ export function GroupDetail({
               value={adding}
               onChange={setAdding}
               placeholder={outside.length ? "选择要加入的护理员" : caregivers.length ? "全部护理员都在这个组里了" : "还没有护理员"}
-              disabled={!outside.length}
+              disabled={!canEditGroup || !outside.length}
               options={outside.map((c) => ({ value: c.id, label: `${c.realName}（${caregiverTypeName(c.type)}）`, search: `${c.realName} ${c.code} ${c.phone ?? ""}` }))}
               optionFilterProp="search"
               maxTagCount="responsive"
               style={{ flex: 1, minWidth: 0 }}
             />
-            <Button
+            <PermButton
+              perm="BASIC_INFO_CAREGIVER_GROUP:update"
               type="primary"
               icon={<PlusOutlined />}
               disabled={!adding.length}
@@ -281,7 +285,7 @@ export function GroupDetail({
               }
             >
               加入
-            </Button>
+            </PermButton>
           </div>
           {people.length ? (
             <ol className="cg-people">
@@ -291,7 +295,7 @@ export function GroupDetail({
                   <li
                     key={c.id}
                     className={dragId === c.id ? "dragging" : undefined}
-                    draggable={!saving}
+                    draggable={canEditGroup && !saving}
                     onDragStart={(e) => {
                       e.dataTransfer.effectAllowed = "move";
                       setDragId(c.id);
@@ -313,7 +317,8 @@ export function GroupDetail({
                         {also > 0 ? ` · 另在 ${also} 个组` : ""}
                       </small>
                     </span>
-                    <Button
+                    <PermButton
+                      perm="BASIC_INFO_CAREGIVER_GROUP:update"
                       type="text"
                       size="small"
                       icon={<CloseOutlined />}
@@ -333,9 +338,9 @@ export function GroupDetail({
         <div className="ops-card">
           <h2>
             负责的设备
-            <Button size="small" icon={<EditOutlined />} onClick={onPickDevices} style={{ marginLeft: "auto" }}>
+            <PermButton perm="BASIC_INFO_CAREGIVER_GROUP:update" size="small" icon={<EditOutlined />} onClick={onPickDevices} style={{ marginLeft: "auto" }}>
               按房间选择
-            </Button>
+            </PermButton>
           </h2>
           {nonRadar > 0 && (
             <Alert
@@ -344,19 +349,19 @@ export function GroupDetail({
               className="cg-nonradar"
               message={`组里还有 ${nonRadar} 台不是雷达的设备（例如管理主机，可能是在网页端加的），护理组只管雷达`}
               action={
-                <Button size="small" loading={saving} onClick={() => save("已移出非雷达设备", () => onSetDevices(m.devices))}>
+                <PermButton perm="BASIC_INFO_CAREGIVER_GROUP:update" size="small" loading={saving} onClick={() => save("已移出非雷达设备", () => onSetDevices(m.devices))}>
                   移出
-                </Button>
+                </PermButton>
               }
             />
           )}
           {devSpots.length ? (
-            <DeviceRooms spots={devSpots} onRemove={(id) => save("已移出", () => onSetDevices(m.devices.filter((x) => x !== id)))} />
+            <DeviceRooms spots={devSpots} onRemove={canEditGroup ? (id) => save("已移出", () => onSetDevices(m.devices.filter((x) => x !== id))) : undefined} />
           ) : (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="组里还没有雷达">
-              <Button type="primary" icon={<PlusOutlined />} onClick={onPickDevices}>
+              <PermButton perm="BASIC_INFO_CAREGIVER_GROUP:update" type="primary" icon={<PlusOutlined />} onClick={onPickDevices}>
                 按房间选择雷达
-              </Button>
+              </PermButton>
             </Empty>
           )}
         </div>

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Input, Select, Spin } from "antd";
-import { HddOutlined, PlusOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
-import { deviceLink, formatPlatformAgo, perfTimer, platformNow, type DeviceLink } from "@radar/core";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { App, Button, Empty, Input, Select } from "antd";
+import { HddOutlined, PlusOutlined, QrcodeOutlined, ReloadOutlined, RocketOutlined, SearchOutlined } from "@ant-design/icons";
+import { deviceLink, formatPlatformAgo, perfTimer, platformNow, RES, type DeviceLink } from "@radar/core";
 import { CAREGIVER_WATCH_TYPE, getAllDevices, getDeviceTypeGroups, getDeviceTypeMap, getRadars } from "../api/device";
 import { getMasters, MASTER_TYPE } from "../api/master";
 import AddDeviceDialog from "../devices/AddDeviceDialog";
@@ -12,10 +12,22 @@ import MasterDetail from "../devices/master/MasterDetail";
 import { CATS, catLabel, catOf, type DevCat, type DevRow } from "../devices/category";
 import { useLiveMap } from "../devices/useLiveMap";
 import { useGuide, useGuideFocus } from "../guide/GuideContext";
+import { useSetupWizard } from "../setup/SetupContext";
 import type { Spot } from "../rooms/qinglan";
 import { GuideEmpty } from "../guide/GuideEmpty";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
+import { MasterDetailLayout } from "../workspace/MasterDetailLayout";
 import { ModuleName } from "../workspace/ModuleName";
+import { checkPerm, PermButton } from "../workspace/Perm";
+import { readString, STORAGE_KEYS, writeString } from "../workspace/storage";
+
+const DEVICE_ADD_PERM = [
+  "DEVICE_RADAR_MANAGE:add",
+  "DEVICE_MONITOR_WATCH:add",
+  "DEVICE_SLAVE:add",
+  "DEVICE_MASTER_MANAGE:add",
+  "DEVICE_COLOFOO_WATCH:add",
+] as const;
 
 type Filter = "all" | "online" | "offline" | "disabled";
 
@@ -30,17 +42,8 @@ const FILTERS: { key: Filter; label: string; test: (d: DevRow, l: DeviceLink) =>
 const SUBSCRIBE_ALL_MAX = 300;
 
 /** 左侧列表宽度可拖动调整，记在本机 */
-const LIST_W_KEY = "ops:dev-list-width";
+const LIST_W_KEY = STORAGE_KEYS.devListWidth;
 const LIST_W_DEFAULT = 340;
-const clampListW = (w: number) => Math.round(Math.min(560, Math.max(280, w)));
-function savedListW() {
-  try {
-    const v = Number(localStorage.getItem(LIST_W_KEY));
-    return v ? clampListW(v) : LIST_W_DEFAULT;
-  } catch {
-    return LIST_W_DEFAULT;
-  }
-}
 
 export function lastSeen(t?: string | number, now = platformNow()) {
   if (!t) return "—";
@@ -48,14 +51,10 @@ export function lastSeen(t?: string | number, now = platformNow()) {
 }
 
 /** 选中的设备类型记在本机 */
-const CAT_KEY = "ops:dev-cat";
+const CAT_KEY = STORAGE_KEYS.devCat;
 function savedCat(): DevCat | "all" {
-  try {
-    const v = localStorage.getItem(CAT_KEY);
-    return v && CATS.some((c) => c.key === v) ? (v as DevCat) : "all";
-  } catch {
-    return "all";
-  }
+  const v = readString(CAT_KEY);
+  return v && CATS.some((c) => c.key === v) ? (v as DevCat) : "all";
 }
 
 /**
@@ -112,15 +111,14 @@ export default function DevicesPage() {
   const [watchQr, setWatchQr] = useState(false);
   /** 从快速开始跳过来时详情里要打开、闪一下的那一项 */
   const [spot, setSpot] = useState<{ id: string; spot: Spot; seq: number }>();
+  const [scrollTarget, setScrollTarget] = useState<{ key: string; seq: number }>();
   // 换到别的设备就作废，回来时不再闪
   useEffect(() => {
     if (spot && spot.id !== selId) setSpot(undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selId]);
-  const [listW, setListW] = useState(savedListW);
-  const [dragging, setDragging] = useState(false);
-  const listRef = useRef<HTMLDivElement>(null);
   const guide = useGuide();
+  const setup = useSetupWizard();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -175,11 +173,7 @@ export default function DevicesPage() {
 
   function changeCat(c: DevCat | "all") {
     setCat(c);
-    try {
-      localStorage.setItem(CAT_KEY, c);
-    } catch {
-      /* 存不了就只在本次生效 */
-    }
+    writeString(CAT_KEY, c);
   }
 
   const counts = useMemo(
@@ -211,17 +205,18 @@ export default function DevicesPage() {
     setQ("");
     setSelId(id);
     setListHidden(false);
-    requestAnimationFrame(() => listRef.current?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" }));
+    setScrollTarget((s) => ({ key: id, seq: (s?.seq ?? 0) + 1 }));
   }
 
-  /** 添加成功后刷新列表并选中新设备 */
-  async function onCreated(sn: string) {
+  /** 添加成功后刷新列表并选中新设备；勾选"立即一键配置"时顺手拉起向导 */
+  async function onCreated(sn: string, launchSetup?: boolean) {
     setAdding(false);
     const stay = addFrom?.stay;
     setAddFrom(undefined);
     const l = await load();
     const d = l?.find((x) => x.sn === sn);
     if (d && !stay) focusDevice(d.id);
+    if (d && launchSetup && d.cat === "radar") setup?.openForDevice(d);
     guide?.refresh(true);
   }
 
@@ -235,49 +230,31 @@ export default function DevicesPage() {
     guide?.refresh(true);
   }
 
-  // 从快速开始清单跳过来：选中设备或打开添加
+  // 从快速开始、工作台或 Ctrl+K 跳过来：选中设备、套用筛选或打开添加
   useGuideFocus("devices", (f) => {
     if (f.id) focusDevice(f.id);
+    else if (f.filter === "offline" || f.filter === "online" || f.filter === "disabled" || f.filter === "all") {
+      changeCat("radar");
+      setFilter(f.filter);
+      setQ("");
+      setListHidden(false);
+    } else if (f.filter === "unbound") {
+      changeCat("radar");
+      setFilter("all");
+      setQ("");
+      setListHidden(false);
+      const firstUnbound = radars.find((d) => !d.isDisabled && !d.roomId);
+      if (firstUnbound) {
+        setSelId(firstUnbound.id);
+        setScrollTarget((s) => ({ key: firstUnbound.id, seq: (s?.seq ?? 0) + 1 }));
+      }
+    }
     if (f.id && f.spot && f.spot !== "beds") setSpot({ id: f.id, spot: f.spot, seq: f.seq });
-    if (f.action === "add") {
+    if (f.action === "add" && checkPerm(DEVICE_ADD_PERM)) {
       setAddFrom(f.addType !== undefined || f.stay ? { type: f.addType, stay: f.stay } : undefined);
       setAdding(true);
     }
   });
-
-  function saveListW(w: number) {
-    setListW(w);
-    try {
-      localStorage.setItem(LIST_W_KEY, String(w));
-    } catch {
-      /* 存不了就只在本次生效 */
-    }
-  }
-
-  /** 拖动分隔条调整列表宽度 */
-  function onSplitDown(e: React.PointerEvent<HTMLDivElement>) {
-    e.preventDefault();
-    const el = e.currentTarget;
-    const x0 = e.clientX;
-    const w0 = listW;
-    let w = w0;
-    el.setPointerCapture(e.pointerId);
-    setDragging(true);
-    const move = (ev: PointerEvent) => {
-      w = clampListW(w0 + ev.clientX - x0);
-      setListW(w);
-    };
-    const up = () => {
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-      setDragging(false);
-      saveListW(w);
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-  }
 
   /** 列表第二行 SN 后面的说明：雷达写房间，管理主机写 SIP 号和通讯录台数，其他写设备类型 */
   function rowSub(d: DevRow) {
@@ -286,30 +263,31 @@ export default function DevicesPage() {
     return (d.deviceType !== undefined && types.get(d.deviceType)) || catLabel(d.cat);
   }
 
-  function onKeyDown(e: React.KeyboardEvent) {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    e.preventDefault();
-    const i = shown.findIndex((d) => d.id === selId);
-    const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-    if (next) {
-      setSelId(next.id);
-      listRef.current?.querySelector(`[data-id="${next.id}"]`)?.scrollIntoView({ block: "nearest" });
-    }
-  }
-
   return (
-    <div className="workbench">
-      <section className="dev-list" style={{ width: listW }} onKeyDown={onKeyDown} hidden={listHidden}>
-        <div className="dev-list-head">
-          <div className="dev-list-title">
-            <h1><ModuleName k="devices" /></h1>
-            <span className="muted">
-              {ofCat.length} 台 · {counts.online} 在线
-            </span>
-            <Button type="text" icon={<PlusOutlined />} onClick={() => setAdding(true)} title="添加设备" style={{ marginLeft: "auto" }} />
-            {cat === "watch" && <Button type="text" icon={<QrcodeOutlined />} onClick={() => setWatchQr(true)} title="护工手表配置码" />}
-            <Button type="text" icon={<ReloadOutlined />} onClick={load} title="刷新" />
-          </div>
+    <MasterDetailLayout
+      storageKey={LIST_W_KEY}
+      defaultWidth={LIST_W_DEFAULT}
+      minWidth={280}
+      maxWidth={560}
+      collapsed={listHidden}
+      onCollapsedChange={setListHidden}
+      hideExpandRail={!!sel}
+      title={<ModuleName k="devices" />}
+      subtitle={`${ofCat.length} 台 · ${counts.online} 在线`}
+      actions={
+        <>
+          {setup && (
+            <PermButton perm="DEVICE_RADAR_MANAGE:add" size="small" icon={<RocketOutlined />} onClick={() => setup.openNew()} title="一键引导添加、配网与自动配置新雷达">
+              一键配置
+            </PermButton>
+          )}
+          <PermButton perm={DEVICE_ADD_PERM} type="primary" size="small" icon={<PlusOutlined />} onClick={() => setAdding(true)} title="添加设备" />
+          {cat === "watch" && <PermButton perm={RES.watchCode} type="text" size="small" icon={<QrcodeOutlined />} onClick={() => setWatchQr(true)} title="护工手表配置码" />}
+          <Button type="text" size="small" icon={<ReloadOutlined />} onClick={load} title="刷新" />
+        </>
+      }
+      controls={
+        <>
           <div className="dev-list-search">
             <Select
               className="dev-cat"
@@ -325,7 +303,7 @@ export default function DevicesPage() {
             />
             <Input
               allowClear
-              prefix={<SearchOutlined style={{ color: "#8A8FA8" }} />}
+              prefix={<SearchOutlined style={{ color: "var(--rc-text-muted)" }} />}
               placeholder="名称 / SN / 房间 / 长者"
               value={q}
               onChange={(e) => setQ(e.target.value)}
@@ -338,71 +316,73 @@ export default function DevicesPage() {
               </button>
             ))}
           </div>
-        </div>
-        <div className="dev-rows" ref={listRef} tabIndex={0} role="listbox" aria-label="设备">
-          {loading && !list.length ? (
-            <Spin style={{ margin: 40 }} />
-          ) : shown.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的设备" />
-          ) : (
-            shown.map((d) => {
-              const l = linkOf(d);
-              return (
-              <div
-                key={d.id}
-                data-id={d.id}
-                role="option"
-                aria-selected={d.id === selId}
-                className={`dev-row${d.id === selId ? " on" : ""}`}
-                onClick={() => setSelId(d.id)}
-              >
-                <i className={`dot ${d.isDisabled ? "disabled" : l.online ? "online" : "offline"}`} />
-                <span className="dev-row-main">
-                  <b>{d.deviceName || d.sn}</b>
-                  <small>
-                    <span className="mono">{d.sn}</span> · {rowSub(d)}
-                  </small>
-                </span>
-                {l.source === "device" ? (
-                  <span className={`dev-row-last${l.online ? "" : " off"}`} title="最近一次收到设备数据">
-                    {lastSeen(l.at)}
-                  </span>
-                ) : d.cat === "radar" ? (
-                  <span className="dev-row-last off plat" title="还没收到这台设备的数据，显示的是平台记录，可能有延迟">
-                    {lastSeen(d.lastActivityTime)}
-                  </span>
-                ) : null}
-              </div>
-              );
-            })
-          )}
-        </div>
-        <div className="dev-list-foot muted">
+        </>
+      }
+      listAriaLabel="设备"
+      loading={loading && !list.length}
+      empty={shown.length === 0}
+      emptyDescription="没有符合条件的设备"
+      scrollToKey={scrollTarget}
+      navKeys={shown.map((d) => d.id)}
+      selectedKey={selId}
+      onSelectKey={setSelId}
+      footer={
+        <>
           显示 {shown.length} / {list.length} · ↑↓ 切换
           {!subscribeAll && (cat === "all" || cat === "radar") && <div>超过 {SUBSCRIBE_ALL_MAX} 台：只有选中的设备按实时数据判断在线，斜体为平台记录</div>}
-        </div>
-      </section>
-      <div
-        className={`dev-split${dragging ? " dragging" : ""}`}
-        hidden={listHidden}
-        role="separator"
-        aria-orientation="vertical"
-        title="拖动调整列表宽度，双击恢复默认"
-        onPointerDown={onSplitDown}
-        onDoubleClick={() => saveListW(LIST_W_DEFAULT)}
-      />
-      <section className="dev-detail">
-        {!loading && !radars.length && (cat === "all" || cat === "radar") ? (
+        </>
+      }
+      virtual={{
+        items: shown,
+        getKey: (d) => d.id,
+        renderItem: (d) => {
+          const l = linkOf(d);
+          return (
+            <div
+              key={d.id}
+              data-id={d.id}
+              role="option"
+              aria-selected={d.id === selId}
+              className={`dev-row${d.id === selId ? " on" : ""}`}
+              onClick={() => setSelId(d.id)}
+            >
+              <i className={`dot ${d.isDisabled ? "disabled" : l.online ? "online" : "offline"}`} />
+              <span className="dev-row-main">
+                <b>{d.deviceName || d.sn}</b>
+                <small>
+                  <span className="mono">{d.sn}</span> · {rowSub(d)}
+                </small>
+              </span>
+              {l.source === "device" ? (
+                <span className={`dev-row-last${l.online ? "" : " off"}`} title="最近一次收到设备数据">
+                  {lastSeen(l.at)}
+                </span>
+              ) : d.cat === "radar" ? (
+                <span className="dev-row-last off plat" title="还没收到这台设备的数据，显示的是平台记录，可能有延迟">
+                  {lastSeen(d.lastActivityTime)}
+                </span>
+              ) : null}
+            </div>
+          );
+        },
+      }}
+      detail={
+        !loading && !radars.length && (cat === "all" || cat === "radar") ? (
           <GuideEmpty
             icon={<HddOutlined />}
             title="添加第一台雷达"
-            desc="录入雷达的 SN，选好装在哪个房间。通电联网后它会自动上线，之后在这里看安装角度、画区域。"
+            desc="推荐使用一键自动配置向导，自动完成建房、配网检测、安装角度校准、区域下发与告警启用。"
             need="spaces"
-            needText="还没有房间，建议先建楼宇，添加雷达时就能直接选房间"
+            needText="还没有房间也没有关系，一键配置向导会自动为你创建楼栋、房间与床位"
           >
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setAdding(true)}>
-              添加雷达
-            </Button>
+            {setup && (
+              <PermButton perm="DEVICE_RADAR_MANAGE:add" type="primary" icon={<RocketOutlined />} onClick={() => setup.openNew()}>
+                一键配置第一台雷达
+              </PermButton>
+            )}
+            <PermButton perm="DEVICE_RADAR_MANAGE:add" icon={<PlusOutlined />} onClick={() => setAdding(true)}>
+              手动添加雷达
+            </PermButton>
           </GuideEmpty>
         ) : sel?.cat === "master" ? (
           <MasterDetail key={sel.id} d={sel} radars={radars} typeName={types.get(sel.deviceType!)} listHidden={listHidden} onToggleList={() => setListHidden((v) => !v)} onChanged={load} onDeleted={() => onDeleted(sel.id)} />
@@ -412,10 +392,14 @@ export default function DevicesPage() {
           <DeviceDetail key={sel.id} d={sel} live={liveMap[sel.sn]} typeName={sel.deviceType !== undefined ? types.get(sel.deviceType) : undefined} spot={spot?.id === sel.id ? spot : undefined} listHidden={listHidden} onToggleList={() => setListHidden((v) => !v)} onMoved={load} onDeleted={() => onDeleted(sel.id)} />
         ) : (
           <Empty style={{ marginTop: 120 }} description="选择左侧的设备查看详情" />
-        )}
-      </section>
-      <WatchSetupQr open={watchQr} onClose={() => setWatchQr(false)} />
-      <AddDeviceDialog open={adding} existing={list} defaultType={addFrom?.type ?? (cat === "master" ? MASTER_TYPE : cat === "watch" ? CAREGIVER_WATCH_TYPE : undefined)} onClose={() => { setAdding(false); setAddFrom(undefined); }} onCreated={onCreated} />
-    </div>
+        )
+      }
+      extra={
+        <>
+          <WatchSetupQr open={watchQr} onClose={() => setWatchQr(false)} />
+          <AddDeviceDialog open={adding} existing={list} defaultType={addFrom?.type ?? (cat === "master" ? MASTER_TYPE : cat === "watch" ? CAREGIVER_WATCH_TYPE : undefined)} onClose={() => { setAdding(false); setAddFrom(undefined); }} onCreated={onCreated} />
+        </>
+      }
+    />
   );
 }

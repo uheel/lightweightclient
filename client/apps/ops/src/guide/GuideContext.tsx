@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isAbortError } from "@radar/core";
 import { onDataChanged } from "../workspace/dataChange";
+import { readJson, STORAGE_KEYS, writeJson } from "../workspace/storage";
 import { computeSteps, isSmallOrg, loadGuideData, type GuideData, type NavKey, type Step, type StepKey, type Target } from "./steps";
 
 /**
@@ -14,20 +15,12 @@ interface Saved {
   complete?: boolean;
 }
 
-const keyOf = (orgId: string) => `ops:guide:${orgId}`;
+const keyOf = STORAGE_KEYS.guide;
 function readSaved(orgId: string): Saved {
-  try {
-    return JSON.parse(localStorage.getItem(keyOf(orgId)) ?? "{}") as Saved;
-  } catch {
-    return {};
-  }
+  return readJson<Saved>(keyOf(orgId), {});
 }
 function writeSaved(orgId: string, s: Saved) {
-  try {
-    localStorage.setItem(keyOf(orgId), JSON.stringify(s));
-  } catch {
-    /* 存不了就只在本次生效 */
-  }
+  writeJson(keyOf(orgId), s);
 }
 
 /** 自动重新检查的最短间隔（切页面时触发） */
@@ -225,7 +218,7 @@ export function GuideProvider({ orgId, nav, onNav, children }: { orgId: string; 
     (t: Target) => {
       onNav(t.nav);
       setBanner(undefined);
-      if (t.id || t.action) setFocus((f) => ({ ...t, seq: (f?.seq ?? 0) + 1 }));
+      if (t.id || t.action || t.filter) setFocus((f) => ({ ...t, seq: (f?.seq ?? 0) + 1 }));
     },
     [onNav],
   );

@@ -2,6 +2,7 @@ import { api, ApiError, formatPlatformDateTime, isAbortError, parsePlatformTime,
 import type { PlanElement, RoomDesign } from "./room";
 import { installAreaOf, type InstallArea } from "../rooms/installArea";
 import { getRoomView, type CallOptions } from "./roomView";
+import { readJson, STORAGE_KEYS, writeJson } from "../workspace/storage";
 
 /** 运维端专用：设备相关接口（用户端不使用，不放进 core） */
 
@@ -479,7 +480,7 @@ const SLIM_LOOKBACK_STEPS: [days: number, timeoutMs: number][] = [
   [30, 20_000],
   [180, 25_000],
 ];
-const slimAngleKey = (sn: string) => `ops:slim-angle:v2:${sn}`;
+const slimAngleKey = STORAGE_KEYS.slimAngle;
 
 const slimAngleCooldown = new Map<string, number>();
 session.subscribe((s) => {
@@ -590,12 +591,7 @@ export interface SlimAngleOptions extends CallOptions {
 
 async function getLatestSlimAngle(sn: string, deviceType?: number, opts?: SlimAngleOptions) {
   if (opts?.signal?.aborted) throw new ApiError("请求已取消", undefined, true);
-  let cached: SlimAngleCache | undefined;
-  try {
-    cached = JSON.parse(localStorage.getItem(slimAngleKey(sn)) ?? "null") ?? undefined;
-  } catch {
-    /* 读不到就从头查 */
-  }
+  const cached = readJson<SlimAngleCache | null>(slimAngleKey(sn), null) ?? undefined;
   const now = platformNow();
   if (cached && now - cached.to < SLIM_ANGLE_FRESH_MS) return cached.hb;
   if (!cached) {
@@ -646,11 +642,7 @@ async function getLatestSlimAngle(sn: string, deviceType?: number, opts?: SlimAn
         throw e;
       }
     }
-    try {
-      localStorage.setItem(slimAngleKey(sn), JSON.stringify({ to: tNow, hb } satisfies SlimAngleCache));
-    } catch {
-      /* 存不了下次就再查一遍 */
-    }
+    writeJson(slimAngleKey(sn), { to: tNow, hb } satisfies SlimAngleCache);
     return hb;
   };
 
@@ -1021,6 +1013,15 @@ export interface AnyDevice {
 
 export async function getAllDevices() {
   return (await api.get<AnyDevice[]>("/api/device/v4/management-pages", { params: { current: 1, pageSize: 5000 } })).data ?? [];
+}
+
+/** 当前机构未处理告警数（轻量统计，供工作台“当前运维关注”展示） */
+export async function getUnprocessedAlertCount(opts?: CallOptions): Promise<number> {
+  const res = await api.get<number | { count?: number; total?: number }>("/api/alert/un-process-count", { priority: "low", ...opts });
+  const d = res.data;
+  if (typeof d === "number") return d;
+  if (d && typeof d === "object") return Number(d.count ?? d.total ?? 0) || 0;
+  return Number(d ?? 0) || 0;
 }
 
 /** 实时推送 DeviceResponse：设备对读写指令的应答 */

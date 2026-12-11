@@ -1,0 +1,97 @@
+/* 外壳和基础样式在 core 的 AppShell.css，设计令牌在 core 的 tokens.css */
+.mono { font-size: 12px; }
+.muted { color: var(--rc-text-muted); }
+.small { font-size: 12px; }
+.grow { flex: 1; }
+.err-text { color: var(--rc-alert-fg); }
+.warn-text { color: var(--rc-warn-fg); }
+
+/* 通用页面与卡片 */
+.page { padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.page-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.page-head h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.ops-card { background: var(--rc-surface); border: 1px solid var(--rc-border); border-radius: 8px; padding: 14px 16px; }
+.ops-card h2 { margin: 0 0 10px; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.ops-card p { margin: 0 0 10px; }
+.ops-card h2 .ant-segmented { margin-left: auto; font-weight: 400; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.table-card { flex: 1; }
+
+/* 状态点与语义标签 */
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+.dot.online { background: var(--rc-online-dot); box-shadow: 0 0 0 3px var(--rc-online-ring); }
+.dot.offline { background: var(--rc-offline-dot); }
+.dot.disabled { background: var(--rc-surface); border: 1.5px solid var(--rc-offline-dot); }
+.status-tag { font-size: 12px; padding: 1px 8px; border-radius: 4px; }
+.status-tag.online { background: var(--rc-online-bg); color: var(--rc-online-fg); }
+.status-tag.offline { background: var(--rc-offline-bg); color: var(--rc-offline-fg); }
+.status-tag.disabled { background: var(--rc-alert-bg); color: var(--rc-alert-fg); }
+.grade { font-size: 12px; font-weight: 500; padding: 1px 8px; border-radius: 4px; }
+.grade.ok { background: var(--rc-online-bg); color: var(--rc-online-fg); }
+.grade.warn { background: var(--rc-warn-bg); color: var(--rc-warn-fg); }
+.grade.bad { background: var(--rc-alert-bg); color: var(--rc-alert-fg); }
+
+/* 指标卡片与键值列表 */
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.kpis > div { background: var(--rc-surface); border: 1px solid var(--rc-border); border-radius: 8px; padding: 12px 16px; display: flex; flex-direction: column; }
+.kpis small { font-size: 12px; color: var(--rc-text-muted); }
+.kpis b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ops-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1100px) { .ops-grid { grid-template-columns: minmax(0, 1fr); } .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kv { margin: 0; display: grid; grid-template-columns: 72px 1fr; row-gap: 7px; font-size: 13px; }
+.kv dt { color: var(--rc-text-muted); }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+/* 原地改名（默认弱显示铅笔，兼顾触控屏与键盘可发现性） */
+.editable { display: inline-flex; align-items: center; gap: 4px; min-width: 0; cursor: text; }
+.editable-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editable-pen { color: var(--rc-text-dim); font-size: 12px; opacity: 0.45; cursor: pointer; transition: opacity 0.12s, color 0.12s; }
+.editable:hover .editable-pen, .editable:focus-within .editable-pen, .editable-pen:focus-visible { opacity: 1; }
+.editable-pen:hover { color: var(--rc-primary); }
+.editable-input { max-width: 240px; }
+
+/* 告警提醒（应用内右下角）：和告警弹窗一样的红色呼吸点，替换 antd 默认图标 */
+.notice-pulse { width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; }
+.notice-pulse i { width: 10px; height: 10px; border-radius: 50%; background: var(--rc-alert-dot); animation: care-pulse 1.4s ease-out infinite; }
+
+/* 链接模块：标签里显示第三方网址，网页占满整个标签 */
+.link-page { height: 100%; display: flex; flex-direction: column; }
+.link-frame { flex: 1; width: 100%; border: 0; background: var(--rc-surface); }
+
+/* 分级错误边界兜底页 */
+.ops-eb {
+  height: 100%; min-height: 320px; display: flex; align-items: center; justify-content: center;
+  padding: 24px; background: var(--rc-page-bg); color: var(--rc-text); font-family: var(--rc-font-sans);
+}
+.ops-eb-root { height: 100vh; }
+.ops-eb-card {
+  width: min(520px, 100%); background: var(--rc-surface); border: 1px solid var(--rc-border);
+  border-radius: 10px; padding: 24px 26px; box-shadow: 0 6px 24px rgba(17, 20, 65, 0.06);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.ops-eb-badge {
+  width: 34px; height: 34px; border-radius: 50%; background: var(--rc-alert-bg); color: var(--rc-alert-fg);
+  display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px;
+}
+.ops-eb-card h2 { margin: 2px 0 0; font-size: 16px; font-weight: 600; color: var(--rc-text); }
+.ops-eb-desc { margin: 0; font-size: 13px; color: var(--rc-text-secondary); line-height: 1.55; }
+.ops-eb-msg {
+  padding: 8px 10px; border-radius: 6px; background: var(--rc-alert-bg); color: var(--rc-alert-fg);
+  word-break: break-word; line-height: 1.5; -webkit-user-select: text; user-select: text;
+}
+.ops-eb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.ops-eb-btn {
+  height: 30px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--rc-border-strong);
+  background: var(--rc-surface); color: var(--rc-text); font: inherit; font-size: 13px; cursor: pointer;
+}
+.ops-eb-btn:hover { border-color: var(--rc-primary); color: var(--rc-primary); }
+.ops-eb-btn.primary { background: var(--rc-primary); border-color: var(--rc-primary); color: #fff; }
+.ops-eb-btn.primary:hover { background: var(--rc-accent); border-color: var(--rc-accent); color: #fff; }
+.ops-eb-details { margin-top: 4px; font-size: 12px; color: var(--rc-text-muted); }
+.ops-eb-details summary { cursor: pointer; user-select: none; }
+.ops-eb-details pre {
+  margin: 8px 0 0; padding: 10px; border-radius: 6px; background: var(--rc-canvas-bg);
+  border: 1px solid var(--rc-border-subtle); color: var(--rc-text-secondary);
+  max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+  -webkit-user-select: text; user-select: text;
+}

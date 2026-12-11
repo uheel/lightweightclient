@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { isTauri } from "@radar/core";
 import { compressImage, deleteFile, fileUrl, uploadFile } from "../api/files";
 import { getClientAssets, updateClientAssets, type ClientAssets } from "../api/clientAssets";
+import { readJson, STORAGE_KEYS, writeJson } from "./storage";
 
 /**
  * 客户端的名称和 Logo（系统设置里改）：按机构存在平台，登录后读当前机构的。
@@ -15,17 +16,13 @@ export const BRAND_NAME_MAX = 12;
 /** 上传时的最长边。读的时候不用服务器缩图（?w=）：缩出来透明的地方会变黑 */
 const LOGO_EDGE = 256;
 
-const KEY = "ops.brand";
+const KEY = STORAGE_KEYS.brand;
 
 /** name、logo（图片地址）没有就是默认 */
 type Cached = { name?: string; logo?: string };
 
 function load(): Cached {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? "{}") as Cached;
-  } catch {
-    return {};
-  }
+  return readJson<Cached>(KEY, {});
 }
 
 let current = load();
@@ -33,11 +30,7 @@ const listeners = new Set<() => void>();
 
 function apply(b: ClientAssets["brand"]) {
   current = { name: b?.name, logo: b?.logo ? fileUrl(b.logo) : undefined };
-  try {
-    localStorage.setItem(KEY, JSON.stringify(current));
-  } catch {
-    /* 存不了只是下次登录页显示旧的 */
-  }
+  writeJson(KEY, current);
   listeners.forEach((f) => f());
 }
 

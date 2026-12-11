@@ -1,38 +1,53 @@
-import { useCallback, useEffect, useState } from "react";
-import { App } from "antd";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { App, Spin } from "antd";
 import { LogoutOutlined, SettingOutlined } from "@ant-design/icons";
 import { AppShell, OrgPicker, session, signOut, stopRealtime, useRealtime, type RealtimeEvent, type Session } from "@radar/core";
-import DevicesPage from "./pages/DevicesPage";
-import RoomsPage from "./pages/RoomsPage";
-import SpacesPage from "./pages/SpacesPage";
-import AlertsPage from "./pages/AlertsPage";
-import ProcessTypesPage from "./pages/ProcessTypesPage";
-import SettingsPage from "./pages/SettingsPage";
-import MenuSettingsPage from "./pages/MenuSettingsPage";
-import DataWallPage from "./pages/DataWallPage";
-import WallSettingsPage from "./pages/WallSettingsPage";
-import ScenesPage from "./pages/ScenesPage";
-import MembersPage from "./pages/MembersPage";
-import CaregiversPage from "./pages/CaregiversPage";
-import GaitSensorsPage from "./pages/GaitSensorsPage";
-import GaitUsersPage from "./pages/GaitUsersPage";
-import GaitRecordsPage, { type RecordFocus } from "./pages/GaitRecordsPage";
-import RealtimePage, { logEvent, STATE_TEXT } from "./pages/RealtimePage";
-import MonitorMode from "./monitor/MonitorMode";
+import type { RecordFocus } from "./pages/GaitRecordsPage";
+import { logEvent, STATE_TEXT } from "./workspace/realtimeLog";
 import { ProcessDialog } from "./alerts/ProcessDialog";
 import { useAlertCenter } from "./alerts/useAlertCenter";
 import { usePopupSettings } from "./alerts/popupSettings";
 import { GuideProvider } from "./guide/GuideContext";
 import { GuideBanner, GuideDrawer, GuideEntry } from "./guide/GuideDrawer";
 import type { NavKey } from "./guide/steps";
+import { SetupProvider } from "./setup/SetupContext";
 import { WorkTabs, type OpenKey, type TabKey } from "./workspace/WorkTabs";
 import { Workbench } from "./workspace/Workbench";
 import { isLink, useNames, type ItemKey } from "./workspace/names";
 import { BrandLogo, refreshBrand, useBrand } from "./workspace/brand";
 import { moduleAllowed } from "./workspace/modules";
-import LinkPage from "./pages/LinkPage";
 import { PaneActive } from "./workspace/dataChange";
+import { ErrorBoundary } from "./workspace/ErrorBoundary";
+import { CommandPalette, CommandTrigger } from "./workspace/CommandPalette";
 import "./workspace/workspace.css";
+
+// 17 个重型模块与监控模式按需拆包加载，缩短冷启动解析耗时
+const DevicesPage = lazy(() => import("./pages/DevicesPage"));
+const RoomsPage = lazy(() => import("./pages/RoomsPage"));
+const SpacesPage = lazy(() => import("./pages/SpacesPage"));
+const AlertsPage = lazy(() => import("./pages/AlertsPage"));
+const ProcessTypesPage = lazy(() => import("./pages/ProcessTypesPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const MenuSettingsPage = lazy(() => import("./pages/MenuSettingsPage"));
+const DataWallPage = lazy(() => import("./pages/DataWallPage"));
+const WallSettingsPage = lazy(() => import("./pages/WallSettingsPage"));
+const ScenesPage = lazy(() => import("./pages/ScenesPage"));
+const MembersPage = lazy(() => import("./pages/MembersPage"));
+const CaregiversPage = lazy(() => import("./pages/CaregiversPage"));
+const GaitSensorsPage = lazy(() => import("./pages/GaitSensorsPage"));
+const GaitUsersPage = lazy(() => import("./pages/GaitUsersPage"));
+const GaitRecordsPage = lazy(() => import("./pages/GaitRecordsPage"));
+const RealtimePage = lazy(() => import("./pages/RealtimePage"));
+const LinkPage = lazy(() => import("./pages/LinkPage"));
+const MonitorMode = lazy(() => import("./monitor/MonitorMode"));
+
+function PaneFallback() {
+  return (
+    <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <Spin />
+    </div>
+  );
+}
 
 const PANE_ORDER: NavKey[] = ["devices", "spaces", "rooms", "scenes", "members", "caregivers", "alerts", "processTypes", "realtime", "settings", "menus", "dataWall", "wallSettings", "gaitSensors", "gaitUsers", "gaitRecords"];
 
@@ -50,6 +65,7 @@ export default function Shell({ s }: { s: Session }) {
   const [active, setActive] = useState<TabKey>("home");
   const [unread, setUnread] = useState(0);
   const [monitor, setMonitor] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
   /** 从数据魔墙点房间进监控模式时，选中那个房间 */
   const [monitorRoom, setMonitorRoom] = useState<string>();
   /** 从传感器、用户跳到采集记录时带的筛选 */
@@ -118,16 +134,23 @@ export default function Shell({ s }: { s: Session }) {
     [tabs, active],
   );
 
-  // Ctrl+W 关闭当前标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+1 回工作台（监控模式开着时不处理）
+  // Ctrl+K 全局命令面板，Ctrl+W 关闭当前标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+1 回工作台（监控模式开着时不处理）
   useEffect(() => {
     if (monitor) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        return;
+      }
+      if (!e.ctrlKey) return;
       const all: TabKey[] = ["home", ...tabs];
       if (e.key === "Tab") {
         const i = all.indexOf(active);
         go(all[(i + (e.shiftKey ? -1 : 1) + all.length) % all.length]);
-      } else if (e.key.toLowerCase() === "w") {
+      } else if (key === "w") {
         if (active !== "home") close([active]);
       } else if (e.key === "1") go("home");
       else return;
@@ -143,6 +166,13 @@ export default function Shell({ s }: { s: Session }) {
   return (
     // 以 orgId 作为 key：切换机构时快速开始的检查结果和本机记录都换成新机构的
     <GuideProvider key={s.orgId} orgId={s.orgId} nav={isLink(active) ? "home" : active} onNav={go}>
+      <SetupProvider
+        s={s}
+        onOpenMonitor={(roomId) => {
+          setMonitorRoom(roomId);
+          setMonitor(true);
+        }}
+      >
       <AppShell
         appName={brand.name}
         logo={<BrandLogo size={24} />}
@@ -160,7 +190,12 @@ export default function Shell({ s }: { s: Session }) {
           ],
         }}
         tabs={<WorkTabs tabs={tabs} active={active} badges={{ realtime: unread }} onSelect={go} onClose={close} onReorder={setTabs} />}
-        actions={<GuideEntry />}
+        actions={
+          <span className="shell-actions-group">
+            <CommandTrigger onClick={() => setCmdOpen(true)} />
+            <GuideEntry />
+          </span>
+        }
       >
         {/* 以 orgId 作为 key：切换机构时页面整体重新挂载、重新请求。快速开始清单浮在页面右上角，可以拖动、收起 */}
         <div key={s.orgId} className="guide-layout">
@@ -169,60 +204,70 @@ export default function Shell({ s }: { s: Session }) {
             {/* 打开的标签都保持挂载、只是隐藏，切回来时筛选、选中、滚动位置都还在 */}
             <div className="guide-page-body">
               <div className="tab-pane" hidden={active !== "home"} style={{ overflow: "auto" }}>
-                <Workbench s={s} unread={unread} onOpen={go} />
+                <ErrorBoundary title="工作台" resetKey={s.orgId}>
+                  <Workbench s={s} unread={unread} onOpen={go} />
+                </ErrorBoundary>
               </div>
               {/* 按固定顺序渲染，拖动标签排序时页面的 DOM 不移动（移动会丢滚动位置） */}
               {PANE_ORDER.filter((k) => tabs.includes(k)).map((k) => (
                 <div key={k} className="tab-pane" hidden={active !== k}>
-                  <PaneActive.Provider value={active === k && !monitor}>
-                  {k === "devices" ? (
-                    <DevicesPage />
-                  ) : k === "spaces" ? (
-                    <SpacesPage />
-                  ) : k === "rooms" ? (
-                    <RoomsPage />
-                  ) : k === "scenes" ? (
-                    <ScenesPage />
-                  ) : k === "members" ? (
-                    <MembersPage />
-                  ) : k === "caregivers" ? (
-                    <CaregiversPage />
-                  ) : k === "gaitSensors" ? (
-                    <GaitSensorsPage onOpenRecords={openRecords} />
-                  ) : k === "gaitUsers" ? (
-                    <GaitUsersPage onOpenRecords={openRecords} />
-                  ) : k === "gaitRecords" ? (
-                    <GaitRecordsPage focus={recordFocus} />
-                  ) : k === "alerts" ? (
-                    <AlertsPage />
-                  ) : k === "processTypes" ? (
-                    <ProcessTypesPage />
-                  ) : k === "settings" ? (
-                    <SettingsPage onOpen={go} />
-                  ) : k === "menus" ? (
-                    <MenuSettingsPage />
-                  ) : k === "wallSettings" ? (
-                    <WallSettingsPage onOpen={go} />
-                  ) : k === "dataWall" ? (
-                    <DataWallPage
-                      active={active === "dataWall" && !monitor}
-                      onOpenSettings={() => go("wallSettings")}
-                      rt={rt}
-                      onOpenRoom={(id) => {
-                        setMonitorRoom(id);
-                        setMonitor(true);
-                      }}
-                    />
-                  ) : (
-                    <RealtimePage state={rt} />
-                  )}
-                  </PaneActive.Provider>
+                  <ErrorBoundary title={names.module(k)} resetKey={s.orgId} onClose={() => close([k])}>
+                    <PaneActive.Provider value={active === k && !monitor}>
+                      <Suspense fallback={<PaneFallback />}>
+                        {k === "devices" ? (
+                          <DevicesPage />
+                        ) : k === "spaces" ? (
+                          <SpacesPage />
+                        ) : k === "rooms" ? (
+                          <RoomsPage />
+                        ) : k === "scenes" ? (
+                          <ScenesPage />
+                        ) : k === "members" ? (
+                          <MembersPage />
+                        ) : k === "caregivers" ? (
+                          <CaregiversPage />
+                        ) : k === "gaitSensors" ? (
+                          <GaitSensorsPage onOpenRecords={openRecords} />
+                        ) : k === "gaitUsers" ? (
+                          <GaitUsersPage onOpenRecords={openRecords} />
+                        ) : k === "gaitRecords" ? (
+                          <GaitRecordsPage focus={recordFocus} />
+                        ) : k === "alerts" ? (
+                          <AlertsPage />
+                        ) : k === "processTypes" ? (
+                          <ProcessTypesPage />
+                        ) : k === "settings" ? (
+                          <SettingsPage onOpen={go} />
+                        ) : k === "menus" ? (
+                          <MenuSettingsPage />
+                        ) : k === "wallSettings" ? (
+                          <WallSettingsPage onOpen={go} />
+                        ) : k === "dataWall" ? (
+                          <DataWallPage
+                            active={active === "dataWall" && !monitor}
+                            onOpenSettings={() => go("wallSettings")}
+                            rt={rt}
+                            onOpenRoom={(id) => {
+                              setMonitorRoom(id);
+                              setMonitor(true);
+                            }}
+                          />
+                        ) : (
+                          <RealtimePage state={rt} />
+                        )}
+                      </Suspense>
+                    </PaneActive.Provider>
+                  </ErrorBoundary>
                 </div>
               ))}
               {/* 菜单设置里新增的链接模块，按打开先后 */}
               {tabs.filter(isLink).map((k) => (
                 <div key={k} className="tab-pane" hidden={active !== k}>
-                  <LinkPage k={k} active={active === k && !monitor} />
+                  <ErrorBoundary title={names.module(k)} resetKey={s.orgId} onClose={() => close([k])}>
+                    <Suspense fallback={<PaneFallback />}>
+                      <LinkPage k={k} active={active === k && !monitor} />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
               ))}
             </div>
@@ -230,20 +275,33 @@ export default function Shell({ s }: { s: Session }) {
           <GuideDrawer orgName={s.orgName} />
         </div>
         {monitor && (
-          <MonitorMode
-            key={`monitor-${s.orgId}`}
-            s={s}
-            rt={rt}
-            initialRoom={monitorRoom}
-            onExit={(to) => {
+          <ErrorBoundary
+            title="实时监控"
+            resetKey={s.orgId}
+            onClose={() => {
               setMonitor(false);
               setMonitorRoom(undefined);
-              if (to) go(to);
             }}
-          />
+          >
+            <Suspense fallback={<PaneFallback />}>
+              <MonitorMode
+                key={`monitor-${s.orgId}`}
+                s={s}
+                rt={rt}
+                initialRoom={monitorRoom}
+                onExit={(to) => {
+                  setMonitor(false);
+                  setMonitorRoom(undefined);
+                  if (to) go(to);
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
         )}
         <ProcessDialog alerts={alertCenter.processing && [alertCenter.processing]} onClose={alertCenter.closeProcessing} onDone={alertCenter.done} />
+        <CommandPalette s={s} open={cmdOpen && !monitor} onClose={() => setCmdOpen(false)} onOpen={go} />
       </AppShell>
+      </SetupProvider>
     </GuideProvider>
   );
 }

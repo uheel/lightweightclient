@@ -3,6 +3,7 @@ import { App, Button, Input, Tooltip } from "antd";
 import { EditOutlined } from "@ant-design/icons";
 import { renameRadar, type Radar } from "../api/device";
 import { syncSlotName } from "../rooms/radarSlot";
+import { PermButton } from "../workspace/Perm";
 
 /** 平台限制设备名最长 32 个字 */
 const MAX = 32;
@@ -65,7 +66,8 @@ export default function NameEdit({ d, onRenamed }: { d: Radar; onRenamed?: () =>
     <span className="name-view">
       <h1>{d.deviceName || d.sn}</h1>
       <Tooltip title="改名">
-        <Button
+        <PermButton
+          perm="DEVICE_RADAR_MANAGE:update"
           type="text"
           size="small"
           className="name-edit-btn"

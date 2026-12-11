@@ -1,25 +1,23 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Checkbox, Progress } from "antd";
-import { CheckOutlined, CheckCircleFilled, CloseOutlined, DownOutlined, InfoCircleOutlined, MinusOutlined, QuestionCircleOutlined, ReloadOutlined, RightOutlined } from "@ant-design/icons";
+import { CheckOutlined, CheckCircleFilled, CloseOutlined, DownOutlined, InfoCircleOutlined, MinusOutlined, QuestionCircleOutlined, ReloadOutlined, RightOutlined, RocketOutlined } from "@ant-design/icons";
 import { formatPlatformAgo } from "@radar/core";
 import { useGuide } from "./GuideContext";
+import { useSetupWizard } from "../setup/SetupContext";
 import type { Step } from "./steps";
+import { readJson, STORAGE_KEYS, writeJson } from "../workspace/storage";
 import "./guide.css";
 
 /** 每步默认列出的条数，多的折叠 */
 const ITEMS_SHOWN = 6;
 
 /** 浮窗位置（离页面区右边、上边多少像素），记在本机。默认在右上角，让开页面标题栏 */
-const POS_KEY = "ops:guide:pos";
+const POS_KEY = STORAGE_KEYS.guidePos;
 type Pos = { right: number; top: number };
 const DEFAULT_POS: Pos = { right: 12, top: 72 };
 function readPos(): Pos {
-  try {
-    const p = JSON.parse(localStorage.getItem(POS_KEY) ?? "null") as Pos | null;
-    return p && Number.isFinite(p.right) && Number.isFinite(p.top) ? p : DEFAULT_POS;
-  } catch {
-    return DEFAULT_POS;
-  }
+  const p = readJson<Pos | null>(POS_KEY, null);
+  return p && Number.isFinite(p.right) && Number.isFinite(p.top) ? p : DEFAULT_POS;
 }
 
 /**
@@ -28,6 +26,7 @@ function readPos(): Pos {
  */
 export function GuideDrawer({ orgName }: { orgName: string }) {
   const g = useGuide();
+  const setup = useSetupWizard();
   const [expanded, setExpanded] = useState<string>();
   const [all, setAll] = useState<Set<string>>(new Set());
   /** 用户拖到的位置；实际显示的位置（shown）在放不下时往里挪，收起后再回到这里 */
@@ -98,11 +97,7 @@ export function GuideDrawer({ orgName }: { orgName: string }) {
       if (!moved) return;
       dragged.current = true;
       setTimeout(() => (dragged.current = false));
-      try {
-        localStorage.setItem(POS_KEY, JSON.stringify(last));
-      } catch {
-        /* 记不住就只在本次生效 */
-      }
+      writeJson(POS_KEY, last);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -148,6 +143,18 @@ export function GuideDrawer({ orgName }: { orgName: string }) {
           </span>
         </div>
         {g.error && <div className="guide-error">检查失败：{g.error}</div>}
+        {setup && (
+          <Button
+            type="primary"
+            size="small"
+            block
+            icon={<RocketOutlined />}
+            style={{ marginTop: 8 }}
+            onClick={() => setup.openNew()}
+          >
+            一键自动配置新雷达（推荐）
+          </Button>
+        )}
       </div>
       <div className="guide-steps">
         {!steps.length && g.loading && <div className="muted small" style={{ padding: 16 }}>正在检查本机构的配置…</div>}

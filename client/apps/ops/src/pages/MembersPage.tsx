@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Input, Spin } from "antd";
+import { App, Button, Empty, Input } from "antd";
 import { PlusOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, UploadOutlined } from "@ant-design/icons";
 import { perfTimer } from "@radar/core";
 import { deleteMember, getAllBeds, getCodes, getMembers, type Bed, type MemberRow } from "../api/member";
 import ImportView from "../members/ImportView";
 import MemberDetail, { memberState, STATE_TEXT, type MemberState } from "../members/MemberDetail";
 import { BedDialog, CheckOutDialog, MemberFormDialog, SwapDialog, type MemberDicts } from "../members/dialogs";
-import { useGuide } from "../guide/GuideContext";
+import { useGuide, useGuideFocus } from "../guide/GuideContext";
 import { GuideEmpty } from "../guide/GuideEmpty";
 import { ModuleName } from "../workspace/ModuleName";
+import { MasterDetailLayout } from "../workspace/MasterDetailLayout";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
+import { checkPerm, PermButton } from "../workspace/Perm";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const byName = (a: string, b: string) => a.localeCompare(b, "zh-CN", { numeric: true });
@@ -44,8 +46,8 @@ export default function MembersPage() {
   const [bedDlg, setBedDlg] = useState<{ kind: "check-in" | "adjust"; member: MemberRow; current?: Bed }>();
   const [swapFor, setSwapFor] = useState<MemberRow>();
   const [outFor, setOutFor] = useState<MemberRow>();
+  const [scrollTarget, setScrollTarget] = useState<{ key: string; seq: number }>();
   const seq = useRef(0);
-  const listRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(
     async (quiet = false) => {
@@ -105,18 +107,28 @@ export default function MembersPage() {
   const sel = selId ? members.find((m) => m.id === selId) : undefined;
   const checkedIn = useMemo(() => members.filter((m) => bedOfMember.has(m.id)), [members, bedOfMember]);
 
+  // 默认选中第一位，删除当前选中项后自动回落到首位，避免右侧大片留白
+  useEffect(() => {
+    if ((!selId || !members.some((m) => m.id === selId)) && shown.length) setSelId(shown[0].id);
+  }, [selId, members, shown]);
+
   function pick(id: string) {
     setSelId(id);
-    requestAnimationFrame(() => listRef.current?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" }));
+    setScrollTarget((s) => ({ key: id, seq: (s?.seq ?? 0) + 1 }));
   }
 
-  function onKeyDown(e: React.KeyboardEvent) {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    e.preventDefault();
-    const i = shown.findIndex((m) => m.id === selId);
-    const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-    if (next) pick(next.id);
-  }
+  // 从 Ctrl+K 或引导跳过来：清筛选并定位长者
+  useGuideFocus("members", (f) => {
+    if (f.id) {
+      setImporting(false);
+      setFilter("all");
+      setQ("");
+      pick(f.id);
+    } else if (f.action === "add" && checkPerm("BASIC_INFO_MEMBER:add")) {
+      setImporting(false);
+      setForm({});
+    }
+  });
 
   const guide = useGuide();
   /** 写操作之后：静默重取长者和床位，快速开始清单跟着重新检查 */
@@ -155,25 +167,21 @@ export default function MembersPage() {
     );
 
   return (
-    <div className="workbench">
-      <section className="dev-list" onKeyDown={onKeyDown}>
-        <div className="dev-list-head">
-          <div className="dev-list-title">
-            <h1><ModuleName k="members" /></h1>
-            <span className="muted">
-              {members.length} 位 · {counts.in} 位入住
-            </span>
-            <Button type="text" icon={<ReloadOutlined />} onClick={() => load()} title="刷新" style={{ marginLeft: "auto" }} />
-          </div>
-          <div className="mem-actions">
-            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => setForm({})}>
-              新建
-            </Button>
-            <Button size="small" icon={<UploadOutlined />} onClick={() => setImporting(true)}>
-              批量导入
-            </Button>
-          </div>
-          <Input allowClear prefix={<SearchOutlined style={{ color: "#8A8FA8" }} />} placeholder="姓名 / 手机号 / 房间 / 床位" value={q} onChange={(e) => setQ(e.target.value)} />
+    <MasterDetailLayout
+      storageKey="ops:mem-list-width"
+      defaultWidth={340}
+      title={<ModuleName k="members" />}
+      subtitle={`${members.length} 位 · ${counts.in} 位入住`}
+      actions={
+        <>
+          <PermButton perm="BASIC_INFO_MEMBER:add" type="primary" size="small" icon={<PlusOutlined />} onClick={() => setForm({})} title="新建长者" />
+          <PermButton perm="BASIC_INFO_MEMBER:add" type="text" size="small" icon={<UploadOutlined />} onClick={() => setImporting(true)} title="批量导入" />
+          <Button type="text" size="small" icon={<ReloadOutlined />} onClick={() => load()} title="刷新" />
+        </>
+      }
+      controls={
+        <>
+          <Input allowClear prefix={<SearchOutlined style={{ color: "var(--rc-text-muted)" }} />} placeholder="姓名 / 手机号 / 房间 / 床位" value={q} onChange={(e) => setQ(e.target.value)} />
           <div className="seg">
             {FILTERS.map((f) => (
               <button key={f.key} className={f.key === filter ? "on" : ""} onClick={() => setFilter(f.key)}>
@@ -186,34 +194,36 @@ export default function MembersPage() {
               {lost} 位平台记着已入住、但床上没有他，点这里查看
             </button>
           )}
-        </div>
-        <div className="dev-rows" ref={listRef} tabIndex={0} role="listbox" aria-label="长者">
-          {loading && !members.length ? (
-            <Spin style={{ margin: 40 }} />
-          ) : shown.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的长者" />
-          ) : (
-            shown.map((m) => {
-              const b = bedOfMember.get(m.id);
-              const s = states.get(m.id)!;
-              return (
-                <div key={m.id} data-id={m.id} role="option" aria-selected={m.id === selId} className={`dev-row${m.id === selId ? " on" : ""}`} onClick={() => pick(m.id)}>
-                  <span className="dev-row-main">
-                    <b>{m.realName}</b>
-                    <small>{[m.gender ? GENDER[m.gender] : undefined, m.age ? `${m.age} 岁` : undefined, m.phoneNumber].filter(Boolean).join(" · ")}</small>
-                  </span>
-                  <span className={`dev-row-last${s === "in" ? "" : " off"}${s === "lost" ? " err-text" : ""}`}>{b ? `${b.roomName} › ${b.bedName}` : STATE_TEXT[s]}</span>
-                </div>
-              );
-            })
-          )}
-        </div>
-        <div className="dev-list-foot muted">
-          显示 {shown.length} / {members.length} · ↑↓ 切换
-        </div>
-      </section>
-      <section className="dev-detail">
-        {!loading && !members.length ? (
+        </>
+      }
+      listAriaLabel="长者"
+      loading={loading && !members.length}
+      empty={shown.length === 0}
+      emptyDescription="没有符合条件的长者"
+      scrollToKey={scrollTarget}
+      navKeys={shown.map((m) => m.id)}
+      selectedKey={selId}
+      onSelectKey={pick}
+      footer={`显示 ${shown.length} / ${members.length} · ↑↓ 切换`}
+      virtual={{
+        items: shown,
+        getKey: (m) => m.id,
+        renderItem: (m) => {
+          const b = bedOfMember.get(m.id);
+          const s = states.get(m.id)!;
+          return (
+            <div key={m.id} data-id={m.id} role="option" aria-selected={m.id === selId} className={`dev-row${m.id === selId ? " on" : ""}`} onClick={() => pick(m.id)}>
+              <span className="dev-row-main">
+                <b>{m.realName}</b>
+                <small>{[m.gender ? GENDER[m.gender] : undefined, m.age ? `${m.age} 岁` : undefined, m.phoneNumber].filter(Boolean).join(" · ")}</small>
+              </span>
+              <span className={`dev-row-last${s === "in" ? "" : " off"}${s === "lost" ? " err-text" : ""}`}>{b ? `${b.roomName} › ${b.bedName}` : STATE_TEXT[s]}</span>
+            </div>
+          );
+        },
+      }}
+      detail={
+        !loading && !members.length ? (
           <GuideEmpty
             icon={<TeamOutlined />}
             title="录入第一位长者"
@@ -221,12 +231,12 @@ export default function MembersPage() {
             need="spaces"
             needText="楼宇里还没有床位，建议先建楼宇"
           >
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setForm({})}>
+            <PermButton perm="BASIC_INFO_MEMBER:add" type="primary" icon={<PlusOutlined />} onClick={() => setForm({})}>
               新建长者
-            </Button>
-            <Button icon={<UploadOutlined />} onClick={() => setImporting(true)}>
+            </PermButton>
+            <PermButton perm="BASIC_INFO_MEMBER:add" icon={<UploadOutlined />} onClick={() => setImporting(true)}>
               批量导入
-            </Button>
+            </PermButton>
           </GuideEmpty>
         ) : sel ? (
           <MemberDetail
@@ -244,49 +254,52 @@ export default function MembersPage() {
           />
         ) : (
           <Empty style={{ marginTop: 120 }} description="选择左侧的长者" />
-        )}
-      </section>
-
-      <MemberFormDialog
-        open={!!form}
-        memberId={form?.memberId}
-        beds={beds}
-        dicts={dicts}
-        onClose={() => setForm(undefined)}
-        onSaved={(id) => {
-          setForm(undefined);
-          setSelId(id);
-          refresh();
-        }}
-      />
-      <BedDialog
-        target={bedDlg}
-        beds={beds}
-        onClose={() => setBedDlg(undefined)}
-        onDone={() => {
-          setBedDlg(undefined);
-          refresh();
-        }}
-      />
-      <SwapDialog
-        member={swapFor}
-        others={checkedIn}
-        bedOf={bedOf}
-        onClose={() => setSwapFor(undefined)}
-        onDone={() => {
-          setSwapFor(undefined);
-          refresh();
-        }}
-      />
-      <CheckOutDialog
-        member={outFor}
-        bed={outFor && bedOf(outFor.id)}
-        onClose={() => setOutFor(undefined)}
-        onDone={() => {
-          setOutFor(undefined);
-          refresh();
-        }}
-      />
-    </div>
+        )
+      }
+      extra={
+        <>
+          <MemberFormDialog
+            open={!!form}
+            memberId={form?.memberId}
+            beds={beds}
+            dicts={dicts}
+            onClose={() => setForm(undefined)}
+            onSaved={(id) => {
+              setForm(undefined);
+              setSelId(id);
+              refresh();
+            }}
+          />
+          <BedDialog
+            target={bedDlg}
+            beds={beds}
+            onClose={() => setBedDlg(undefined)}
+            onDone={() => {
+              setBedDlg(undefined);
+              refresh();
+            }}
+          />
+          <SwapDialog
+            member={swapFor}
+            others={checkedIn}
+            bedOf={bedOf}
+            onClose={() => setSwapFor(undefined)}
+            onDone={() => {
+              setSwapFor(undefined);
+              refresh();
+            }}
+          />
+          <CheckOutDialog
+            member={outFor}
+            bed={outFor && bedOf(outFor.id)}
+            onClose={() => setOutFor(undefined)}
+            onDone={() => {
+              setOutFor(undefined);
+              refresh();
+            }}
+          />
+        </>
+      }
+    />
   );
 }

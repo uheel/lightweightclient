@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Input, Spin } from "antd";
+import { App, Button, Empty, Input } from "antd";
 import { DeleteOutlined, EditOutlined, PlusOutlined, ProfileOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
-import { hasPermission, perfTimer, session } from "@radar/core";
+import { perfTimer, session } from "@radar/core";
 import { getGaitMembers, getSegmentMembers, type GaitMember, type SegmentMember } from "../api/gait";
 import { deleteMember, getAllBeds, getCodes, type Bed } from "../api/member";
 import { Assessment } from "../gait/Assessment";
@@ -9,6 +9,8 @@ import "../gait/gait.css";
 import { MemberFormDialog, type MemberDicts } from "../members/dialogs";
 import { moduleAllowed } from "../workspace/modules";
 import { ModuleName } from "../workspace/ModuleName";
+import { MasterDetailLayout } from "../workspace/MasterDetailLayout";
+import { PermButton } from "../workspace/Perm";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
 import type { RecordFocus } from "./GaitRecordsPage";
 
@@ -23,7 +25,6 @@ const REFRESH_ON: Topic[] = ["member", "gait"];
 export default function GaitUsersPage({ onOpenRecords }: { onOpenRecords: (f: Omit<RecordFocus, "seq">) => void }) {
   const { message, modal } = App.useApp();
   const s = session.get();
-  const can = (a: "add" | "update" | "delete") => !!s && hasPermission(s, `GAIT_MEMBER_USER:${a}`);
   const [members, setMembers] = useState<GaitMember[]>([]);
   const [stats, setStats] = useState<Map<string, SegmentMember>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -81,6 +82,11 @@ export default function GaitUsersPage({ onOpenRecords }: { onOpenRecords: (f: Om
   const sel = members.find((m) => m.id === selId);
   const st = sel && stats.get(sel.id);
 
+  // 默认选中第一位，避免首进右侧留白
+  useEffect(() => {
+    if ((!selId || !members.some((m) => m.id === selId)) && shown.length) setSelId(shown[0].id);
+  }, [selId, members, shown]);
+
   function askDelete(m: GaitMember) {
     modal.confirm({
       title: `把"${m.realName}"从本机构删除？`,
@@ -101,49 +107,44 @@ export default function GaitUsersPage({ onOpenRecords }: { onOpenRecords: (f: Om
   }
 
   return (
-    <div className="workbench">
-      <section className="dev-list">
-        <div className="dev-list-head">
-          <div className="dev-list-title">
-            <h1>
-              <ModuleName k="gaitUsers" />
-            </h1>
-            <span className="muted">
-              {members.length} 人 · {collected} 人有采集
-            </span>
-            <span style={{ flex: 1 }} />
-            <Button type="text" icon={<ReloadOutlined />} loading={loading} onClick={() => load()} title="刷新" />
-            {can("add") && <Button type="text" icon={<PlusOutlined />} onClick={() => openForm()} title="新建用户" />}
-          </div>
-          <Input allowClear prefix={<SearchOutlined style={{ color: "#8A8FA8" }} />} placeholder="姓名 / 手机号" value={q} onChange={(e) => setQ(e.target.value)} />
-        </div>
-        <div className="dev-rows" role="listbox" aria-label="步态用户">
-          {loading && !members.length ? (
-            <Spin style={{ margin: 40 }} />
-          ) : !shown.length ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={members.length ? "没有符合条件的用户" : "还没有用户"} />
-          ) : (
-            shown.map((m) => {
-              const n = stats.get(m.id)?.segmentCount ?? 0;
-              return (
-                <div key={m.id} role="option" aria-selected={m.id === selId} className={`dev-row${m.id === selId ? " on" : ""}`} onClick={() => setSelId(m.id)}>
-                  <span className="dev-row-main">
-                    <b>{m.realName}</b>
-                    <small>{[m.gender ? GENDER[m.gender] : undefined, m.age ? `${m.age} 岁` : undefined, m.phoneNumber].filter(Boolean).join(" · ")}</small>
-                  </span>
-                  <span className={`dev-row-last${n ? "" : " off"}`}>{n ? `${n} 条` : "没有采集"}</span>
-                </div>
-              );
-            })
-          )}
-        </div>
-        <div className="dev-list-foot muted">
-          显示 {shown.length} / {members.length}
-        </div>
-      </section>
-
-      <section className="dev-detail">
-        {sel ? (
+    <MasterDetailLayout
+      storageKey="ops:gait-user-list-width"
+      defaultWidth={340}
+      title={<ModuleName k="gaitUsers" />}
+      subtitle={`${members.length} 人 · ${collected} 人有采集`}
+      actions={
+        <>
+          <PermButton perm="GAIT_MEMBER_USER:add" type="primary" size="small" icon={<PlusOutlined />} onClick={() => openForm()} title="新建用户" />
+          <Button type="text" size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => load()} title="刷新" />
+        </>
+      }
+      controls={<Input allowClear prefix={<SearchOutlined style={{ color: "var(--rc-text-muted)" }} />} placeholder="姓名 / 手机号" value={q} onChange={(e) => setQ(e.target.value)} />}
+      listAriaLabel="步态用户"
+      loading={loading && !members.length}
+      empty={!shown.length}
+      emptyDescription={members.length ? "没有符合条件的用户" : "还没有用户"}
+      navKeys={shown.map((m) => m.id)}
+      selectedKey={selId}
+      onSelectKey={setSelId}
+      footer={`显示 ${shown.length} / ${members.length} · ↑↓ 切换`}
+      virtual={{
+        items: shown,
+        getKey: (m) => m.id,
+        renderItem: (m) => {
+          const n = stats.get(m.id)?.segmentCount ?? 0;
+          return (
+            <div key={m.id} data-id={m.id} role="option" aria-selected={m.id === selId} className={`dev-row${m.id === selId ? " on" : ""}`} onClick={() => setSelId(m.id)}>
+              <span className="dev-row-main">
+                <b>{m.realName}</b>
+                <small>{[m.gender ? GENDER[m.gender] : undefined, m.age ? `${m.age} 岁` : undefined, m.phoneNumber].filter(Boolean).join(" · ")}</small>
+              </span>
+              <span className={`dev-row-last${n ? "" : " off"}`}>{n ? `${n} 条` : "没有采集"}</span>
+            </div>
+          );
+        },
+      }}
+      detail={
+        sel ? (
           <div className="detail gait-detail" key={sel.id}>
             <div className="detail-head">
               <div className="detail-title">
@@ -154,12 +155,10 @@ export default function GaitUsersPage({ onOpenRecords }: { onOpenRecords: (f: Om
                     采集记录
                   </Button>
                 )}
-                {can("update") && (
-                  <Button icon={<EditOutlined />} onClick={() => openForm(sel.id)}>
-                    修改
-                  </Button>
-                )}
-                {can("delete") && <Button danger icon={<DeleteOutlined />} onClick={() => askDelete(sel)} title="删除用户" />}
+                <PermButton perm="GAIT_MEMBER_USER:update" icon={<EditOutlined />} onClick={() => openForm(sel.id)}>
+                  修改
+                </PermButton>
+                <PermButton perm="GAIT_MEMBER_USER:delete" danger icon={<DeleteOutlined />} onClick={() => askDelete(sel)} title="删除用户" />
               </div>
             </div>
             <div className="ops-card" style={{ margin: "12px 0" }}>
@@ -179,22 +178,23 @@ export default function GaitUsersPage({ onOpenRecords }: { onOpenRecords: (f: Om
           </div>
         ) : (
           <Empty style={{ marginTop: 120 }} description="选择左侧的用户" />
-        )}
-      </section>
-
-      <MemberFormDialog
-        open={!!form}
-        memberId={form?.memberId}
-        beds={beds}
-        dicts={dicts}
-        onClose={() => setForm(undefined)}
-        onSaved={(id) => {
-          setForm(undefined);
-          setSelId(id);
-          refresh();
-        }}
-      />
-    </div>
+        )
+      }
+      extra={
+        <MemberFormDialog
+          open={!!form}
+          memberId={form?.memberId}
+          beds={beds}
+          dicts={dicts}
+          onClose={() => setForm(undefined)}
+          onSaved={(id) => {
+            setForm(undefined);
+            setSelId(id);
+            refresh();
+          }}
+        />
+      }
+    />
   );
 }
 

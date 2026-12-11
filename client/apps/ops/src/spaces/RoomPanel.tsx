@@ -8,6 +8,7 @@ import RoomPlan from "../rooms/RoomPlan";
 import DecorDialog from "../rooms/furniture/DecorDialog";
 import { isDecor } from "../rooms/furniture/catalog";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
+import { PermButton, usePerm } from "../workspace/Perm";
 import EditableText from "./EditableText";
 
 const occupied = (b: BedRow) => b.bedStatus === 2 || !!b.realName;
@@ -56,6 +57,9 @@ export default function RoomPanel({
   const [w, setW] = useState(room.roomWidth ?? 4);
   const [l, setL] = useState(room.roomLong ?? 4);
   const [busy, setBusy] = useState<string>();
+  const { allowed: canEditRoom } = usePerm("BASIC_INFO_ROOM:update");
+  const { allowed: canDelBed } = usePerm("BASIC_INFO_BED:delete");
+  const { allowed: canBindBed } = usePerm(["BASIC_INFO_BED:update", "DEVICE_RADAR_MANAGE:update"]);
   useEffect(() => {
     setW(room.roomWidth ?? 4);
     setL(room.roomLong ?? 4);
@@ -101,14 +105,14 @@ export default function RoomPanel({
       <h3>尺寸</h3>
       <Space size={6} wrap>
         宽
-        <InputNumber size="small" min={1} max={50} step={0.1} value={w} onChange={(v) => v !== null && setW(v)} style={{ width: 72 }} />
+        <InputNumber size="small" min={1} max={50} step={0.1} disabled={!canEditRoom} value={w} onChange={(v) => v !== null && setW(v)} style={{ width: 72 }} />
         长
-        <InputNumber size="small" min={1} max={50} step={0.1} value={l} onChange={(v) => v !== null && setL(v)} style={{ width: 72 }} />
+        <InputNumber size="small" min={1} max={50} step={0.1} disabled={!canEditRoom} value={l} onChange={(v) => v !== null && setL(v)} style={{ width: 72 }} />
         <span className="muted small">米</span>
         {sizeChanged && (
-          <Button size="small" type="primary" loading={busy === "size"} onClick={wrap("size", () => onResize(w, l))}>
+          <PermButton perm="BASIC_INFO_ROOM:update" size="small" type="primary" loading={busy === "size"} onClick={wrap("size", () => onResize(w, l))}>
             保存
-          </Button>
+          </PermButton>
         )}
       </Space>
       <div className="muted small space-hint">只改房间外框，里面的家具和区域位置不动</div>
@@ -116,7 +120,7 @@ export default function RoomPanel({
       <h3>
         装修 {design && <span className="muted">{furnitureCount ? `${furnitureCount} 件家具` : "还没摆家具"}</span>}
       </h3>
-      <button type="button" className="space-decor" onClick={() => setDecor(true)} title="打开装修，在房间里摆床、沙发、马桶等家具">
+      <button type="button" className="space-decor" disabled={!canEditRoom} onClick={() => canEditRoom && setDecor(true)} title={canEditRoom ? "打开装修，在房间里摆床、沙发、马桶等家具" : "当前账号无房间编辑权限"}>
         {design ? (
           <RoomPlan
             design={design}
@@ -128,9 +132,9 @@ export default function RoomPanel({
           <span className="muted small">{design === null ? "房间布置读不到" : "加载中…"}</span>
         )}
       </button>
-      <Button size="small" icon={<FormatPainterOutlined />} onClick={() => setDecor(true)}>
+      <PermButton perm="BASIC_INFO_ROOM:update" size="small" icon={<FormatPainterOutlined />} onClick={() => setDecor(true)}>
         装修
-      </Button>
+      </PermButton>
       {decor && <DecorDialog room={room} design={design ?? undefined} onClose={() => setDecor(false)} onSaved={setDesign} />}
 
       <h3>
@@ -148,9 +152,9 @@ export default function RoomPanel({
                 {occupied(b) ? (
                   <span className="space-who">{b.realName ?? "已入住"}</span>
                 ) : (
-                  <Button type="link" size="small" className="space-checkin" onClick={() => onCheckIn(b)}>
+                  <PermButton perm={["BASIC_INFO_MEMBER:update", "BASIC_INFO_MEMBER:bed-adjust"]} type="link" size="small" className="space-checkin" onClick={() => onCheckIn(b)}>
                     入住
-                  </Button>
+                  </PermButton>
                 )}
                 {occupied(b) ? (
                   <Tooltip title="有人入住，先办理退住再删">
@@ -162,9 +166,10 @@ export default function RoomPanel({
                     description={b.deviceCount ? `会解绑 ${b.deviceCount} 台设备` : undefined}
                     okText="删除"
                     okButtonProps={{ danger: true }}
+                    disabled={!canDelBed}
                     onConfirm={() => onDeleteBed(b)}
                   >
-                    <Button type="text" size="small" icon={<DeleteOutlined />} title="删除床位" />
+                    <PermButton perm="BASIC_INFO_BED:delete" type="text" size="small" icon={<DeleteOutlined />} title="删除床位" />
                   </Popconfirm>
                 )}
               </div>
@@ -172,9 +177,11 @@ export default function RoomPanel({
                 {onBed.map((d) => (
                   <span key={d.deviceId} className="space-bed-dev">
                     {d.deviceName || d.sn}
-                    <Popconfirm title={`从床位上解绑"${d.deviceName || d.sn}"？`} description="设备仍留在这个房间" okText="解绑" onConfirm={() => onUnbindBedDevice(b, d)}>
-                      <DisconnectOutlined className="space-bed-x" title="从床位解绑" />
-                    </Popconfirm>
+                    {canBindBed && (
+                      <Popconfirm title={`从床位上解绑"${d.deviceName || d.sn}"？`} description="设备仍留在这个房间" okText="解绑" onConfirm={() => onUnbindBedDevice(b, d)}>
+                        <DisconnectOutlined className="space-bed-x" title="从床位解绑" />
+                      </Popconfirm>
+                    )}
                   </span>
                 ))}
                 {onBed.length === 0 &&
@@ -185,6 +192,7 @@ export default function RoomPanel({
                       className="space-bed-pick"
                       placeholder="+ 绑床位设备"
                       value={null}
+                      disabled={!canBindBed}
                       loading={busy === `dev-${b.id}`}
                       popupMatchSelectWidth={false}
                       onChange={(v: string) => v && wrap(`dev-${b.id}`, () => onBindBedDevice(b, v))()}
@@ -199,13 +207,13 @@ export default function RoomPanel({
         })}
       </ul>
       <Space size={6} wrap>
-        <Button size="small" icon={<PlusOutlined />} loading={busy === "bed"} onClick={wrap("bed", onAddBed)}>
+        <PermButton perm="BASIC_INFO_BED:add" size="small" icon={<PlusOutlined />} loading={busy === "bed"} onClick={wrap("bed", onAddBed)}>
           加一张床
-        </Button>
+        </PermButton>
         {onBatchDeleteBeds && beds.filter((b) => !occupied(b)).length >= 2 && (
-          <Button size="small" danger icon={<DeleteOutlined />} onClick={onBatchDeleteBeds}>
+          <PermButton perm="BASIC_INFO_BED:delete" size="small" danger icon={<DeleteOutlined />} onClick={onBatchDeleteBeds}>
             批量删空床
-          </Button>
+          </PermButton>
         )}
       </Space>
 
@@ -227,9 +235,9 @@ export default function RoomPanel({
       )}
 
       <div className="grow" />
-      <Button danger icon={<DeleteOutlined />} onClick={onDelete} className="space-panel-del">
+      <PermButton perm="BASIC_INFO_ROOM:delete" danger icon={<DeleteOutlined />} onClick={onDelete} className="space-panel-del">
         删除房间
-      </Button>
+      </PermButton>
     </aside>
   );
 }

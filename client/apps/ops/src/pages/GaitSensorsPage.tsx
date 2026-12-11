@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Empty, Form, Input, InputNumber, Modal, Select, Spin, Table, Tabs, Tag } from "antd";
+import { App, Button, Empty, Form, Input, InputNumber, Modal, Select, Table, Tabs, Tag } from "antd";
 import { DeleteOutlined, DisconnectOutlined, EditOutlined, LinkOutlined, PlusOutlined, ProfileOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { hasPermission, perfTimer, platformNow, session } from "@radar/core";
 import {
@@ -24,6 +24,8 @@ import { sensorLink, SENSOR_LINK_TEXT, type SensorLink } from "../gait/reportMod
 import "../gait/gait.css";
 import { moduleAllowed } from "../workspace/modules";
 import { ModuleName } from "../workspace/ModuleName";
+import { MasterDetailLayout } from "../workspace/MasterDetailLayout";
+import { PermButton } from "../workspace/Perm";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
 import type { RecordFocus } from "./GaitRecordsPage";
 
@@ -108,6 +110,11 @@ export default function GaitSensorsPage({ onOpenRecords }: { onOpenRecords: (f: 
 
   const sel = list.find((d) => d.id === selId);
 
+  // 默认选中第一台，避免首进右侧留白
+  useEffect(() => {
+    if ((!selId || !list.some((d) => d.id === selId)) && shown.length) setSelId(shown[0].id);
+  }, [selId, list, shown]);
+
   function askDelete(d: GaitSensor) {
     modal.confirm({
       title: `删除传感器"${d.deviceName}"？`,
@@ -144,21 +151,20 @@ export default function GaitSensorsPage({ onOpenRecords }: { onOpenRecords: (f: 
   }
 
   return (
-    <div className="workbench">
-      <section className="dev-list">
-        <div className="dev-list-head">
-          <div className="dev-list-title">
-            <h1>
-              <ModuleName k="gaitSensors" />
-            </h1>
-            <span className="muted">
-              {list.length} 台 · {counts.online} 在线
-            </span>
-            <span style={{ flex: 1 }} />
-            <Button type="text" icon={<ReloadOutlined />} loading={loading} onClick={() => load()} title="刷新" />
-            {can("add") && <Button type="text" icon={<PlusOutlined />} onClick={() => setForm({})} title="添加传感器" />}
-          </div>
-          <Input allowClear prefix={<SearchOutlined style={{ color: "#8A8FA8" }} />} placeholder="名称 / SN / 用户 / 机构" value={q} onChange={(e) => setQ(e.target.value)} />
+    <MasterDetailLayout
+      storageKey="ops:gait-sensor-list-width"
+      defaultWidth={340}
+      title={<ModuleName k="gaitSensors" />}
+      subtitle={`${list.length} 台 · ${counts.online} 在线`}
+      actions={
+        <>
+          <PermButton perm="GAIT_SENSOR:add" type="primary" size="small" icon={<PlusOutlined />} onClick={() => setForm({})} title="添加传感器" />
+          <Button type="text" size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => load()} title="刷新" />
+        </>
+      }
+      controls={
+        <>
+          <Input allowClear prefix={<SearchOutlined style={{ color: "var(--rc-text-muted)" }} />} placeholder="名称 / SN / 用户 / 机构" value={q} onChange={(e) => setQ(e.target.value)} />
           <div className="seg">
             {FILTERS.map((f) => (
               <button key={f.key} className={f.key === filter ? "on" : ""} onClick={() => setFilter(f.key)}>
@@ -166,41 +172,40 @@ export default function GaitSensorsPage({ onOpenRecords }: { onOpenRecords: (f: 
               </button>
             ))}
           </div>
-        </div>
-        <div className="dev-rows" role="listbox" aria-label="步态传感器">
-          {loading && !list.length ? (
-            <Spin style={{ margin: 40 }} />
-          ) : !shown.length ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={list.length ? "没有符合条件的传感器" : "这个机构还没有步态传感器"} />
-          ) : (
-            shown.map((d) => {
-              const l = links.get(d.id)!;
-              return (
-                <div key={d.id} role="option" aria-selected={d.id === selId} className={`dev-row${d.id === selId ? " on" : ""}`} onClick={() => setSelId(d.id)}>
-                  <i className={`dot ${LINK_DOT[l]}`} title={SENSOR_LINK_TEXT[l]} />
-                  <span className="dev-row-main">
-                    <b>{d.deviceName}</b>
-                    <small>{[d.realName ?? "未绑定用户", crossOrg && d.orgName, d.sn].filter(Boolean).join(" · ")}</small>
-                  </span>
-                  <span className={`dev-row-last${d.battery != null && d.battery < 20 ? " err-text" : l === "online" ? "" : " off"}`}>{d.battery != null ? `${d.battery}%` : ""}</span>
-                </div>
-              );
-            })
-          )}
-        </div>
-        <div className="dev-list-foot muted">
-          显示 {shown.length} / {list.length}
-        </div>
-      </section>
-
-      <section className="dev-detail">
-        {sel ? (
+        </>
+      }
+      listAriaLabel="步态传感器"
+      loading={loading && !list.length}
+      empty={!shown.length}
+      emptyDescription={list.length ? "没有符合条件的传感器" : "这个机构还没有步态传感器"}
+      navKeys={shown.map((d) => d.id)}
+      selectedKey={selId}
+      onSelectKey={setSelId}
+      footer={`显示 ${shown.length} / ${list.length} · ↑↓ 切换`}
+      virtual={{
+        items: shown,
+        getKey: (d) => d.id,
+        renderItem: (d) => {
+          const l = links.get(d.id)!;
+          return (
+            <div key={d.id} data-id={d.id} role="option" aria-selected={d.id === selId} className={`dev-row${d.id === selId ? " on" : ""}`} onClick={() => setSelId(d.id)}>
+              <i className={`dot ${LINK_DOT[l]}`} title={SENSOR_LINK_TEXT[l]} />
+              <span className="dev-row-main">
+                <b>{d.deviceName}</b>
+                <small>{[d.realName ?? "未绑定用户", crossOrg && d.orgName, d.sn].filter(Boolean).join(" · ")}</small>
+              </span>
+              <span className={`dev-row-last${d.battery != null && d.battery < 20 ? " err-text" : l === "online" ? "" : " off"}`}>{d.battery != null ? `${d.battery}%` : ""}</span>
+            </div>
+          );
+        },
+      }}
+      detail={
+        sel ? (
           <SensorDetail
             key={sel.id}
             d={sel}
             link={links.get(sel.id)!}
             canEdit={can("update")}
-            canDelete={can("delete")}
             canRecords={moduleAllowed(s, "gaitRecords")}
             onEdit={() => setForm(sel)}
             onDelete={() => askDelete(sel)}
@@ -210,26 +215,29 @@ export default function GaitSensorsPage({ onOpenRecords }: { onOpenRecords: (f: 
           />
         ) : (
           <Empty style={{ marginTop: 120 }} description="选择左侧的传感器" />
-        )}
-      </section>
-
-      <SensorDialog
-        value={form}
-        onClose={() => setForm(undefined)}
-        onSaved={() => {
-          setForm(undefined);
-          refresh();
-        }}
-      />
-      <BindDialog
-        sensor={binding}
-        onClose={() => setBinding(undefined)}
-        onDone={() => {
-          setBinding(undefined);
-          refresh();
-        }}
-      />
-    </div>
+        )
+      }
+      extra={
+        <>
+          <SensorDialog
+            value={form}
+            onClose={() => setForm(undefined)}
+            onSaved={() => {
+              setForm(undefined);
+              refresh();
+            }}
+          />
+          <BindDialog
+            sensor={binding}
+            onClose={() => setBinding(undefined)}
+            onDone={() => {
+              setBinding(undefined);
+              refresh();
+            }}
+          />
+        </>
+      }
+    />
   );
 }
 
@@ -237,7 +245,6 @@ function SensorDetail({
   d,
   link,
   canEdit,
-  canDelete,
   canRecords,
   onEdit,
   onDelete,
@@ -248,7 +255,6 @@ function SensorDetail({
   d: GaitSensor;
   link: SensorLink;
   canEdit: boolean;
-  canDelete: boolean;
   canRecords: boolean;
   onEdit: () => void;
   onDelete: () => void;
@@ -285,12 +291,10 @@ function SensorDetail({
               采集记录
             </Button>
           )}
-          {canEdit && (
-            <Button icon={<EditOutlined />} onClick={onEdit}>
-              修改
-            </Button>
-          )}
-          {canDelete && <Button danger icon={<DeleteOutlined />} onClick={onDelete} title="删除传感器" />}
+          <PermButton perm="GAIT_SENSOR:update" icon={<EditOutlined />} onClick={onEdit}>
+            修改
+          </PermButton>
+          <PermButton perm="GAIT_SENSOR:delete" danger icon={<DeleteOutlined />} onClick={onDelete} title="删除传感器" />
         </div>
         <div className="detail-sub">
           <span>SN {d.sn}</span>

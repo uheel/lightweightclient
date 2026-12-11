@@ -80,16 +80,16 @@ export function AppShell<K extends string>({
   return (
     <div className="shell">
       <header className="shell-header" data-tauri-drag-region>
-        <div className="shell-brand" data-tauri-drag-region>
+        <div className="shell-brand" title={appName} data-tauri-drag-region>
           {logo ?? <img src="/logo.svg" alt="" width={24} height={24} />}
-          {appName}
+          <span className="shell-brand-name">{appName}</span>
         </div>
         {org}
         {tabs ?? <span style={{ flex: 1, alignSelf: "stretch" }} data-tauri-drag-region />}
         {actions}
-        <span className="shell-live" title={live.title}>
+        <span className="shell-live" title={live.title ? `${live.text} · ${live.title}` : live.text}>
           <i style={{ background: live.color }} />
-          {live.text}
+          <span className="shell-live-text">{live.text}</span>
         </span>
         <Dropdown menu={{ items: menu }}>
           <span className="shell-user" title={updater.hasUpdate ? "有新版本可以更新" : undefined}>

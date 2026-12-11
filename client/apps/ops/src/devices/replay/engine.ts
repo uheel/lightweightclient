@@ -10,14 +10,18 @@ import {
   interpAt,
   linked,
   lowerBound,
+  POSTURES,
   postureSegAt,
   sleepAt,
   SLEEP_STATES,
   stateDisplay,
   trackStateAt,
+  type Mark,
+  type PostureSeg,
   type ReplayData,
   type RoomDetail,
   type RoomEl,
+  type SleepStatus,
 } from "./data";
 
 /**
@@ -55,6 +59,9 @@ export interface ReplayCallbacks {
   onPlaying: (playing: boolean) => void;
   onView: (spanText: string) => void;
 }
+
+/** 时间线状态筛选键：p:<姿态码> 或 s:<睡眠状态码> */
+export type StateKey = `p:${number}` | `s:${SleepStatus}`;
 
 const TICK_STEPS = [1e3, 2e3, 5e3, 1e4, 15e3, 3e4, 6e4, 12e4, 3e5, 6e5, 9e5, 18e5, 36e5, 72e5, 108e5, 216e5, 432e5, 864e5];
 const TL = { GUTTER: 112, RIGHT: 12, OV_Y: 4, OV_H: 10, AXIS_Y: 18, AXIS_H: 30, DENS_H: 18, LANE_H: 16, LANE_GAP: 4, EV_H: 14 };
@@ -119,6 +126,7 @@ export function fmtSpan(ms: number) {
 export class ReplayEngine {
   detail: RoomDetail | null = null;
   private radars: string[] | null = null;
+  private stateFilter: ReadonlySet<StateKey> | null = null;
   data: ReplayData | null = null;
   q0: number;
   q1: number;
@@ -200,6 +208,37 @@ export class ReplayEngine {
   setRadars(sns: string[] | null) {
     this.radars = sns;
     this.drawRoomBase();
+  }
+
+  /** 时间线按姿态 / 睡眠状态筛选；空集合或 null = 显示全部 */
+  setStateFilter(states: ReadonlySet<StateKey> | null) {
+    this.stateFilter = states && states.size ? new Set(states) : null;
+    this.drawTimelineBase();
+    if (this.hover) this.showTip(this.hover.x, this.hover.y);
+  }
+
+  private matchesPosture(seg: PostureSeg): boolean {
+    if (!this.stateFilter) return true;
+    if (seg.p === 6 && seg.sleep) return this.stateFilter.has(`s:${seg.sleep}`);
+    return this.stateFilter.has(`p:${seg.p}`);
+  }
+
+  private matchesSleep(status: SleepStatus): boolean {
+    if (!this.stateFilter) return true;
+    return this.stateFilter.has(`s:${status}`);
+  }
+
+  private matchesMark(m: Mark): boolean {
+    if (!this.stateFilter) return true;
+    if (m.posture != null) return this.stateFilter.has(`p:${m.posture}`);
+    if (m.source === "alert") {
+      for (const k of this.stateFilter) {
+        if (!k.startsWith("p:")) continue;
+        const txt = POSTURES[Number(k.slice(2))]?.text;
+        if (txt && m.text.includes(txt)) return true;
+      }
+    }
+    return false;
   }
 
   setData(data: ReplayData, q0: number, q1: number) {
@@ -591,7 +630,7 @@ export class ReplayEngine {
       { passive: false },
     );
     this.listen(stage, "pointerdown", (e) => {
-      if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+      if (e.button !== 0 || (e.target as HTMLElement).closest("button, .rp-legend")) return;
       stage.setPointerCapture(e.pointerId);
       stage.classList.add("panning");
       let lx = e.clientX;
@@ -681,23 +720,28 @@ export class ReplayEngine {
     if (!d) return;
     let a = Infinity;
     let b = -Infinity;
-    if (d.allTs.length) {
+    if (!this.stateFilter && d.allTs.length) {
       a = d.allTs[0];
       b = d.allTs[d.allTs.length - 1];
     }
-    for (const tr of d.tracks)
-      if (tr.postures.length) {
-        a = Math.min(a, tr.postures[0].s);
-        b = Math.max(b, tr.postures[tr.postures.length - 1].e);
+    for (const tr of d.tracks) {
+      for (const seg of tr.postures) {
+        if (!this.matchesPosture(seg)) continue;
+        if (seg.s < a) a = seg.s;
+        if (seg.e > b) b = seg.e;
       }
-    for (const sl of d.sleepLanes)
-      if (sl.segments.length) {
-        a = Math.min(a, sl.segments[0].s);
-        b = Math.max(b, sl.segments[sl.segments.length - 1].e);
+    }
+    for (const sl of d.sleepLanes) {
+      for (const seg of sl.segments) {
+        if (!this.matchesSleep(seg.status)) continue;
+        if (seg.s < a) a = seg.s;
+        if (seg.e > b) b = seg.e;
       }
-    if (d.marks.length) {
-      a = Math.min(a, d.marks[0].t);
-      b = Math.max(b, d.marks[d.marks.length - 1].t);
+    }
+    for (const m of d.marks) {
+      if (!this.matchesMark(m)) continue;
+      if (m.t < a) a = m.t;
+      if (m.t > b) b = m.t;
     }
     if (!isFinite(a)) return this.setView(this.q0, this.q1);
     const padMs = Math.max(30000, (b - a) * 0.03);
@@ -730,7 +774,36 @@ export class ReplayEngine {
     // 全局导航条
     ctx.fillStyle = this.C.lane;
     ctx.fillRect(TL.GUTTER, TL.OV_Y, pw, TL.OV_H);
-    if (d?.allTs.length) {
+    if (this.stateFilter && d) {
+      for (const alarmPass of [false, true]) {
+        for (const tr of d.tracks) {
+          for (const seg of tr.postures) {
+            if (seg.e < this.q0 || seg.s > this.q1 || !this.matchesPosture(seg)) continue;
+            const pdef = stateDisplay(seg.p, seg.sleep);
+            if (!!pdef?.alarm !== alarmPass) continue;
+            const x0 = Math.max(TL.GUTTER, this.xOv(seg.s));
+            const x1 = Math.min(TL.GUTTER + pw, this.xOv(seg.e));
+            const w = Math.min(TL.GUTTER + pw - x0, Math.max(alarmPass ? 2.5 : 1.5, x1 - x0));
+            if (w > 0) {
+              ctx.fillStyle = pdef ? pdef.color : "#C9CDDC";
+              ctx.fillRect(x0, TL.OV_Y, w, TL.OV_H);
+            }
+          }
+        }
+      }
+      for (const sl of d.sleepLanes) {
+        for (const seg of sl.segments) {
+          if (seg.e < this.q0 || seg.s > this.q1 || !this.matchesSleep(seg.status)) continue;
+          const x0 = Math.max(TL.GUTTER, this.xOv(seg.s));
+          const x1 = Math.min(TL.GUTTER + pw, this.xOv(seg.e));
+          const w = Math.min(TL.GUTTER + pw - x0, Math.max(1.5, x1 - x0));
+          if (w > 0) {
+            ctx.fillStyle = SLEEP_STATES[seg.status].color;
+            ctx.fillRect(x0, TL.OV_Y, w, TL.OV_H);
+          }
+        }
+      }
+    } else if (d?.allTs.length) {
       const bins = Math.max(1, Math.floor(pw / 2));
       const binMs = (this.q1 - this.q0) / bins;
       ctx.fillStyle = this.C.overview;
@@ -836,17 +909,19 @@ export class ReplayEngine {
       ctx.fillText(label, 20, y + TL.LANE_H / 2 + 1);
       ctx.fillStyle = this.C.lane;
       ctx.fillRect(TL.GUTTER, y, pw, TL.LANE_H);
-      ctx.fillStyle = this.C.run;
-      for (const [a, b] of tr.runs) {
-        if (b < this.v0 || a > this.v1) continue;
-        const x0 = Math.max(TL.GUTTER, this.xOf(a));
-        const x1 = Math.min(TL.GUTTER + pw, this.xOf(b));
-        ctx.fillRect(x0, y + TL.LANE_H - 4, Math.max(1, x1 - x0), 4);
+      if (!this.stateFilter) {
+        ctx.fillStyle = this.C.run;
+        for (const [a, b] of tr.runs) {
+          if (b < this.v0 || a > this.v1) continue;
+          const x0 = Math.max(TL.GUTTER, this.xOf(a));
+          const x1 = Math.min(TL.GUTTER + pw, this.xOf(b));
+          ctx.fillRect(x0, y + TL.LANE_H - 4, Math.max(1, x1 - x0), 4);
+        }
       }
       // 先画普通姿态，再把告警姿态画在上层并给足最小宽度，避免 1 秒的疑似坐地 / 疑似跌倒被相邻普通姿态盖住
       for (const alarmPass of [false, true]) {
         for (const seg of tr.postures) {
-          if (seg.e < this.v0 || seg.s > this.v1) continue;
+          if (seg.e < this.v0 || seg.s > this.v1 || !this.matchesPosture(seg)) continue;
           const pdef = stateDisplay(seg.p, seg.sleep);
           if (!!pdef?.alarm !== alarmPass) continue;
           const x0 = Math.max(TL.GUTTER, this.xOf(seg.s));
@@ -866,7 +941,7 @@ export class ReplayEngine {
       ctx.fillStyle = this.C.lane;
       ctx.fillRect(TL.GUTTER, y, pw, TL.LANE_H);
       for (const seg of sl.segments) {
-        if (seg.e < this.v0 || seg.s > this.v1) continue;
+        if (seg.e < this.v0 || seg.s > this.v1 || !this.matchesSleep(seg.status)) continue;
         const x0 = Math.max(TL.GUTTER, this.xOf(seg.s));
         const x1 = Math.min(TL.GUTTER + pw, this.xOf(seg.e));
         ctx.fillStyle = SLEEP_STATES[seg.status].color;
@@ -886,7 +961,7 @@ export class ReplayEngine {
     if (d) {
       for (const alarm of [false, true])
         for (const m of d.marks) {
-          if (m.alarm !== alarm || m.t < this.v0 || m.t > this.v1) continue;
+          if (m.alarm !== alarm || m.t < this.v0 || m.t > this.v1 || !this.matchesMark(m)) continue;
           ctx.fillStyle = m.color;
           ctx.fillRect(this.xOf(m.t) - (alarm ? 1.5 : 1), L.evTop, alarm ? 3 : 2, TL.EV_H);
         }
@@ -946,21 +1021,23 @@ export class ReplayEngine {
       const laneIdx = Math.floor((y - L.lanesTop) / (TL.LANE_H + TL.LANE_GAP));
       d.tracks.forEach((tr, i) => {
         const seg = postureSegAt(tr, t);
-        const pdef = seg ? stateDisplay(seg.p, seg.sleep) : undefined;
+        const visibleSeg = seg && this.matchesPosture(seg) ? seg : undefined;
+        const pdef = visibleSeg ? stateDisplay(visibleSeg.p, visibleSeg.sleep) : undefined;
         if (pdef || i === laneIdx) {
           lines.push(`<i style="background:${tr.color}"></i>${esc(tr.label)}：${pdef ? pdef.text : "—"}`);
         }
       });
       const slIdx = laneIdx - d.tracks.length;
       d.sleepLanes.forEach((sl, i) => {
-        const st = sleepAt(sl.segments, t);
+        const rawSt = sleepAt(sl.segments, t);
+        const st = rawSt && this.matchesSleep(rawSt) ? rawSt : null;
         if (st || i === slIdx) {
           const sdef = st ? SLEEP_STATES[st] : undefined;
           lines.push(`<i style="background:${sdef ? sdef.color : this.C.muted}"></i>${esc(sl.label)}：${sdef ? sdef.short : "—"}`);
         }
       });
       const tol = ((this.v1 - this.v0) / this.plotW()) * 4;
-      for (const m of d.marks.filter((m) => Math.abs(m.t - t) <= tol).slice(0, 5)) {
+      for (const m of d.marks.filter((m) => this.matchesMark(m) && Math.abs(m.t - t) <= tol).slice(0, 5)) {
         const tag = m.source === "alert" ? "（平台告警）" : "";
         lines.push(`<i style="background:${m.color}"></i>${fmtTime(m.t)} ${esc(m.text)}${tag}`);
       }
@@ -1113,8 +1190,8 @@ export class ReplayEngine {
    * 跳到上一个 / 下一个事件或告警，正好落在事件时刻，暂停时看到的就是事件发生时的姿态和位置
    * （以前提前 2 秒，暂停时显示的是事件前的状态，例如点"床上坐起"却显示"在床"）
    */
-  jumpMark(dir: 1 | -1) {
-    const marks = this.data?.marks ?? [];
+  jumpMark(dir: 1 | -1, list?: Mark[]) {
+    const marks = list ?? this.data?.marks ?? [];
     if (!marks.length) return;
     const m = dir > 0 ? marks[lowerBound(marks, this.t + 100, (x) => x.t)] : marks[lowerBound(marks, this.t - 100, (x) => x.t) - 1];
     if (m) this.seek(m.t);

@@ -1,3 +1,5 @@
+import { readString, STORAGE_KEYS, writeString } from "../workspace/storage";
+
 /**
  * 监控模式的配色方案（2026-10-20 定的六套，默认浅色云白）。
  * 每套是一组颜色变量：MonitorMode 把它写成 .monitor / .mon-modal 上的 CSS 变量（--m-xxx），monitor.css 只读变量；
@@ -154,24 +156,15 @@ export const SCHEMES: Scheme[] = [
 ];
 
 export const DEFAULT_SCHEME = "cloud";
-const KEY = "RC_MONITOR_SCHEME";
+const KEY = STORAGE_KEYS.monitorScheme;
 
 export function savedScheme(): Scheme {
-  let k: string | null = null;
-  try {
-    k = localStorage.getItem(KEY);
-  } catch {
-    /* 读不到就用默认 */
-  }
+  const k = readString(KEY);
   return SCHEMES.find((s) => s.key === k) ?? SCHEMES.find((s) => s.key === DEFAULT_SCHEME)!;
 }
 
 export function saveScheme(key: string) {
-  try {
-    localStorage.setItem(KEY, key);
-  } catch {
-    /* 存不了就只在本次生效 */
-  }
+  writeString(KEY, key);
 }
 
 /** 写成 CSS：.monitor 和弹窗（.mon-modal 在 body 下）都要有这些变量 */

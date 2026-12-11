@@ -7,6 +7,7 @@ import { PlatformDatePicker } from "@radar/core";
 import { ALERT_GROUPS, getAlertPage, type OpsAlert } from "../api/device";
 import { ProcessDialog } from "../alerts/ProcessDialog";
 import { ModuleName } from "../workspace/ModuleName";
+import { useGuideFocus } from "../guide/GuideContext";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
 
 const FMT = "YYYY-MM-DD HH:mm:ss";
@@ -54,6 +55,14 @@ export default function AlertsPage() {
 
   // 不管在哪处理的（这一页、提醒弹窗、监控模式）都走这里，页面显示着也马上更新
   useRefreshOn(REFRESH_ON, () => load(true), { whileVisible: true });
+
+  // 从工作台或 Ctrl+K 跳过来：快速定位未处理告警
+  useGuideFocus("alerts", (f) => {
+    if (f.filter === "pending") {
+      setStatus(1);
+      setPage((p) => ({ ...p, current: 1 }));
+    }
+  });
 
   const reset = () => setPage((p) => ({ ...p, current: 1 }));
 

@@ -19,6 +19,7 @@ import {
 } from "../api/scene";
 import { AREA_NEED, DELAY_TEMPLATES, INSTALL_NEED, LEAVE_DELAY, pickTemplates, planDevice, pool, tplKey, type Choice, type DevicePlan, type OpKind } from "../scenes/plan";
 import { ModuleName } from "../workspace/ModuleName";
+import { PermButton } from "../workspace/Perm";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -523,9 +524,9 @@ export default function ScenesPage() {
             <Button icon={<ReloadOutlined />} disabled={sending || !!progress} onClick={buildPlans}>
               重新预览
             </Button>
-            <Button type="primary" icon={<SendOutlined />} loading={sending} disabled={!!progress || !toSend.length || sendCount.total > 0} onClick={confirmSend}>
+            <PermButton perm="DEVICE_RADAR_MANAGE:scene-config" type="primary" icon={<SendOutlined />} loading={sending} disabled={!!progress || !toSend.length || sendCount.total > 0} onClick={confirmSend}>
               下发到 {toSend.length} 台
-            </Button>
+            </PermButton>
           </div>
           {!progress && summary.skips > 0 && (
             <Alert

@@ -4,6 +4,7 @@ import type { TableColumnsType } from "antd";
 import { PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import { deleteProcessType, getProcessType, listProcessTypes, saveProcessType, type AlertProcessType } from "../api/device";
 import { ModuleName } from "../workspace/ModuleName";
+import { PermButton } from "../workspace/Perm";
 
 type FormValues = Pick<AlertProcessType, "alertProcessTypeName" | "sortOrder" | "description">;
 
@@ -107,12 +108,12 @@ export default function ProcessTypesPage() {
       align: "right",
       render: (_, r) => (
         <>
-          <Button type="link" size="small" style={{ paddingLeft: 0 }} onClick={() => openEdit(r)}>
+          <PermButton perm="ALERT_PROCESS_TYPE:update" type="link" size="small" style={{ paddingLeft: 0 }} onClick={() => openEdit(r)}>
             编辑
-          </Button>
-          <Button type="link" size="small" danger onClick={() => remove(r)}>
+          </PermButton>
+          <PermButton perm="ALERT_PROCESS_TYPE:delete" type="link" size="small" danger onClick={() => remove(r)}>
             删除
-          </Button>
+          </PermButton>
         </>
       ),
     },
@@ -125,9 +126,9 @@ export default function ProcessTypesPage() {
       </div>
       <div className="ops-card">
         <div className="toolbar">
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openEdit({})}>
+          <PermButton perm="ALERT_PROCESS_TYPE:add" type="primary" icon={<PlusOutlined />} onClick={() => openEdit({})}>
             添加类型
-          </Button>
+          </PermButton>
           <Button icon={<ReloadOutlined />} onClick={load} title="刷新" />
           <span className="muted small">处理告警时从这里选类型；和网页端"告警处理类型"是同一份</span>
         </div>

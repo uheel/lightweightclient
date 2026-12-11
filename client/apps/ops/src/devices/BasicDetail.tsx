@@ -1,10 +1,17 @@
 import { useState } from "react";
-import { Button, Tabs } from "antd";
+import { Tabs } from "antd";
 import { DeleteOutlined } from "@ant-design/icons";
 import DeleteOtherDialog from "./DeleteOtherDialog";
 import DetailHead from "./DetailHead";
 import LogTable from "./LogTable";
 import { catLabel, type DevRow } from "./category";
+import { PermButton } from "../workspace/Perm";
+
+function deletePermOf(cat: DevRow["cat"]) {
+  if (cat === "watch") return "DEVICE_MONITOR_WATCH:delete";
+  if (cat === "slave") return "DEVICE_SLAVE:delete";
+  return ["DEVICE_SLAVE:delete", "DEVICE_MONITOR_WATCH:delete", "DEVICE_COLOFOO_WATCH:delete"] as const;
+}
 
 /** 外设、手表、戒指等还没有专门页面的设备：基本信息 + 通信日志 */
 export default function BasicDetail({
@@ -42,9 +49,9 @@ export default function BasicDetail({
         </dl>
       </div>
       <div className="dev-danger">
-        <Button danger icon={<DeleteOutlined />} onClick={() => setDeleting(true)}>
+        <PermButton perm={deletePermOf(d.cat)} danger icon={<DeleteOutlined />} onClick={() => setDeleting(true)}>
           删除设备
-        </Button>
+        </PermButton>
         <span className="muted small">长者上的关联会一起解除</span>
       </div>
     </div>

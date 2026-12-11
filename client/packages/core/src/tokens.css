@@ -1,0 +1,46 @@
+/* 两端共用的设计令牌（与 theme.ts 单一数据源保持一致），用户端与运维端共用 */
+:root {
+  --rc-navy: #111441;
+  --rc-accent: #556FF7;
+  --rc-primary: #3B4FD8;
+  --rc-primary-text: #26339A;
+  --rc-selected-bg: #EEF1FF;
+  --rc-selected-border: #C9D0FA;
+
+  --rc-surface: #FFFFFF;
+  --rc-page-bg: #F6F7FB;
+  --rc-subtle-bg: #F4F5FA;
+  --rc-hover-bg: #F8F9FC;
+  --rc-muted-bg: #F1F2F7;
+  --rc-canvas-bg: #FAFBFD;
+
+  --rc-border: #E8EAF2;
+  --rc-border-strong: #E4E6EF;
+  --rc-border-subtle: #EEF0F5;
+  --rc-divider: #F4F5F9;
+
+  --rc-text: #1B1D2E;
+  --rc-text-secondary: #5B6078;
+  --rc-text-muted: #8A8FA8;
+  --rc-text-dim: #B3B7C9;
+
+  --rc-online-dot: #1F9D55;
+  --rc-online-bg: #E8F6EE;
+  --rc-online-fg: #17794A;
+  --rc-online-ring: #E3F4EA;
+
+  --rc-alert-dot: #D93036;
+  --rc-alert-bg: #FDECEC;
+  --rc-alert-fg: #B4232A;
+
+  --rc-warn-dot: #D97706;
+  --rc-warn-bg: #FFF4E0;
+  --rc-warn-fg: #9A5B00;
+
+  --rc-offline-dot: #B3B7C9;
+  --rc-offline-bg: #F1F2F7;
+  --rc-offline-fg: #5B6078;
+
+  --rc-font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, "PingFang SC", sans-serif;
+  --rc-font-mono: ui-monospace, "JetBrains Mono", Consolas, monospace;
+}

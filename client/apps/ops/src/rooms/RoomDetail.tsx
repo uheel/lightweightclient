@@ -9,6 +9,7 @@ import { describeDiff, facingText, MODE, modeOf, MOUNT, mountOf, parseArray, sam
 import RoomPlan from "./RoomPlan";
 import AreaSelect from "./AreaSelect";
 import { areaText, type InstallArea } from "./installArea";
+import { PermButton, usePerm } from "../workspace/Perm";
 
 /** 从设备读回的区域数组；6 型应答里是报文别名 */
 export interface DeviceRead {
@@ -31,7 +32,8 @@ export function IssueItem({ i, who, onHover, onFix, fixing }: { i: Issue; who?: 
         {who && <b className="issue-dev">{who}</b>}
         <span>{i.text}</span>
         {i.fix && onFix && (
-          <Button
+          <PermButton
+            perm="BASIC_INFO_ROOM:update"
             size="small"
             type="link"
             loading={fixing}
@@ -39,7 +41,7 @@ export function IssueItem({ i, who, onHover, onFix, fixing }: { i: Issue; who?: 
             title={i.fix === "renumber" ? "把布置里的区域编号改成和设备一致，只保存布置，设备上不变" : "按空位置 → 户型里的雷达 → 空白默认放一个雷达进布置"}
           >
             {i.fix === "renumber" ? "重排编号" : "放进布置"}
-          </Button>
+          </PermButton>
         )}
       </span>
       {i.details && i.details.length > 0 && (
@@ -117,9 +119,9 @@ export default function RoomDetail({
       <div className="ops-card room-plan-card" onMouseLeave={() => setFocus({})}>
         {onDecor && (
           <Tooltip title="在平面图上摆床、沙发、马桶等家具，只是给人看的，不下发到设备">
-            <Button size="small" className="room-plan-decor" icon={<FormatPainterOutlined />} onClick={() => setDecor(true)}>
+            <PermButton perm="BASIC_INFO_ROOM:update" size="small" className="room-plan-decor" icon={<FormatPainterOutlined />} onClick={() => setDecor(true)}>
               装修
-            </Button>
+            </PermButton>
           </Tooltip>
         )}
         <RoomPlan
@@ -191,6 +193,7 @@ function RadarCard({
   onArea?: (a: InstallArea | null) => Promise<void>;
 }) {
   const [savingArea, setSavingArea] = useState(false);
+  const { allowed: canEditRoom } = usePerm(["BASIC_INFO_ROOM:update", "DEVICE_RADAR_MANAGE:update"]);
   const c = r.config;
   const d = r.device;
   const type = d?.deviceType ?? r.element?.deviceType;
@@ -216,7 +219,7 @@ function RadarCard({
             size="small"
             value={r.area}
             loading={savingArea}
-            disabled={savingArea}
+            disabled={savingArea || !canEditRoom}
             placeholder="安装区域"
             onChange={(a) => {
               setSavingArea(true);

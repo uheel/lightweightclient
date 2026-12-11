@@ -4,7 +4,7 @@ import { AppstoreOutlined, CloseOutlined, LeftOutlined, RightOutlined } from "@a
 import type { NavKey } from "../guide/steps";
 import { isLink, type LinkKey } from "./names";
 import { ItemIcon } from "./icons";
-import { linkAction } from "../pages/LinkPage";
+import { linkAction } from "./linkBus";
 import { useNames } from "./names";
 
 /** 标签里能开的：内置模块或链接模块 */

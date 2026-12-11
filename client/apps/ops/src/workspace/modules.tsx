@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { AlertOutlined, ControlOutlined, DashboardOutlined, DeploymentUnitOutlined, FundProjectionScreenOutlined, HddOutlined, HomeOutlined, MedicineBoxOutlined, MenuOutlined, ProfileOutlined, RadarChartOutlined, SolutionOutlined, NotificationOutlined, SettingOutlined, TagsOutlined, TeamOutlined, UserOutlined } from "@ant-design/icons";
-import { hasPermission, type Session } from "@radar/core";
+import { RES, type Session } from "@radar/core";
 import type { NavKey } from "../guide/steps";
+import { matchPerm, type PermRule } from "./Perm";
 
 /** 工作台上的模块。"monitor" 不开标签，而是打开全屏的监控模式 */
 export type ModuleKey = NavKey | "monitor";
@@ -39,28 +40,39 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
 
 export type GroupKey = "duty" | "dashboard" | "gait" | "deploy" | "debug" | "alarm" | "system";
 
-/** 工作台的分组（类别）和顺序；key 用来存自定义名字，别改 */
+/** 工作台的分组（类别）和顺序；key 用来存自定义名字，别改。保留旧 debug 键在类型里兼容历史配置 */
 export const GROUPS: { key: GroupKey; title: string; keys: ModuleKey[] }[] = [
   { key: "duty", title: "日常值守", keys: ["monitor"] },
   { key: "deploy", title: "基础管理", keys: ["devices", "spaces", "members", "caregivers"] },
   { key: "alarm", title: "告警管理", keys: ["scenes", "alerts", "processTypes"] },
-  { key: "dashboard", title: "数据看板", keys: ["dataWall", "wallSettings"] },
   { key: "gait", title: "步态分析", keys: ["gaitSensors", "gaitUsers", "gaitRecords"] },
-  { key: "debug", title: "排查与诊断", keys: ["rooms", "realtime"] },
-  { key: "system", title: "系统管理", keys: ["settings", "menus"] },
+  { key: "system", title: "排查与系统", keys: ["rooms", "realtime", "menus", "settings"] },
+  // 数据魔墙为临时展示模块，保持独立分组零耦合，方便后续整块下线
+  { key: "dashboard", title: "数据看板", keys: ["dataWall", "wallSettings"] },
 ];
 
 /**
- * 按平台菜单权限显示的模块（运维端其他模块不做权限判断）。看具体模块的权限，不看总菜单 GAIT：
- * 平台上有的角色勾了传感器却没勾 GAIT，也有的勾了 GAIT 但只有传感器（2026-11-01 实测）。
+ * 按平台 /sapi/permission/resource-tree 核对后的模块可见性（超管 isSa 自动全放行）：
+ * - 所有业务模块均校验末端菜单/查看编码（不放父节点），避免同分组下子权限串权；
+ * - settings 含本机告警弹窗开关，所有登录账号可见，机构级配置卡片在页内按管理员/主题/项目权限控制；
+ * - realtime 为只读 SignalR 调试视图；dataWall/wallSettings 为临时模块保持现状。
  */
-const MODULE_PERMISSION: Partial<Record<ModuleKey, string>> = {
-  gaitSensors: "GAIT_SENSOR",
-  gaitUsers: "GAIT_MEMBER_USER",
-  gaitRecords: "GAIT_COLLECTION_RECORD",
+const MODULE_PERMISSION: Partial<Record<ModuleKey, PermRule>> = {
+  monitor: RES.monitoring,
+  alerts: RES.alert,
+  processTypes: RES.alertProcessType,
+  devices: RES.device,
+  spaces: RES.spaces,
+  rooms: RES.rooms,
+  scenes: RES.scenes,
+  members: RES.member,
+  caregivers: RES.caregiver,
+  menus: { orgAdmin: true, anyOf: RES.menuConfig },
+  gaitSensors: RES.gaitSensor,
+  gaitUsers: RES.gaitUser,
+  gaitRecords: RES.gaitRecord,
 };
 
 export function moduleAllowed(s: Session | null, k: ModuleKey) {
-  const p = MODULE_PERMISSION[k];
-  return !p || (!!s && hasPermission(s, p));
+  return matchPerm(s, MODULE_PERMISSION[k]);
 }

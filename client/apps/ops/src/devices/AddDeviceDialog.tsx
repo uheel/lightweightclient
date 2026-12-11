@@ -50,7 +50,7 @@ export default function AddDeviceDialog({ open, existing, defaultType, onClose, 
   /** 本机构已有的设备，用来提示 SN 重复 */
   existing: Radar[];
   onClose: () => void;
-  onCreated: (sn: string) => void;
+  onCreated: (sn: string, launchSetup?: boolean) => void;
 }) {
   const { message } = App.useApp();
   const [form] = Form.useForm<Values>();
@@ -71,6 +71,8 @@ export default function AddDeviceDialog({ open, existing, defaultType, onClose, 
   const [area, setArea] = useState<InstallArea | null>(null);
   /** 新建空白位置时的装法：1 侧装，0 顶装 */
   const [mount, setMount] = useState<0 | 1>(1);
+  /** 添加雷达成功后自动打开一键配置向导 */
+  const [launchSetup, setLaunchSetup] = useState(true);
   const callType = Form.useWatch("callType", form);
   const [watchQr, setWatchQr] = useState(false);
   const [sip, setSip] = useState<Sip>();
@@ -81,6 +83,7 @@ export default function AddDeviceDialog({ open, existing, defaultType, onClose, 
     form.resetFields();
     if (defaultType !== undefined) form.setFieldsValue({ deviceType: defaultType });
     setMount(1);
+    setLaunchSetup(true);
     setSip(undefined);
     getRadarTypes().then(setRadarTypes, () => setRadarTypes([]));
     getSlaveTypes().then(setSlaveTypes, () => setSlaveTypes([]));
@@ -201,7 +204,7 @@ export default function AddDeviceDialog({ open, existing, defaultType, onClose, 
       }
       if (note) message.warning(`已添加设备 ${deviceName}${note}`);
       else message.success(`已添加设备 ${deviceName}`);
-      onCreated(sn);
+      onCreated(sn, launchSetup);
     } catch (e) {
       message.error(`添加失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -341,6 +344,13 @@ export default function AddDeviceDialog({ open, existing, defaultType, onClose, 
               {slot.kind === "roomType" && slot.typeName ? `从户型"${slot.typeName}"拷一个雷达位置（沿用户型里的安装方式和区域）` : SLOT_TEXT[slot.kind]}
             </Checkbox>
             {place && <SlotAreaLine slot={slot} area={area} onChange={setArea} mount={mount} onMount={setMount} />}
+          </Form.Item>
+        )}
+        {!noRoom && (
+          <Form.Item style={{ marginBottom: 8 }}>
+            <Checkbox checked={launchSetup} onChange={(e) => setLaunchSetup(e.target.checked)}>
+              添加后立即打开「一键自动配置向导」（自动完成配网检测、区域与告警配置）
+            </Checkbox>
           </Form.Item>
         )}
         <Form.Item name="description" label="备注">

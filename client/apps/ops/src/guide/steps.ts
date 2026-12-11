@@ -19,11 +19,12 @@ export type StepKey = "spaces" | "radars" | "install" | "layout" | "scenes" | "m
 /** 跳过去后要打开、闪一下的那一项：设备详情里的位置（见 rooms/qinglan.ts 的 Spot），beds 是楼宇页房间面板的床位 */
 export type Spot = DeviceSpot | "beds";
 
-/** 跳到哪个页面；id 是要选中的设备 / 房间，add 打开页面上的新建 */
+/** 跳到哪个页面；id 是要选中的设备 / 房间 / 长者，filter 可带页面筛选，action 触发新建或全院诊断 */
 export interface Target {
   nav: NavKey;
   id?: string;
-  action?: "add";
+  filter?: string;
+  action?: "add" | "diagnose";
   /** add 时默认选中的设备类型 */
   addType?: number;
   /** add 完不切到新建的那一项（从详情里的选择框跳过来，加完还要回去选） */

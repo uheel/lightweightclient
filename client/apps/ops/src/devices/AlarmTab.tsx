@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Checkbox, Input, InputNumber, Modal, Select, Spin, Switch, Tag, Tooltip } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
+import { RES } from "@radar/core";
 import { awaitDeviceResponse, getStoredProperties, readDeviceProperties, writeDeviceProperties, type Radar, type StoredProperty } from "../api/device";
 import { alertTypeOf, getAlertTypeConfig, setTtsVoiceMessage, setWatchPush, watchPushOn, TTS_MAX_LENGTH, TTS_PHONE, TTS_VARIABLES, type AlertTypeConfig } from "../api/alertType";
 import { getMasterOptions, getRadarCallConfig, orgOf, type MasterOption } from "../api/master";
@@ -26,6 +27,8 @@ import {
 import { callsMaster, durationOf, leaveDelayOk, maxMinutes, pickTemplates, playsAudio, templateAreaValues, toggleScene, tplKey } from "../scenes/plan";
 import { parseArray } from "../rooms/qinglan";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
+import { HelpTip, ScopeBadge } from "../workspace/ScopeBadge";
+import { PermButton, usePerm } from "../workspace/Perm";
 
 /**
  * 告警配置：单台设备上常用告警的开关，不用走批量场景。
@@ -110,6 +113,8 @@ export default function AlarmTab({
   onGoCall?: () => void;
 }) {
   const { message, modal } = App.useApp();
+  const { allowed: canScene } = usePerm("DEVICE_RADAR_MANAGE:scene-config");
+  const { allowed: canAlertType } = usePerm({ orgAdmin: true, anyOf: RES.alertTypeUpdate });
   /** 13 型不能拨紧急号码，告警时改由平台的 SIP 服务商给设备的语音留言电话打电话播留言 */
   const tts = d.deviceType === 13;
   const [loading, setLoading] = useState(true);
@@ -426,7 +431,7 @@ export default function AlarmTab({
   }
 
   // 设备上的场景没读回来之前不让开关：保存是整体覆盖，会把只在设备上的场景删掉
-  const blocked = d.isDisabled ? "设备已停用" : !online ? "设备离线，无法下发" : deviceRead.state === "reading" ? "正在读设备上的场景" : undefined;
+  const blocked = !canScene ? "当前账号无雷达场景设置权限" : d.isDisabled ? "设备已停用" : !online ? "设备离线，无法下发" : deviceRead.state === "reading" ? "正在读设备上的场景" : undefined;
 
   if (loading)
     return (
@@ -440,6 +445,19 @@ export default function AlarmTab({
       <div className="ops-card" data-spot="alarm">
         <h2>
           常用告警
+          <HelpTip
+            title="告警下发与场景说明"
+            content={
+              <>
+                开启时按场景模板默认规则下发；久坐提醒按所选区域和时长下发，持续坐着超过设定时间才触发
+                {delayOk
+                  ? "；离床告警填写「离开多久」时由设备独立计时，留空则一离开即告警"
+                  : `（13 型最多 ${maxMin} 分钟，离床告警一离开即触发，不支持延迟）`}
+                {others > 0 ? `；设备上另有 ${others} 个自定义场景，开关此处告警不会影响它们` : ""}
+                。如需修改复杂条件或跨设备批量下发，请使用「批量告警」。
+              </>
+            }
+          />
           <Button size="small" type="text" icon={<ReloadOutlined />} disabled={!!busy} onClick={() => load()} title="重新读取" style={{ marginLeft: "auto" }} />
         </h2>
         {error && <Alert type="error" showIcon style={{ marginBottom: 10 }} message={`读取失败：${error}`} />}
@@ -561,18 +579,20 @@ export default function AlarmTab({
                   {tts && ttsAlert && (
                     <Tooltip
                       title={
-                        ttsOn(ttsAlert)
-                          ? `留言：${ttsCfg.get(ttsAlert)?.ttsVoiceMessageContent ?? ""}`
-                          : !ttsPhone.value
-                            ? "先在下面填语音留言电话"
-                            : !ttsCfg.has(ttsAlert)
-                              ? "没读到这个告警类型的配置"
-                              : undefined
+                        !canAlertType
+                          ? "需机构管理员或告警事件类型更新权限"
+                          : ttsOn(ttsAlert)
+                            ? `留言：${ttsCfg.get(ttsAlert)?.ttsVoiceMessageContent ?? ""}`
+                            : !ttsPhone.value
+                              ? "先在下面填语音留言电话"
+                              : !ttsCfg.has(ttsAlert)
+                                ? "没读到这个告警类型的配置"
+                                : undefined
                       }
                     >
                       <Checkbox
                         checked={ttsOn(ttsAlert)}
-                        disabled={!!busy || !ttsCfg.has(ttsAlert) || (!ttsOn(ttsAlert) && !ttsPhone.value)}
+                        disabled={!canAlertType || !!busy || !ttsCfg.has(ttsAlert) || (!ttsOn(ttsAlert) && !ttsPhone.value)}
                         onChange={(e) => toggleTts(r, ttsAlert, e.target.checked)}
                       >
                         <span className="small">语音留言</span>
@@ -582,16 +602,18 @@ export default function AlarmTab({
                   {alertType && (
                     <Tooltip
                       title={
-                        watchAll
-                          ? "系统设置里选了全部告警都推送到护工手表"
-                          : !ttsCfg.has(alertType)
-                            ? "没读到这个告警类型的配置"
-                            : "按告警类型对整个机构生效，系统设置里也能勾"
+                        !canAlertType
+                          ? "需机构管理员或告警事件类型更新权限"
+                          : watchAll
+                            ? "系统设置里选了全部告警都推送到护工手表"
+                            : !ttsCfg.has(alertType)
+                              ? "没读到这个告警类型的配置"
+                              : "按告警类型对整个机构生效，系统设置里也能勾"
                       }
                     >
                       <Checkbox
                         checked={watchAll || watchPushOn(ttsCfg.get(alertType))}
-                        disabled={watchAll || !!busy || !ttsCfg.has(alertType)}
+                        disabled={!canAlertType || watchAll || !!busy || !ttsCfg.has(alertType)}
                         onChange={(e) => toggleWatch(r.def.label, alertType, e.target.checked)}
                       >
                         <span className="small">推到手表</span>
@@ -599,7 +621,8 @@ export default function AlarmTab({
                     </Tooltip>
                   )}
                   {tts && ttsAlert && ttsOn(ttsAlert) && (
-                    <Button
+                    <PermButton
+                      perm={{ orgAdmin: true, anyOf: RES.alertTypeUpdate }}
                       type="link"
                       size="small"
                       disabled={!!busy}
@@ -607,7 +630,7 @@ export default function AlarmTab({
                       onClick={() => setTtsDraft({ label: r.def.label, alertTypeId: ttsAlert, content: ttsCfg.get(ttsAlert)?.ttsVoiceMessageContent ?? "" })}
                     >
                       改留言
-                    </Button>
+                    </PermButton>
                   )}
                 </div>
                 <Tooltip title={why}>
@@ -652,8 +675,8 @@ export default function AlarmTab({
           </p>
         )}
         {tts && (
-          <div className="muted small" style={{ marginTop: 10 }}>
-            语音留言电话{" "}
+          <div className="muted small" style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span>语音留言电话</span>
             {ttsPhone.editing !== undefined ? (
               <>
                 <Input
@@ -676,12 +699,16 @@ export default function AlarmTab({
             ) : (
               <>
                 {ttsPhone.value ? <span className="mono">{ttsPhone.value}</span> : "还没填"}
-                <Button type="link" size="small" onClick={() => setTtsPhone((p) => ({ ...p, editing: p.value }))} style={{ padding: "0 4px", height: "auto" }}>
+                <PermButton perm={RES.radarConfig} type="link" size="small" onClick={() => setTtsPhone((p) => ({ ...p, editing: p.value }))} style={{ padding: "0 4px", height: "auto" }}>
                   {ttsPhone.value ? "修改" : "去填写"}
-                </Button>
+                </PermButton>
               </>
             )}
-            。13 型不能拨紧急号码；勾了"语音留言"的告警触发时，平台通过 SIP 服务商给这个号码打电话，播放留言内容。语音留言按告警类型对整个机构生效：勾选或取消会影响机构里所有填了语音留言电话的设备。
+            <ScopeBadge scope="org" />
+            <HelpTip
+              title="语音留言机制"
+              content="13 型设备不支持直拨紧急号码，勾选「语音留言」的告警触发时，平台经 SIP 服务商向该手机号致电并播报留言。语音留言开关与文案按告警类型对全机构生效，勾选或取消会影响机构内所有填了留言电话的设备。"
+            />
           </div>
         )}
         <Modal
@@ -716,13 +743,6 @@ export default function AlarmTab({
             保存到这个告警类型的机构配置，机构里所有设备的{ttsDraft?.label}都用这段留言。
           </p>
         </Modal>
-        <p className="muted small" style={{ marginTop: 10 }}>
-          开启时按场景模板的默认设置下发；久坐提醒另按选的区域和时长下发，坐着持续超过这么久才提醒
-          {delayOk
-            ? `；离床告警填了"离开多久"时，离开监护床这么久还没回来才告警（设备自己计时，不填就一离开就告警）`
-            : `（13 型最多 ${maxMin} 分钟）；13 型离床告警一离开监护床就告警，不能设离开多久`}
-          {others > 0 ? `；设备上另有 ${others} 个场景，开关这里的告警不会影响它们` : ""}。需要改条件、批量操作多台设备时用"批量场景"。
-        </p>
       </div>
     </div>
   );

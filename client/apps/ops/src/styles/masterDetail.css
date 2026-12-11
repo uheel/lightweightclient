@@ -1,0 +1,72 @@
+/* 主从列表工作台骨架（7 个列表页共用） */
+.workbench { height: 100%; display: flex; min-height: 0; }
+/* 宽度由 MasterDetailLayout 管理（可拖动、可收起）；min-width: 0 防止长标题把列表撑宽 */
+.dev-list {
+  flex: none; width: 340px; min-width: 0; display: flex; flex-direction: column;
+  background: var(--rc-surface); border-right: 1px solid var(--rc-border); min-height: 0;
+}
+.dev-list[hidden] { display: none; }
+.dev-list-head { padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--rc-border-subtle); }
+.dev-list-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dev-list-title h1 { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; }
+.dev-list-title .muted { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dev-list-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.dev-list-search { display: flex; gap: 6px; }
+.dev-list-search .dev-cat { flex: none; width: 104px; }
+
+.seg { display: flex; background: var(--rc-muted-bg); border-radius: 6px; padding: 2px; }
+.seg button {
+  flex: 1; border: 0; background: transparent; border-radius: 5px; padding: 4px 0;
+  font-size: 12px; color: var(--rc-text-secondary); cursor: pointer; font-family: inherit;
+}
+.seg button b { font-weight: 500; color: var(--rc-text-muted); margin-left: 2px; font-variant-numeric: tabular-nums; }
+.seg button.on { background: var(--rc-surface); color: var(--rc-text); box-shadow: 0 1px 2px rgba(17, 20, 65, 0.08); }
+.seg button.on b { color: var(--rc-primary); }
+
+.dev-rows { flex: 1; overflow: auto; outline: none; }
+.md-vlist { position: relative; width: 100%; }
+.md-vslice { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
+.md-vslice > .dev-row { height: var(--md-row-h, 53px); box-sizing: border-box; overflow: hidden; }
+.dev-row {
+  display: flex; align-items: center; gap: 10px; padding: 9px 14px; cursor: pointer;
+  border-bottom: 1px solid var(--rc-divider);
+}
+.dev-row:hover { background: var(--rc-hover-bg); }
+.dev-row.on { background: var(--rc-selected-bg); }
+.dev-row.on b { color: var(--rc-primary-text); }
+.dev-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.4; }
+.dev-row-main b { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dev-row-main small { font-size: 11px; color: var(--rc-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dev-row-main small .mono { font-size: 11px; }
+.dev-row-last { font-size: 11px; color: var(--rc-text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dev-row-last.off { color: var(--rc-text-muted); }
+.dev-row-last.plat { font-style: italic; }
+.dev-list-foot { padding: 6px 14px; font-size: 11px; border-top: 1px solid var(--rc-border-subtle); }
+
+/* 可拖宽分隔条 + 折叠展开条 */
+.dev-split { flex: none; width: 7px; margin: 0 -4px 0 -3px; position: relative; z-index: 2; cursor: col-resize; touch-action: none; }
+.dev-split::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 3px; background: transparent; transition: background 0.15s; }
+.dev-split:hover::after, .dev-split.dragging::after { background: var(--rc-primary); }
+.dev-split[hidden] { display: none; }
+
+.md-expand-rail {
+  flex: none; width: 32px; display: flex; flex-direction: column; align-items: center; padding-top: 10px;
+  background: var(--rc-surface); border-right: 1px solid var(--rc-border);
+}
+.md-expand-rail[hidden] { display: none; }
+
+.dev-detail { flex: 1; min-width: 0; overflow: auto; }
+.dev-detail[hidden] { display: none; }
+.detail { padding: 14px 20px; }
+.detail-head { display: flex; flex-direction: column; gap: 4px; }
+.detail-title { display: flex; align-items: center; gap: 10px; }
+.detail-title h1 { margin: 0; font-size: 18px; font-weight: 600; }
+/* 设备名就地改名：铅笔平时淡，悬停标题时才明显 */
+.name-view { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.name-edit-btn { color: var(--rc-text-dim); opacity: 0.6; }
+.name-view:hover .name-edit-btn { opacity: 1; color: var(--rc-primary); }
+.name-edit { width: 320px; max-width: 60%; }
+.detail-title .status-tag { flex: none; white-space: nowrap; }
+.detail-sub { padding-left: 34px; display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--rc-text-secondary); }
+.detail-tabs .ant-tabs-nav { margin-bottom: 12px; }
+.detail-body { display: flex; flex-direction: column; gap: 12px; }

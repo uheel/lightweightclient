@@ -1,11 +1,12 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Button, Checkbox, Empty, Select, Tooltip } from "antd";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Button, Checkbox, Empty, Input, Select, Tooltip } from "antd";
 import {
   CaretRightOutlined,
   CompressOutlined,
   MinusOutlined,
   PauseOutlined,
   PlusOutlined,
+  SearchOutlined,
   StepBackwardOutlined,
   StepForwardOutlined,
   VerticalRightOutlined,
@@ -34,9 +35,10 @@ import {
   type RoomDetail,
   type SleepStatus,
 } from "./data";
-import { ReplayEngine, type ReplayOptions, type ReplayPalette } from "./engine";
+import { ReplayEngine, type ReplayOptions, type ReplayPalette, type StateKey } from "./engine";
+import { readJson, STORAGE_KEYS, writeJson } from "../../workspace/storage";
 
-const OPTS_KEY = "ops:replay-options";
+const OPTS_KEY = STORAGE_KEYS.replayOptions;
 const SPEEDS = [0.5, 1, 2, 5, 10, 30, 60, 120];
 const TRAILS = [0, 5, 10, 30, 60, 300];
 const QUICK: { key: string; label: string; range: () => [number, number] }[] = [
@@ -67,13 +69,11 @@ function createClock() {
 type Clock = ReturnType<typeof createClock>;
 const useClock = (clock: Clock) => useSyncExternalStore(clock.subscribe, clock.get);
 
+const EMPTY_STATES: ReadonlySet<StateKey> = new Set();
+
 function loadOpts(): ReplayOptions {
   const def: ReplayOptions = { speed: 1, trail: 10, skip: true, follow: true };
-  try {
-    return { ...def, ...JSON.parse(localStorage.getItem(OPTS_KEY) || "{}") };
-  } catch {
-    return def;
-  }
+  return { ...def, ...readJson<Partial<ReplayOptions>>(OPTS_KEY, {}) };
 }
 
 /** 设备页每秒随实时推送重渲染一次，回放面板的 props 不变就不跟着重渲染 */
@@ -110,6 +110,8 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
   const [playing, setPlaying] = useState(false);
   const [span, setSpan] = useState("");
   const [q, setQ] = useState<[number, number]>([0, 0]);
+  const [markQuery, setMarkQuery] = useState("");
+  const [selectedStates, setSelectedStates] = useState<ReadonlySet<StateKey>>(EMPTY_STATES);
   /** 只认最后一次查询的结果（补全数据后到，期间可能又查了别的时间段） */
   const queryId = useRef(0);
   // 关掉回溯后，后台还在拉的多人帧也停下
@@ -133,6 +135,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
     );
     engine.current = e;
     e.setRadars(sns);
+    e.setStateFilter(activeStates);
     return () => {
       e.destroy();
       engine.current = null;
@@ -145,11 +148,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
   }, [sns]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(OPTS_KEY, JSON.stringify(opts));
-    } catch {
-      /* 忽略 */
-    }
+    writeJson(OPTS_KEY, opts);
     engine.current?.refresh();
   }, [opts]);
 
@@ -266,11 +265,69 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
     return { postures, sleeps };
   }, [data]);
 
+  const activeStates = useMemo(() => {
+    if (!selectedStates.size) return EMPTY_STATES;
+    const valid = new Set<StateKey>();
+    for (const p of legend.postures) valid.add(`p:${p}`);
+    for (const s of legend.sleeps) valid.add(`s:${s}`);
+    const next = new Set<StateKey>();
+    for (const k of selectedStates) if (valid.has(k)) next.add(k);
+    return next.size ? next : EMPTY_STATES;
+  }, [selectedStates, legend]);
+
+  useEffect(() => {
+    if (!data) return;
+    const valid = new Set<StateKey>();
+    for (const p of legend.postures) valid.add(`p:${p}`);
+    for (const s of legend.sleeps) valid.add(`s:${s}`);
+    setSelectedStates((prev) => {
+      if (!prev.size) return prev;
+      let changed = false;
+      const next = new Set<StateKey>();
+      for (const k of prev) {
+        if (valid.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [data, legend]);
+
+  useEffect(() => {
+    engine.current?.setStateFilter(activeStates);
+  }, [activeStates]);
+
+  const toggleState = useCallback((key: StateKey) => {
+    setSelectedStates((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const multiDay = q[1] > q[0] && fmtDate(q[0]) !== fmtDate(q[1] - 1);
+  const markTerms = useMemo(() => splitTerms(markQuery), [markQuery]);
+  const highlightRe = useMemo(() => buildHighlightRe(markTerms), [markTerms]);
+  const indexedMarks = useMemo(() => {
+    const marks = data?.marks ?? [];
+    return marks.map((m) => {
+      const timeStr = multiDay ? fmt(m.t).slice(5) : fmtTime(m.t);
+      const hay = `${timeStr} ${m.text}${m.source === "alert" ? " 平台告警" : ""}${m.alarm ? " 告警" : ""}`.toLowerCase();
+      return { m, timeStr, hay };
+    });
+  }, [data, multiDay]);
+  const filteredItems = useMemo(
+    () => (markTerms.length ? indexedMarks.filter((x) => markTerms.every((t) => x.hay.includes(t))) : indexedMarks),
+    [indexedMarks, markTerms],
+  );
+  const filteredMarks = useMemo(() => (markTerms.length ? filteredItems.map((x) => x.m) : (data?.marks ?? [])), [filteredItems, markTerms, data]);
+  const totalAlarms = useMemo(() => (data?.marks ?? []).filter((m) => m.alarm).length, [data]);
+  const filteredAlarms = useMemo(() => (markTerms.length ? filteredMarks.filter((m) => m.alarm).length : totalAlarms), [filteredMarks, markTerms, totalAlarms]);
+
   if (!roomId) return <Empty style={{ marginTop: 60 }} description="这台设备没有绑定房间，时间回溯按房间查询，绑定房间后才能使用" />;
   if (roomError) return <Empty style={{ marginTop: 60 }} description={`加载房间失败：${roomError}`} />;
 
   const devices = detail?.devices?.filter((d) => d.sn) ?? [];
-  const multiDay = q[1] > q[0] && fmtDate(q[0]) !== fmtDate(q[1] - 1);
   const en = engine.current;
 
   return (
@@ -349,23 +406,50 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
               <Button size="small" icon={<MinusOutlined />} onClick={() => en?.zoomRoom(1 / 1.25)} aria-label="缩小" />
             </Tooltip>
           </div>
-          <div className="rp-legend">
-            {legend.postures.map((k) => (
-              <span key={k}>
-                <i style={{ background: POSTURES[k].color }} />
-                {POSTURES[k].text}
-              </span>
-            ))}
+          <div className={`rp-legend${activeStates.size ? " filtering" : ""}`} role="group" aria-label="按状态筛选时间线">
+            {legend.postures.map((k) => {
+              const key: StateKey = `p:${k}`;
+              const on = activeStates.has(key);
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  className={`rp-legend-item${on ? " active" : ""}`}
+                  aria-pressed={on}
+                  title={on ? `取消筛选「${POSTURES[k].text}」` : `仅在时间线显示「${POSTURES[k].text}」（可多选）`}
+                  onClick={() => toggleState(key)}
+                >
+                  <i style={{ background: POSTURES[k].color }} />
+                  {POSTURES[k].text}
+                </button>
+              );
+            })}
             {legend.sleeps.length > 0 && (
               <>
                 {legend.postures.length > 0 && <span className="rp-legend-sep">在床睡眠</span>}
-                {legend.sleeps.map((k) => (
-                  <span key={`s${k}`}>
-                    <i style={{ background: SLEEP_STATES[k].color }} />
-                    {SLEEP_STATES[k].short}
-                  </span>
-                ))}
+                {legend.sleeps.map((k) => {
+                  const key: StateKey = `s:${k}`;
+                  const on = activeStates.has(key);
+                  return (
+                    <button
+                      key={`s${k}`}
+                      type="button"
+                      className={`rp-legend-item${on ? " active" : ""}`}
+                      aria-pressed={on}
+                      title={on ? `取消筛选「${SLEEP_STATES[k].short}」` : `仅在时间线显示「${SLEEP_STATES[k].short}」（可多选）`}
+                      onClick={() => toggleState(key)}
+                    >
+                      <i style={{ background: SLEEP_STATES[k].color }} />
+                      {SLEEP_STATES[k].short}
+                    </button>
+                  );
+                })}
               </>
+            )}
+            {activeStates.size > 0 && (
+              <button type="button" className="rp-legend-clear" onClick={() => setSelectedStates(EMPTY_STATES)}>
+                全部
+              </button>
             )}
           </div>
           {(!detail || (data && !data.allTs.length && !data.tracks.length && !data.sleepLanes.length)) && (
@@ -378,12 +462,37 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
           <h3>
             事件 / 告警
             {data && data.marks.length > 0 && (
-              <span className="muted small">
-                {data.marks.filter((m) => m.alarm).length} 告警 / {data.marks.length} 条
+              <span
+                className="muted small"
+                title={
+                  markTerms.length
+                    ? `${filteredAlarms} 告警 · 匹配 ${filteredMarks.length} 条 / 共 ${data.marks.length} 条`
+                    : `${totalAlarms} 告警 / 共 ${data.marks.length} 条`
+                }
+              >
+                {markTerms.length ? `匹配 ${filteredMarks.length} / ${data.marks.length} 条` : `${totalAlarms} 告警 / ${data.marks.length} 条`}
               </span>
             )}
           </h3>
-          <MarkList clock={clock} data={data} multiDay={multiDay} onGoto={(t) => en?.gotoMark(t)} />
+          <div className="rp-marks-filter">
+            <Input
+              size="small"
+              allowClear
+              prefix={<SearchOutlined className="rp-marks-filter-icon" />}
+              placeholder="搜索事件 / 告警 / 时间"
+              value={markQuery}
+              onChange={(e) => setMarkQuery(e.target.value)}
+              aria-label="筛选事件"
+            />
+          </div>
+          <MarkList
+            clock={clock}
+            items={filteredItems}
+            marks={filteredMarks}
+            total={data?.marks.length ?? 0}
+            highlightRe={highlightRe}
+            onGoto={(t) => en?.gotoMark(t)}
+          />
         </aside>
       </div>
 
@@ -419,14 +528,14 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
         <Tooltip title="回到开始">
           <Button icon={<VerticalRightOutlined />} onClick={() => en?.toStart()} disabled={!data} aria-label="回到开始" />
         </Tooltip>
-        <Tooltip title="上一个事件 / 告警">
-          <Button icon={<StepBackwardOutlined />} onClick={() => en?.jumpMark(-1)} disabled={!data} aria-label="上一个事件" />
+        <Tooltip title={markTerms.length ? "上一个筛选事件" : "上一个事件 / 告警"}>
+          <Button icon={<StepBackwardOutlined />} onClick={() => en?.jumpMark(-1, filteredMarks)} disabled={!data || !filteredMarks.length} aria-label="上一个事件" />
         </Tooltip>
         <Tooltip title="播放 / 暂停（空格）">
           <Button type="primary" icon={playing ? <PauseOutlined /> : <CaretRightOutlined />} onClick={() => en?.toggle()} disabled={!data} aria-label="播放或暂停" />
         </Tooltip>
-        <Tooltip title="下一个事件 / 告警">
-          <Button icon={<StepForwardOutlined />} onClick={() => en?.jumpMark(1)} disabled={!data} aria-label="下一个事件" />
+        <Tooltip title={markTerms.length ? "下一个筛选事件" : "下一个事件 / 告警"}>
+          <Button icon={<StepForwardOutlined />} onClick={() => en?.jumpMark(1, filteredMarks)} disabled={!data || !filteredMarks.length} aria-label="下一个事件" />
         </Tooltip>
         <span className="rp-field">
           倍速
@@ -560,11 +669,45 @@ function StageAlerts({ clock, data }: { clock: Clock; data: ReplayData | null })
   );
 }
 
+/** 关键字按空格拆开，全部包含才算匹配，不区分大小写 */
+function splitTerms(keyword: string) {
+  return keyword.toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function escapeRe(s: string) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildHighlightRe(terms: string[]) {
+  if (!terms.length) return undefined;
+  const sorted = [...terms].sort((a, b) => b.length - a.length);
+  return new RegExp(`(${sorted.map(escapeRe).join("|")})`, "gi");
+}
+
+function highlight(text: string, re?: RegExp): ReactNode {
+  if (!re) return text;
+  return text.split(re).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part));
+}
+
 /** 事件列表很长：只有当前事件变化时才更新，而且只重渲染前后两行 */
-function MarkList({ clock, data, multiDay, onGoto }: { clock: Clock; data: ReplayData | null; multiDay: boolean; onGoto: (t: number) => void }) {
+function MarkList({
+  clock,
+  items,
+  marks,
+  total,
+  highlightRe,
+  onGoto,
+}: {
+  clock: Clock;
+  items: { m: Mark; timeStr: string }[];
+  marks: Mark[];
+  total: number;
+  highlightRe?: RegExp;
+  onGoto: (t: number) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
-  const scrollIdx = useSyncExternalStore(clock.subscribe, () => (data ? markFocusAt(data.marks, clock.get()).scrollIdx : -1));
-  const activeIdx = useSyncExternalStore(clock.subscribe, () => (data ? markFocusAt(data.marks, clock.get()).activeIdx : -1));
+  const scrollIdx = useSyncExternalStore(clock.subscribe, () => (marks.length ? markFocusAt(marks, clock.get()).scrollIdx : -1));
+  const activeIdx = useSyncExternalStore(clock.subscribe, () => (marks.length ? markFocusAt(marks, clock.get()).activeIdx : -1));
   const goto = useRef(onGoto);
   goto.current = onGoto;
   const onClick = useCallback((t: number) => goto.current(t), []);
@@ -573,10 +716,20 @@ function MarkList({ clock, data, multiDay, onGoto }: { clock: Clock; data: Repla
   }, [scrollIdx]);
   return (
     <div className="rp-marks" ref={ref}>
-      {data?.marks.length ? (
-        data.marks.map((m, i) => <MarkItem key={i} m={m} current={i === activeIdx} recent={activeIdx < 0 && i === scrollIdx} multiDay={multiDay} onClick={onClick} />)
+      {items.length ? (
+        items.map(({ m, timeStr }, i) => (
+          <MarkItem
+            key={`${m.t}:${m.sn}:${m.source}:${i}`}
+            m={m}
+            timeStr={timeStr}
+            current={i === activeIdx}
+            recent={activeIdx < 0 && i === scrollIdx}
+            highlightRe={highlightRe}
+            onClick={onClick}
+          />
+        ))
       ) : (
-        <div className="muted small">无事件</div>
+        <div className="muted small rp-marks-empty">{total > 0 ? "没有匹配的事件" : "无事件"}</div>
       )}
     </div>
   );
@@ -584,15 +737,17 @@ function MarkList({ clock, data, multiDay, onGoto }: { clock: Clock; data: Repla
 
 const MarkItem = memo(function MarkItem({
   m,
+  timeStr,
   current,
   recent,
-  multiDay,
+  highlightRe,
   onClick,
 }: {
   m: Mark;
+  timeStr: string;
   current: boolean;
   recent: boolean;
-  multiDay: boolean;
+  highlightRe?: RegExp;
   onClick: (t: number) => void;
 }) {
   return (
@@ -602,10 +757,10 @@ const MarkItem = memo(function MarkItem({
       onClick={() => onClick(m.t)}
     >
       <i className="rp-dot" style={{ background: m.color }} />
-      <span className="mono">{multiDay ? fmt(m.t).slice(5) : fmtTime(m.t)}</span>
+      <span className="mono">{highlight(timeStr, highlightRe)}</span>
       <span className="txt">
-        {m.text}
-        {m.source === "alert" && <em className="rp-mark-src">平台告警</em>}
+        {highlight(m.text, highlightRe)}
+        {m.source === "alert" && <em className="rp-mark-src">{highlight("平台告警", highlightRe)}</em>}
       </span>
     </button>
   );

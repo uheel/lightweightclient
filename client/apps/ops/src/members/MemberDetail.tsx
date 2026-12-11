@@ -18,6 +18,7 @@ import {
 } from "../api/member";
 import type { MemberDicts } from "./dialogs";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
+import { PermButton, usePerm } from "../workspace/Perm";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const GENDER: Record<number, string> = { 1: "男", 2: "女" };
@@ -67,6 +68,9 @@ export default function MemberDetail({
   onChanged: () => void;
 }) {
   const { message, modal } = App.useApp();
+  const { allowed: canBind } = usePerm(["DEVICE_RADAR_MANAGE:link", "BASIC_INFO_MEMBER:update"]);
+  const { allowed: canUnbind } = usePerm(["DEVICE_RADAR_MANAGE:unlink", "BASIC_INFO_MEMBER:update"]);
+  const { allowed: canUpdate } = usePerm("BASIC_INFO_MEMBER:update");
   const [detail, setDetail] = useState<Detail>();
   const [devices, setDevices] = useState<MemberDevice[]>();
   const [relatives, setRelatives] = useState<Relative[]>();
@@ -197,9 +201,9 @@ export default function MemberDetail({
           <h1>{member.realName}</h1>
           <span className={`grade ${state === "in" ? "ok" : state === "lost" ? "bad" : ""}`}>{STATE_TEXT[state]}</span>
           <span className="grow" />
-          <Button icon={<EditOutlined />} onClick={onEdit}>
+          <PermButton perm="BASIC_INFO_MEMBER:update" icon={<EditOutlined />} onClick={onEdit}>
             修改资料
-          </Button>
+          </PermButton>
         </div>
       </div>
 
@@ -234,28 +238,30 @@ export default function MemberDetail({
                 </span>
               </div>
               <Space wrap>
-                <Button onClick={onAdjust}>调到空床</Button>
-                <Button icon={<SwapOutlined />} onClick={onSwap}>
+                <PermButton perm={["BASIC_INFO_MEMBER:bed-adjust", "BASIC_INFO_MEMBER:update"]} onClick={onAdjust}>
+                  调到空床
+                </PermButton>
+                <PermButton perm={["BASIC_INFO_MEMBER:bed-swap", "BASIC_INFO_MEMBER:update"]} icon={<SwapOutlined />} onClick={onSwap}>
                   和别人对调
-                </Button>
-                <Button danger onClick={onCheckOut}>
+                </PermButton>
+                <PermButton perm={["BASIC_INFO_MEMBER:bed-adjust", "BASIC_INFO_MEMBER:update"]} danger onClick={onCheckOut}>
                   退住
-                </Button>
+                </PermButton>
               </Space>
             </>
           ) : state === "lost" ? (
             <>
               <Alert type="warning" showIcon message="平台记着已入住，但哪张床上都没有他" description="通常是别人被调到了他的床上。先办退住，再重新入住。" style={{ marginBottom: 10 }} />
-              <Button danger onClick={onCheckOut}>
+              <PermButton perm={["BASIC_INFO_MEMBER:bed-adjust", "BASIC_INFO_MEMBER:update"]} danger onClick={onCheckOut}>
                 退住
-              </Button>
+              </PermButton>
             </>
           ) : (
             <>
               <p className="muted">{state === "out" ? "已退住，可以重新办理入住。" : "还没入住。"}</p>
-              <Button type="primary" onClick={onCheckIn}>
+              <PermButton perm={["BASIC_INFO_MEMBER:bed-adjust", "BASIC_INFO_MEMBER:update"]} type="primary" onClick={onCheckIn}>
                 办理入住
-              </Button>
+              </PermButton>
             </>
           )}
         </div>
@@ -275,8 +281,8 @@ export default function MemberDetail({
                 <li key={x.deviceId}>
                   <span className="grow">{x.deviceName || x.sn}</span>
                   <span className="mono muted">{x.sn}</span>
-                  <Popconfirm title="取消关联这台设备？" okText="取消关联" okButtonProps={{ danger: true }} onConfirm={() => unbind(x)}>
-                    <Button type="text" size="small" icon={<DeleteOutlined />} title="取消关联" />
+                  <Popconfirm title="取消关联这台设备？" okText="取消关联" okButtonProps={{ danger: true }} disabled={!canUnbind} onConfirm={() => unbind(x)}>
+                    <PermButton perm={["DEVICE_RADAR_MANAGE:unlink", "BASIC_INFO_MEMBER:update"]} type="text" size="small" icon={<DeleteOutlined />} title="取消关联" />
                   </Popconfirm>
                 </li>
               ))}
@@ -285,10 +291,10 @@ export default function MemberDetail({
           <Select
             showSearch
             value={null}
-            placeholder="关联一台设备（按名称或 SN 搜索）"
+            placeholder={canBind ? "关联一台设备（按名称或 SN 搜索）" : "当前账号无设备关联权限"}
             style={{ width: "100%" }}
             loading={candLoading || busy === "bind"}
-            disabled={busy === "bind"}
+            disabled={!canBind || busy === "bind"}
             onFocus={loadCands}
             onOpenChange={(o) => o && loadCands()}
             onChange={(v: string) => v && bind(v)}
@@ -320,8 +326,8 @@ export default function MemberDetail({
                     <span className="muted small"> · {codeLabel(dicts.relations, r.relationshipType) ?? "亲友"}</span>
                   </span>
                   <span className="mono muted">{r.phoneNumber}</span>
-                  <Popconfirm title={`解除和"${r.realName}"的关系？`} description="亲友那条记录仍留在长者列表里" okText="解除" okButtonProps={{ danger: true }} onConfirm={() => dropRelative(r)}>
-                    <Button type="text" size="small" icon={<DeleteOutlined />} title="解除关系" />
+                  <Popconfirm title={`解除和"${r.realName}"的关系？`} description="亲友那条记录仍留在长者列表里" okText="解除" okButtonProps={{ danger: true }} disabled={!canUpdate} onConfirm={() => dropRelative(r)}>
+                    <PermButton perm="BASIC_INFO_MEMBER:update" type="text" size="small" icon={<DeleteOutlined />} title="解除关系" />
                   </Popconfirm>
                 </li>
               ))}
@@ -350,9 +356,9 @@ export default function MemberDetail({
               <span className="muted small">平台按手机号认人：手机号已登记过的会直接关联那个人；亲友也会出现在长者列表里</span>
             </div>
           ) : (
-            <Button size="small" icon={<PlusOutlined />} onClick={() => setAddingRel(true)}>
+            <PermButton perm="BASIC_INFO_MEMBER:update" size="small" icon={<PlusOutlined />} onClick={() => setAddingRel(true)}>
               加亲友
-            </Button>
+            </PermButton>
           )}
         </div>
       </div>
@@ -361,9 +367,9 @@ export default function MemberDetail({
         {state === "in" || state === "lost" ? (
           <span className="muted small">要删除这位长者，先办理退住（平台删除不会腾出床位）</span>
         ) : (
-          <Button danger icon={<DeleteOutlined />} onClick={onDelete}>
+          <PermButton perm="BASIC_INFO_MEMBER:delete" danger icon={<DeleteOutlined />} onClick={onDelete}>
             从本机构删除
-          </Button>
+          </PermButton>
         )}
       </div>
     </div>

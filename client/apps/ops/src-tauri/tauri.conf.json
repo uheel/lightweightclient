@@ -25,7 +25,8 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https: http: ws: wss: data: blob:; media-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' https: http:; object-src 'none'; base-uri 'self'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https: http: ws: wss: data: blob:; media-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' https: http:; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Tabs } from "antd";
+import { Tabs } from "antd";
 import { DeleteOutlined } from "@ant-design/icons";
 import { formatPlatformDateTime, parsePlatformTime } from "@radar/core";
 import { lastSeen } from "../../pages/DevicesPage";
@@ -10,6 +10,7 @@ import MasterRooms from "./MasterRooms";
 import CallRecords from "./CallRecords";
 import MasterSipActions from "./MasterSip";
 import DeleteOtherDialog from "../DeleteOtherDialog";
+import { PermButton } from "../../workspace/Perm";
 
 const fmt = (t?: string) => (t ? `${formatPlatformDateTime(parsePlatformTime(t))}（${lastSeen(t)}）` : "—");
 
@@ -98,9 +99,9 @@ export default function MasterDetail({
         </div>
       </div>
       <div className="dev-danger">
-        <Button danger icon={<DeleteOutlined />} onClick={() => setDeleting(true)}>
+        <PermButton perm="DEVICE_MASTER_MANAGE:delete" danger icon={<DeleteOutlined />} onClick={() => setDeleting(true)}>
           删除设备
-        </Button>
+        </PermButton>
         <span className="muted small">覆盖房间和通讯录会一起解除</span>
       </div>
     </div>

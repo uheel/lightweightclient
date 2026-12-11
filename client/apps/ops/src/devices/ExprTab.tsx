@@ -6,6 +6,7 @@ import { formatPlatformTime, platformNow } from "@radar/core";
 import type { Radar } from "../api/device";
 import { getCodes, type CodeOption } from "../api/member";
 import { verifyExpression } from "../api/scene";
+import { readJson, STORAGE_KEYS, writeJson } from "../workspace/storage";
 
 /**
  * 表达式实验：在设备上当场求值场景表达式，摸清函数、变量和数据的样子（见 docs/site-analysis.md"场景表达式"）。
@@ -41,22 +42,10 @@ interface Run {
   pending?: boolean;
 }
 
-const HISTORY_KEY = "ops:expr-history";
+const HISTORY_KEY = STORAGE_KEYS.exprHistory;
 const HISTORY_MAX = 100;
-const loadHistory = (): Run[] => {
-  try {
-    return (JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]") as Run[]).filter((r) => !r.pending);
-  } catch {
-    return [];
-  }
-};
-const saveHistory = (runs: Run[]) => {
-  try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(runs.filter((r) => !r.pending).slice(0, HISTORY_MAX)));
-  } catch {
-    /* 本机存不了就不存 */
-  }
-};
+const loadHistory = (): Run[] => readJson<Run[]>(HISTORY_KEY, []).filter((r) => !r.pending);
+const saveHistory = (runs: Run[]) => writeJson(HISTORY_KEY, runs.filter((r) => !r.pending).slice(0, HISTORY_MAX));
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const clock = (ms: number) => formatPlatformTime(ms);

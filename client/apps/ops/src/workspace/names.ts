@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { session } from "@radar/core";
 import { GROUPS, MODULES, moduleAllowed, type GroupKey, type ModuleKey } from "./modules";
+import { readJson, STORAGE_KEYS, writeJson } from "./storage";
 
 /** 类别：内置的（GroupKey）或系统设置里新增的（"c" 开头） */
 export type GroupId = GroupKey | `c${string}`;
@@ -49,7 +50,7 @@ const defaultHidden = (k: string): k is ModuleKey => (DEFAULT_HIDDEN as string[]
 const HOME = new Map<ModuleKey, GroupKey>(GROUPS.flatMap((g) => g.keys.map((k) => [k, g.key] as const)));
 const ORDER = GROUPS.flatMap((g) => g.keys);
 
-const KEY = "ops.customNames";
+const KEY = STORAGE_KEYS.customNames;
 /** 名字最长几个字，太长方块和标签放不下 */
 export const NAME_MAX = 12;
 /** 新增类别没起名字时显示的名字 */
@@ -65,11 +66,7 @@ const isAdded = (k: string): k is `c${string}` => !GROUPS.some((g) => g.key === 
 const allGroups = (n: CustomNames): GroupId[] => [...GROUPS.map((g) => g.key), ...(n.added ?? []).map((g) => g.key)];
 
 function load(): CustomNames {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? "{}") as CustomNames;
-  } catch {
-    return {};
-  }
+  return readJson<CustomNames>(KEY, {});
 }
 
 let current = load();
@@ -77,11 +74,7 @@ const listeners = new Set<() => void>();
 
 function save(next: CustomNames) {
   current = next;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(next));
-  } catch {
-    /* 存不了也照样生效到关窗 */
-  }
+  writeJson(KEY, next);
   listeners.forEach((f) => f());
 }
 
@@ -245,14 +238,18 @@ export function useNames() {
   };
 }
 
-/** 链接模块填的网址：没写 http(s):// 的补 https://；填得不像网址返回 undefined */
+/** 链接模块填的网址：仅允许 http/https（显式拒绝 javascript:/file:/tauri:/data: 等协议及带凭据 URL）；省略协议时补 https:// */
 export function linkUrl(raw: string | undefined): string | undefined {
   const v = raw?.trim();
   if (!v) return undefined;
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(v);
+  if (hasScheme && !/^https?:\/\//i.test(v)) return undefined;
   const full = /^https?:\/\//i.test(v) ? v : `https://${v}`;
   try {
     const u = new URL(full);
-    return u.hostname.includes(".") || u.hostname === "localhost" ? u.href : undefined;
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+    if (u.username || u.password) return undefined;
+    return u.hostname.includes(".") || u.hostname === "localhost" || u.hostname.startsWith("[") ? u.href : undefined;
   } catch {
     return undefined;
   }
