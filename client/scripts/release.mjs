@@ -18,12 +18,12 @@
  *   - wrangler 已登录（npx wrangler login），或设了 CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const root = realpathSync.native(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const args = process.argv.slice(2);
 const flag = (name) => {
   const i = args.indexOf(name);

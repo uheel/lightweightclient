@@ -1,5 +1,6 @@
 // 两个客户端共用的 vite 配置。
 // 用纯 JS 写：vite 加载配置时会把 workspace 包当作外部模块交给 Node 直接执行，不会编译 .ts。
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import react from "@vitejs/plugin-react";
@@ -34,7 +35,36 @@ function routeProxyReq(req) {
 export function createViteConfig(port) {
   const host = process.env.TAURI_DEV_HOST;
   return {
-    plugins: [react()],
+    plugins: [
+      {
+        // Windows 下终端/工具可能传入小写盘符或不同大小写的 cwd（如 c:\...），
+        // 而 npm workspace 的 NTFS Junction（@radar/core）解析后为规范大小写（C:\...）。
+        // Rolldown 按字符串区分模块 ID，会导致 react/antd 等共享依赖被打包两份，运行时报错
+        // "Cannot read properties of null (reading 'useState')"。这里将 root 规范化为真实路径。
+        name: "normalize-windows-root",
+        config(userConfig) {
+          const base = userConfig.root ?? process.cwd();
+          try {
+            const real = fs.realpathSync.native(base);
+            if (real !== base) return { root: real };
+          } catch {}
+        },
+        buildEnd() {
+          const reactEntries = [...this.getModuleIds()].filter((id) =>
+            /[\\/]node_modules[\\/]react[\\/]index\.js$/i.test(id)
+          );
+          if (reactEntries.length > 1) {
+            throw new Error(
+              `检测到多个 React 实例被同时打包，请检查路径大小写或依赖重复：\n${reactEntries.join("\n")}`
+            );
+          }
+        },
+      },
+      react(),
+    ],
+    resolve: {
+      dedupe: ["react", "react-dom"],
+    },
     clearScreen: false,
     server: {
       port,
