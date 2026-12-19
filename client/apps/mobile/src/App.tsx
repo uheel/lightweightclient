@@ -1,22 +1,31 @@
 ﻿import { useEffect, useState } from "react";
-import { Cpu, QrCode, Radio, User } from "lucide-react";
+import { QrCode } from "lucide-react";
 import { realtime, session, startRealtime, stopRealtime, type RealtimeState, type Session } from "@radar/core/runtime";
 import type { Radar } from "@radar/setup/api/device";
+import { BottomSheet } from "./components/BottomSheet";
 import { ToastProvider } from "./components/Toast";
 import { LoginPage } from "./pages/LoginPage";
+import { RoleSelectPage } from "./pages/RoleSelectPage";
+import { loadInstallerPrefs, setRoleMode, type AppRoleMode } from "./storage/installerPrefs";
 import { DevicesTab } from "./tabs/DevicesTab";
 import { ProfileTab } from "./tabs/ProfileTab";
 import { QuickSetupTab } from "./tabs/QuickSetupTab";
+import { SimpleRoomsTab } from "./tabs/SimpleRoomsTab";
+import { SimpleSetupTab } from "./tabs/SimpleSetupTab";
 
-type TabKey = "setup" | "devices" | "profile";
+type TabKey = "setup" | "devices";
 
 export default function App({ initialSession }: { initialSession: Session | null }) {
+  const [roleMode, setRoleModeState] = useState<AppRoleMode | undefined>(() => loadInstallerPrefs().roleMode);
   const [cur, setCur] = useState<Session | null>(initialSession);
   const [expired, setExpired] = useState(false);
-  const [tab, setTab] = useState<TabKey>("setup");
+  const [tab, setTab] = useState<TabKey>(() => (loadInstallerPrefs().roleMode === "simple" ? "devices" : "setup"));
   const [rt, setRt] = useState<RealtimeState>(realtime.state);
   const [pendingDevice, setPendingDevice] = useState<Radar | null>(null);
   const [devicesRefresh, setDevicesRefresh] = useState(0);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [dockVisible, setDockVisible] = useState(true);
+  const [scanTrigger, setScanTrigger] = useState(0);
 
   useEffect(() => {
     const offS = session.subscribe((next, reason) => {
@@ -39,70 +48,164 @@ export default function App({ initialSession }: { initialSession: Session | null
     }
   }, [cur?.token, cur?.orgId]);
 
-  if (!cur) {
+  function handleSelectRole(mode: AppRoleMode) {
+    setRoleMode(mode);
+    setRoleModeState(mode);
+    setTab(mode === "simple" ? "devices" : "setup");
+    setPendingDevice(null);
+    setProfileOpen(false);
+    setDockVisible(true);
+  }
+
+  function switchTab(next: TabKey) {
+    setTab(next);
+    setDockVisible(true);
+  }
+
+  // 1. 首次打开 App：先弹出双身份架构引导页
+  if (!roleMode) {
     return (
       <ToastProvider>
-        <LoginPage onLoggedIn={(s) => setCur(s)} expiredHint={expired} />
+        <RoleSelectPage onSelect={handleSelectRole} />
       </ToastProvider>
     );
   }
 
-  const rtOk = rt === "connected";
-  const rtWarn = rt === "connecting" || rt === "reconnecting";
+  // 2. 登录页（按身份模式适配主题与服务器入口）
+  if (!cur) {
+    return (
+      <ToastProvider>
+        <LoginPage
+          roleMode={roleMode}
+          onSwitchRole={() => setRoleModeState(undefined)}
+          onLoggedIn={(s) => setCur(s)}
+          expiredHint={expired}
+        />
+      </ToastProvider>
+    );
+  }
+
+  const isSimple = roleMode === "simple";
+  const displayName = cur.realName || cur.nickName || cur.userName || "我";
+  const userInitial = displayName.trim().slice(0, 1).toUpperCase();
 
   return (
     <ToastProvider>
-      <div className="m-app">
-        <header className="m-topbar">
-          <div className="m-topbar-left">
-            <div className="m-logo-mark">
-              <Radio size={17} />
-            </div>
-            <div className="m-topbar-title">
-              <b>雷达快配</b>
-              <span>{cur.orgName}</span>
-            </div>
-          </div>
-          <span className="m-rt-pill">
-            <span className={`m-rt-dot${rtOk ? " ok" : rtWarn ? " warn" : ""}`} />
-            {rtOk ? "实时已连" : rtWarn ? "连接中" : "未连接"}
-          </span>
-        </header>
+      <div className="m-app" data-role={roleMode}>
+        {tab === "setup" &&
+          (isSimple ? (
+            <SimpleSetupTab
+              s={cur}
+              orgName={cur.orgName}
+              userInitial={userInitial}
+              rtState={rt}
+              onOpenProfile={() => setProfileOpen(true)}
+              onDockVisibleChange={setDockVisible}
+              externalDevice={pendingDevice}
+              onClearExternal={() => setPendingDevice(null)}
+              onGoRooms={() => {
+                setDevicesRefresh((n) => n + 1);
+                switchTab("devices");
+              }}
+            />
+          ) : (
+            <QuickSetupTab
+              s={cur}
+              orgName={cur.orgName}
+              userInitial={userInitial}
+              rtState={rt}
+              scanTrigger={scanTrigger}
+              onOpenProfile={() => setProfileOpen(true)}
+              onDockVisibleChange={setDockVisible}
+              externalDevice={pendingDevice}
+              onClearExternal={() => setPendingDevice(null)}
+              onRefreshTrigger={() => setDevicesRefresh((n) => n + 1)}
+            />
+          ))}
 
-        {tab === "setup" && (
-          <QuickSetupTab
-            s={cur}
-            externalDevice={pendingDevice}
-            onClearExternal={() => setPendingDevice(null)}
-            onRefreshTrigger={() => setDevicesRefresh((n) => n + 1)}
-          />
+        {tab === "devices" &&
+          (isSimple ? (
+            <SimpleRoomsTab
+              orgId={cur.orgId}
+              refreshKey={devicesRefresh}
+              orgName={cur.orgName}
+              userInitial={userInitial}
+              rtState={rt}
+              onOpenProfile={() => setProfileOpen(true)}
+              onGoSetup={() => switchTab("setup")}
+              onReconfigure={(d) => {
+                setPendingDevice(d);
+                switchTab("setup");
+              }}
+            />
+          ) : (
+            <DevicesTab
+              orgId={cur.orgId}
+              refreshKey={devicesRefresh}
+              orgName={cur.orgName}
+              userInitial={userInitial}
+              rtState={rt}
+              onOpenProfile={() => setProfileOpen(true)}
+              onConfigureDevice={(d) => {
+                setPendingDevice(d);
+                switchTab("setup");
+              }}
+            />
+          ))}
+
+        {/* 悬浮底部导航：家属端居中双胶囊，运维端双胶囊 + 独立圆快门扫码键 */}
+        {dockVisible && isSimple && (
+          <nav className="m-simple-dock" aria-label="主导航">
+            <button type="button" className={tab === "devices" ? "active" : ""} onClick={() => switchTab("devices")}>
+              守护
+            </button>
+            <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => switchTab("setup")}>
+              装机
+            </button>
+          </nav>
         )}
-        {tab === "devices" && (
-          <DevicesTab
-            orgId={cur.orgId}
-            refreshKey={devicesRefresh}
-            onConfigureDevice={(d) => {
-              setPendingDevice(d);
-              setTab("setup");
+
+        {dockVisible && !isSimple && (
+          <nav className="m-pro-dock" aria-label="主导航">
+            <div className="m-pro-dock-pill">
+              <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => switchTab("setup")}>
+                快配舞台
+              </button>
+              <button type="button" className={tab === "devices" ? "active" : ""} onClick={() => switchTab("devices")}>
+                空间
+              </button>
+            </div>
+            <button
+              type="button"
+              className="m-scan-shutter"
+              aria-label="扫码快配雷达"
+              onClick={() => {
+                setTab("setup");
+                setDockVisible(true);
+                setScanTrigger((n) => n + 1);
+              }}
+            >
+              <QrCode size={21} />
+            </button>
+          </nav>
+        )}
+
+        <BottomSheet
+          open={profileOpen}
+          title={isSimple ? "个人与设置" : "工作台设置"}
+          onClose={() => setProfileOpen(false)}
+        >
+          <ProfileTab
+            s={cur}
+            roleMode={roleMode}
+            inSheet
+            onChangeRoleMode={handleSelectRole}
+            onSessionChange={(next) => {
+              setCur(next);
+              if (!next) setProfileOpen(false);
             }}
           />
-        )}
-        {tab === "profile" && <ProfileTab s={cur} onSessionChange={setCur} />}
-
-        <nav className="m-tabbar">
-          <button type="button" className={`m-tab-btn${tab === "setup" ? " active" : ""}`} onClick={() => setTab("setup")}>
-            <QrCode size={21} />
-            <span>快配</span>
-          </button>
-          <button type="button" className={`m-tab-btn${tab === "devices" ? " active" : ""}`} onClick={() => setTab("devices")}>
-            <Cpu size={21} />
-            <span>设备</span>
-          </button>
-          <button type="button" className={`m-tab-btn${tab === "profile" ? " active" : ""}`} onClick={() => setTab("profile")}>
-            <User size={21} />
-            <span>我的</span>
-          </button>
-        </nav>
+        </BottomSheet>
       </div>
     </ToastProvider>
   );

@@ -5,6 +5,7 @@ export * from "./devices/angle";
 export * from "./devices/dialNumber";
 export * from "./hooks/useLiveMap";
 export * from "./hooks/useLiveTargets";
+export * from "./hooks/useLiveAngle";
 export * from "./setup/presets";
 export * from "./setup/engine";
 export * from "./rooms/qinglan";

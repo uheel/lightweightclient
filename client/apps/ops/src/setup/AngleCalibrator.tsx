@@ -1,18 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { App, Button, Tag } from "antd";
 import { CheckCircleFilled, CompassOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
-import { formatPlatformAgo, isAbortError, platformNow } from "@radar/core";
-import { getDeviceReport, isSlim, writeDeviceProperties, type Heartbeat } from "../api/device";
+import { formatPlatformAgo } from "@radar/core";
+import { useLiveAngle } from "@radar/setup/hooks/useLiveAngle";
+import type { Heartbeat } from "../api/device";
 import { evaluate, GRADE_TEXT, signed } from "../devices/angle";
 import { BubbleLevel, PitchView } from "../devices/angleviews/Gauges";
 
 /**
  * 向导内嵌的实时安装角度校准器：
- * - 自动轮询最新角度心跳，并用自然语言告诉安装员怎么微调支架（抬头/低头/向左/向右）；
- * - Ultra (13/15 型) 支持一键开启 70 秒连续角度上报，边拧支架边看气泡进绿圈。
+ * - 复用 @radar/setup 的 useLiveAngle，直接绕开 getDeviceReport 的 15 秒缓存与 5 分钟冷却实时拉取最新 [10, ...] 帧；
+ * - Ultra (13/15 型) 支持一键开启 70 秒连续角度上报，自动监听 DeviceResponse 并在 code 103 时自动重试。
  */
-
-const CONTINUOUS_MS = 70_000;
 
 function adjustmentTips(hb: Heartbeat, installType: number): string[] {
   const ev = evaluate(hb, installType);
@@ -20,10 +19,8 @@ function adjustmentTips(hb: Heartbeat, installType: number): string[] {
   const tips: string[] = [];
   const ax = ev.axes.find((a) => a.k === "x")!;
   const ay = ev.axes.find((a) => a.k === "y")!;
-  const az = ev.axes.find((a) => a.k === "z")!;
 
   if (installType === 1) {
-    // 侧装：标准 x=0°, y=68° (俯角 22°), z=22°
     if (Math.abs(ay.dev) > ev.tol) {
       const pitch = 90 - ay.value;
       tips.push(
@@ -34,18 +31,19 @@ function adjustmentTips(hb: Heartbeat, installType: number): string[] {
     }
     if (Math.abs(ax.dev) > ev.tol) {
       tips.push(
-        ax.dev > 0
-          ? `机身左右倾斜（x ${signed(ax.dev)}）：请向左稍微调平`
-          : `机身左右倾斜（x ${signed(ax.dev)}）：请向右稍微调平`,
+        ax.dev > 0 ? `机身左右倾斜（x ${signed(ax.dev)}）：请向左稍微调平` : `机身左右倾斜（x ${signed(ax.dev)}）：请向右稍微调平`,
       );
     }
   } else {
-    // 顶装：标准 x=0°, y=0°, z=90°
-    if (Math.abs(ax.dev) > ev.tol || Math.abs(ay.dev) > ev.tol || Math.abs(az.dev) > ev.tol) {
+    if (Math.abs(ax.dev) > ev.tol || Math.abs(ay.dev) > ev.tol || Math.abs(azDev(ev)) > ev.tol) {
       tips.push(`顶装未完全水平（x ${signed(ax.dev)}，y ${signed(ay.dev)}）：请调平天花板支架，让气泡落入绿色圆圈内`);
     }
   }
   return tips.length ? tips : ["有轴接近临界值，可略微调正以获得最佳精度"];
+}
+
+function azDev(ev: ReturnType<typeof evaluate>) {
+  return ev.axes.find((a) => a.k === "z")?.dev ?? 0;
 }
 
 export default function AngleCalibrator({
@@ -62,83 +60,38 @@ export default function AngleCalibrator({
   onGrade?: (grade: "ok" | "warn" | "bad" | "none") => void;
 }) {
   const { message } = App.useApp();
-  const slim = isSlim(deviceType);
-  const [hb, setHb] = useState<Heartbeat>();
-  const [loading, setLoading] = useState(false);
-  const [continuousUntil, setContinuousUntil] = useState(0);
-  const [starting, setStarting] = useState(false);
-  const [tick, setTick] = useState(() => platformNow());
-
-  const leftSec = Math.max(0, Math.ceil((continuousUntil - tick) / 1000));
+  const { hb, loading, error, slim, continuousLeft, starting, ackNote, liveCount, startContinuous } = useLiveAngle({
+    sn,
+    deviceType,
+    active: !!sn,
+  });
 
   useEffect(() => {
-    if (!leftSec) return;
-    const t = setTimeout(() => setTick(platformNow()), 1000);
-    return () => clearTimeout(t);
-  }, [leftSec, tick]);
-
-  useEffect(() => {
-    if (!sn || !online) {
-      setHb(undefined);
+    if (!hb) {
       onGrade?.("none");
       return;
     }
-    const ac = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      setLoading(true);
-      try {
-        const rep = await getDeviceReport(sn, deviceType, undefined, { signal: ac.signal, priority: "high" });
-        if (!ac.signal.aborted && rep.angle) {
-          setHb(rep.angle);
-          onGrade?.(evaluate(rep.angle, installType).grade);
-        } else if (!ac.signal.aborted) {
-          onGrade?.("none");
-        }
-      } catch (e) {
-        if (ac.signal.aborted || isAbortError(e)) return;
-      } finally {
-        if (!ac.signal.aborted) setLoading(false);
-      }
-      if (!ac.signal.aborted) {
-        timer = setTimeout(poll, leftSec > 0 ? 2500 : 5000);
-      }
-    };
-    poll();
-    return () => {
-      ac.abort();
-      clearTimeout(timer);
-    };
+    onGrade?.(evaluate(hb, installType).grade);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sn, deviceType, installType, online, leftSec > 0]);
+  }, [hb?.t, installType]);
 
-  async function startContinuous() {
-    if (!sn) return;
-    setStarting(true);
-    try {
-      await writeDeviceProperties(sn, [{ propertyName: "QL_radar_install", value: 1 }], false);
-      const now = platformNow();
-      setContinuousUntil(now + CONTINUOUS_MS);
-      setTick(now);
-      message.success("已开启实时角度上报（持续约 70 秒），现在可以边调支架边看变化");
-    } catch (e) {
-      message.error(`开启失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setStarting(false);
-    }
+  async function handleStart() {
+    const res = await startContinuous();
+    if (res.ok) message.success(res.message);
+    else message.error(res.message);
   }
 
-  if (!online || !sn) {
+  if (!sn) {
     return (
       <div className="setup-angle-box offline">
         <div className="setup-angle-head">
           <span>
             <CompassOutlined /> 安装角度校准
           </span>
-          <Tag>设备未上线</Tag>
+          <Tag>未选设备</Tag>
         </div>
         <p className="muted small" style={{ margin: 0 }}>
-          设备尚未联网，暂无法读取实时倾角。标准要求：{installType === 1 ? "侧装向下俯角 22°（±2°）" : "顶装完全水平（±2°）"}，上线后可在设备页复查。
+          标准要求：{installType === 1 ? "侧装向下俯角 22°（±2°）" : "顶装完全水平（±2°）"}。
         </p>
       </div>
     );
@@ -152,6 +105,7 @@ export default function AngleCalibrator({
       <div className="setup-angle-head">
         <span>
           <CompassOutlined /> 实时安装角度
+          {!online && <Tag style={{ marginLeft: 8 }}>平台显示离线</Tag>}
           {ev && (
             <Tag color={ev.grade === "ok" ? "success" : ev.grade === "warn" ? "warning" : "error"} style={{ marginLeft: 8 }}>
               {ev.grade === "ok" && <CheckCircleFilled style={{ marginRight: 4 }} />}
@@ -161,13 +115,23 @@ export default function AngleCalibrator({
         </span>
         <span className="setup-angle-btns">
           {slim && (
-            <Button size="small" type={leftSec ? "default" : "primary"} ghost={!leftSec} loading={starting} icon={leftSec ? <SyncOutlined spin /> : undefined} onClick={startContinuous}>
-              {leftSec ? `实时上报中 ${leftSec}s` : "开启实时调角度"}
+            <Button
+              size="small"
+              type={continuousLeft ? "default" : "primary"}
+              ghost={!continuousLeft}
+              loading={starting}
+              icon={continuousLeft ? <SyncOutlined spin /> : undefined}
+              onClick={() => void handleStart()}
+            >
+              {continuousLeft ? `实时上报中 ${continuousLeft}s${liveCount > 0 ? ` (${liveCount}帧)` : ""}` : "开启实时调角度"}
             </Button>
           )}
           <span className="muted small">{hb ? `${formatPlatformAgo(hb.t)}更新` : loading ? "读取中…" : "等待上报"}</span>
         </span>
       </div>
+
+      {ackNote && <div className="muted small" style={{ marginBottom: 8 }}>{ackNote}</div>}
+      {error && <div className="small" style={{ color: "#D93036", marginBottom: 8 }}>读取失败：{error}</div>}
 
       {ev ? (
         <div className="setup-angle-body">

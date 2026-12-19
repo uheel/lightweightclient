@@ -412,6 +412,16 @@ function slimItems(row: DeviceLog): SlimItem[] {
   }
 }
 
+/** 规范化 Ultra/slim 报文里的设备时间戳（秒/毫秒）；未对时的小值或异常值回退到平台入库时间 */
+export function normalizeSlimTimestamp(rawTs: unknown, fallbackMs: number): number {
+  const n = Number(rawTs);
+  if (Number.isFinite(n)) {
+    if (n > 1e12) return n;
+    if (n > 1e9) return n * 1000;
+  }
+  return fallbackMs;
+}
+
 /**
  * 安装角度。AIO 来自心跳（约每分钟一次）：每次心跳日志里有两条记录，只有设备上报的那条带 install = [angle_x, angle_y, angle_z]。
  * Ultra 系列来自 post 里的 [10, …]，用 filter[rawData] 按内容筛（子串匹配，查半年也只要 0.2 秒）。
@@ -429,8 +439,13 @@ export async function getHeartbeats(sn: string, range: [string, string], limit =
   const out: Heartbeat[] = [];
   for (const row of res.data ?? []) {
     if (slim) {
-      // 持续上报时一条里有两个采样，用各自的设备时间（平台每分钟给设备对一次时）
-      for (const it of slimItems(row)) if (it[0] === 10 && it.length >= 5) out.push({ t: it[1] * 1000 || parseTime(row.createdAt), x: +it[2]!, y: +it[3]!, z: +it[4]! });
+      const createdMs = parseTime(row.createdAt);
+      // 持续上报时一条里有两个采样，用各自的设备时间（未对时或异常值回退到入库时间）
+      for (const it of slimItems(row)) {
+        if (it[0] === 10 && it.length >= 5) {
+          out.push({ t: normalizeSlimTimestamp(it[1], createdMs), x: +it[2]!, y: +it[3]!, z: +it[4]! });
+        }
+      }
       continue;
     }
     let raw: { params?: { install?: unknown[]; rssi?: number; firmware_ver?: string; IP?: string } } | undefined;
@@ -452,9 +467,16 @@ export const RECENT_HB_MS = 2 * 3600e3;
 /** Ultra 系列的角度只在姿态变化时上报，最近一次角度要往回查得远一些 */
 export const SLIM_ANGLE_LOOKBACK_MS = 180 * 86400e3;
 
-/** from（真实 UTC 毫秒）之后的最新 limit 条角度，默认查最近 2 小时；终点多留 1 分钟 */
+/** from（真实 UTC 毫秒）之后的最新 limit 条角度，默认查最近 2 小时；终点多留 5 分钟以容忍轻微时钟偏差 */
 export function getHeartbeatsSince(sn: string, from = platformNow() - RECENT_HB_MS, limit = 8, deviceType?: number, opts?: CallOptions) {
-  return getHeartbeats(sn, [formatPlatformDateTime(from), formatPlatformDateTime(platformNow() + 60_000)], limit, deviceType, opts);
+  return getHeartbeats(sn, [formatPlatformDateTime(from), formatPlatformDateTime(platformNow() + 5 * 60_000)], limit, deviceType, opts);
+}
+
+/** 将实时轮询拿到最新 Ultra 角度同步写入本机缓存，并清除失败冷却 */
+export function updateSlimAngleCache(sn: string, hb: Heartbeat) {
+  const now = platformNow();
+  slimAngleCooldown.delete(sn);
+  writeJson(slimAngleKey(sn), { to: Math.max(now, hb.t), hb } satisfies SlimAngleCache);
 }
 
 /**

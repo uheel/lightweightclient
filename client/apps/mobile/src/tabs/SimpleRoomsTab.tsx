@@ -1,0 +1,344 @@
+import { useEffect, useMemo, useState } from "react";
+import { Compass, Eye, Heart, RefreshCw, Settings2, Wind } from "lucide-react";
+import { ALARM_POSTURES, BED_POSTURES, POSTURE, type RealtimeState } from "@radar/core/runtime";
+import { getRadars, type Radar } from "@radar/setup/api/device";
+import { getRoomDesign, radarElements, roomSize, type Room } from "@radar/setup/api/room";
+import { getSpaces } from "@radar/setup/api/space";
+import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
+import { mountOf, type QlConfig } from "@radar/setup/rooms/qinglan";
+import { BottomSheet } from "../components/BottomSheet";
+import { LiveVerifyCanvas } from "../components/LiveVerifyCanvas";
+import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
+import { useToast } from "../components/Toast";
+
+/** 家属 / 护理端「守护头条 + 杂志大卡」首页 */
+export function SimpleRoomsTab({
+  orgId,
+  refreshKey,
+  orgName,
+  userInitial,
+  rtState,
+  onOpenProfile,
+  onGoSetup,
+  onReconfigure,
+}: {
+  orgId: string;
+  refreshKey: number;
+  orgName: string;
+  userInitial: string;
+  rtState: RealtimeState;
+  onOpenProfile: () => void;
+  onGoSetup: () => void;
+  onReconfigure: (d: Radar) => void;
+}) {
+  const toast = useToast();
+  const [loading, setLoading] = useState(false);
+  const [radars, setRadars] = useState<Radar[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [activeId, setActiveId] = useState<string>();
+
+  const [selected, setSelected] = useState<Radar>();
+  const [selectedCfg, setSelectedCfg] = useState<QlConfig>();
+  const [selectedSize, setSelectedSize] = useState({ w: 3.6, l: 4.0 });
+  const [sheetMode, setSheetMode] = useState<"live" | "angle">("live");
+
+  const sns = useMemo(() => radars.slice(0, 40).map((d) => d.sn), [radars]);
+  const liveMap = useLiveMap(sns);
+
+  async function load() {
+    setLoading(true);
+    try {
+      const [list, sp] = await Promise.all([
+        getRadars(),
+        getSpaces().catch(() => ({ buildings: [], floors: [], rooms: [] as Room[], beds: [] })),
+      ]);
+      setRadars(list.filter((d) => !d.isDisabled));
+      setRooms(sp.rooms);
+    } catch (e) {
+      toast(`刷新失败：${e instanceof Error ? e.message : String(e)}`, "err");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orgId, refreshKey]);
+
+  const items = useMemo(() => {
+    const mapped = radars.map((d) => {
+      const live = liveMap[d.sn];
+      const online = live?.online ?? d.isOnline;
+      const isAlarm = live?.posture !== undefined && ALARM_POSTURES.has(live.posture);
+      const isBed = live?.posture !== undefined && BED_POSTURES.has(live.posture);
+      let badgeText = "守护中";
+      let badgeCls: "ok" | "bed" | "idle" | "alarm" = "idle";
+      let summary = "雷达持续守护中，状态正常";
+      let priority = 3;
+
+      if (!online) {
+        badgeText = "未连网";
+        badgeCls = "idle";
+        summary = "设备暂未连上网，请检查电源或 Wi-Fi";
+        priority = 4;
+      } else if (isAlarm) {
+        badgeText = POSTURE[live!.posture!] ?? "需要关注";
+        badgeCls = "alarm";
+        summary = "检测到异常姿态提醒，请尽快确认房间情况";
+        priority = 0;
+      } else if (isBed) {
+        badgeText = "在床安睡";
+        badgeCls = "bed";
+        summary =
+          live?.heartRate || live?.respiratoryRate
+            ? "呼吸与心率稳定在床上，一切安稳"
+            : "当前正在床上休息，状态平稳";
+        priority = 1;
+      } else if (live?.presence === 1) {
+        badgeText = live.posture !== undefined ? POSTURE[live.posture] ?? "有人活动" : "有人活动";
+        badgeCls = "ok";
+        summary = "检测到房间内有人正常活动";
+        priority = 2;
+      } else if (live?.presence === 0) {
+        badgeText = "房间无人";
+        badgeCls = "idle";
+        summary = "当前房间无人，雷达持续值守中";
+        priority = 3;
+      }
+      return { d, live, online, isAlarm, badgeText, badgeCls, summary, priority };
+    });
+    return mapped.sort((a, b) => a.priority - b.priority);
+  }, [radars, liveMap]);
+
+  useEffect(() => {
+    if (!items.length) {
+      setActiveId(undefined);
+      return;
+    }
+    if (!activeId || !items.some((x) => x.d.id === activeId)) {
+      setActiveId(items[0].d.id);
+    }
+  }, [items, activeId]);
+
+  async function openRoom(d: Radar, mode: "live" | "angle") {
+    setSelected(d);
+    setSheetMode(mode);
+    setSelectedCfg(undefined);
+    if (d.roomId) {
+      try {
+        const design = await getRoomDesign(d.roomId);
+        const r = rooms.find((x) => x.id === d.roomId);
+        const sz = roomSize(design, r);
+        setSelectedSize({
+          w: Math.max(1.5, Number((sz.width / 100).toFixed(1))),
+          l: Math.max(1.5, Number((sz.height / 100).toFixed(1))),
+        });
+        const el = radarElements(design).find((e) => e.sn?.toLowerCase() === d.sn.toLowerCase());
+        setSelectedCfg(el?.qingLanConfig);
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }
+
+  const onlineCnt = items.filter((x) => x.online).length;
+  const alarmCnt = items.filter((x) => x.isAlarm).length;
+  const focus = items.find((x) => x.d.id === activeId) ?? items[0];
+  const rtOk = rtState === "connected";
+
+  return (
+    <div className="m-scroll m-simple-home">
+      {/* 极简留白顶栏 */}
+      <div className="m-simple-bar">
+        <div className="m-simple-org">
+          <span>{orgName}</span>
+          <span className={`m-simple-rt${rtOk ? " ok" : ""}`}>
+            <i /> {rtOk ? "实时守护中" : "同步中"}
+          </span>
+        </div>
+        <div className="m-row" style={{ gap: 8 }}>
+          <button type="button" className="m-round-icon-btn" onClick={() => void load()} aria-label="刷新">
+            <RefreshCw size={15} className={loading ? "spin" : undefined} />
+          </button>
+          <button type="button" className="m-avatar-btn" onClick={onOpenProfile} aria-label="个人与设置">
+            {userInitial}
+          </button>
+        </div>
+      </div>
+
+      {/* 自然语言守护头条 */}
+      <h1 className="m-ed-headline">
+        {alarmCnt > 0 ? (
+          <>
+            需要立即关注，
+            <br />
+            <span className="alarm">{alarmCnt} 间房有异常提醒。</span>
+          </>
+        ) : onlineCnt > 0 ? (
+          <>
+            此刻一切安稳，
+            <br />
+            <span>{onlineCnt} 间房正在轻声守护。</span>
+          </>
+        ) : loading ? (
+          <>
+            正在轻声读取
+            <br />
+            <span>各房间实时状态…</span>
+          </>
+        ) : (
+          <>
+            还没有守护中的房间，
+            <br />
+            <span>去装第一台雷达吧。</span>
+          </>
+        )}
+      </h1>
+
+      {!focus ? (
+        <div className="m-ed-hero empty">
+          <p className="muted" style={{ margin: "0 0 16px", fontSize: 14, lineHeight: 1.6 }}>
+            只需 4 步图文引导，扫码贴墙即可开始守护家人安全。
+          </p>
+          <button type="button" className="m-btn m-btn-primary m-btn-lg m-btn-block" onClick={onGoSetup}>
+            去添加第一台雷达
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* 横向房间切换胶囊 */}
+          {items.length > 1 && (
+            <div className="m-ed-pills" role="tablist">
+              {items.map((item) => {
+                const label = item.d.roomName || item.d.deviceName || `尾号${item.d.sn.slice(-4)}`;
+                return (
+                  <button
+                    key={item.d.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={focus.d.id === item.d.id}
+                    className={`m-ed-pill${focus.d.id === item.d.id ? " active" : ""}${item.isAlarm ? " alarm" : ""}`}
+                    onClick={() => setActiveId(item.d.id)}
+                  >
+                    {item.isAlarm && <i />}
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 杂志式焦点守护大卡 */}
+          <article className={`m-ed-hero${focus.isAlarm ? " alarm" : ""}`}>
+            <div className="m-ed-hero-top">
+              <span className="small muted">{focus.d.deviceName || `编号尾号 …${focus.d.sn.slice(-6)}`}</span>
+              <span className={`m-care-badge ${focus.badgeCls}`}>{focus.badgeText}</span>
+            </div>
+
+            <div className="m-ed-hero-title">{focus.d.roomName || focus.d.deviceName || "未命名房间"}</div>
+            <p className="m-ed-hero-note">{focus.summary}</p>
+
+            <div className="m-ed-vitals">
+              <div className="m-ed-vital">
+                <span className="m-ed-vital-label">
+                  <Heart size={13} /> 实时心率
+                </span>
+                <b className="m-ed-vital-num">{focus.live?.heartRate ?? "—"}</b>
+                <small>次/分</small>
+              </div>
+              <div className="m-ed-vital">
+                <span className="m-ed-vital-label">
+                  <Wind size={13} /> 实时呼吸
+                </span>
+                <b className="m-ed-vital-num">{focus.live?.respiratoryRate ?? "—"}</b>
+                <small>次/分</small>
+              </div>
+            </div>
+
+            <div className="m-ed-actions">
+              <button type="button" className="m-ed-act-btn" onClick={() => void openRoom(focus.d, "live")}>
+                <Eye size={15} /> 查看实时点位
+              </button>
+              <button type="button" className="m-ed-act-btn" onClick={() => void openRoom(focus.d, "angle")}>
+                <Compass size={15} /> 校准角度
+              </button>
+            </div>
+          </article>
+
+          {/* 其余房间极简细线总览 */}
+          {items.length > 1 && (
+            <div className="m-ed-list">
+              <div className="m-ed-list-head">全部房间（{items.length}）</div>
+              {items.map((item) => (
+                <button
+                  key={item.d.id}
+                  type="button"
+                  className={`m-ed-list-row${focus.d.id === item.d.id ? " active" : ""}`}
+                  onClick={() => setActiveId(item.d.id)}
+                >
+                  <div className="m-ed-list-left">
+                    <span className={`m-ed-dot ${item.badgeCls}`} />
+                    <div>
+                      <b>{item.d.roomName || item.d.deviceName || "未命名房间"}</b>
+                      <small>
+                        {item.live?.heartRate ? `心率 ${item.live.heartRate}` : ""}
+                        {item.live?.heartRate && item.live?.respiratoryRate ? " · " : ""}
+                        {item.live?.respiratoryRate ? `呼吸 ${item.live.respiratoryRate}` : ""}
+                        {!item.live?.heartRate && !item.live?.respiratoryRate ? (item.online ? "守护中" : "未连网") : ""}
+                      </small>
+                    </div>
+                  </div>
+                  <span className={`m-care-badge ${item.badgeCls}`}>{item.badgeText}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      <BottomSheet
+        open={!!selected}
+        title={selected?.roomName || selected?.deviceName || "房间详情"}
+        onClose={() => setSelected(undefined)}
+      >
+        {selected && (
+          <div>
+            <div className="m-seg" style={{ marginBottom: 12 }}>
+              <button type="button" className={`m-seg-btn${sheetMode === "live" ? " active" : ""}`} onClick={() => setSheetMode("live")}>
+                <Eye size={14} style={{ verticalAlign: -2, marginRight: 4 }} /> 实时位置
+              </button>
+              <button type="button" className={`m-seg-btn${sheetMode === "angle" ? " active" : ""}`} onClick={() => setSheetMode("angle")}>
+                <Compass size={14} style={{ verticalAlign: -2, marginRight: 4 }} /> 校准角度
+              </button>
+            </div>
+
+            {sheetMode === "live" ? (
+              <LiveVerifyCanvas sn={selected.sn} roomWidthM={selectedSize.w} roomLongM={selectedSize.l} config={selectedCfg} />
+            ) : (
+              <MobileAngleCalibrator
+                sn={selected.sn}
+                deviceType={selected.deviceType}
+                installType={selectedCfg && mountOf(selectedCfg) === 0 ? 0 : 1}
+                online={!!(liveMap[selected.sn]?.online ?? selected.isOnline)}
+              />
+            )}
+
+            <button
+              type="button"
+              className="m-btn m-btn-soft m-btn-block"
+              style={{ marginTop: 14 }}
+              onClick={() => {
+                const target = selected;
+                setSelected(undefined);
+                onReconfigure(target);
+              }}
+            >
+              <Settings2 size={16} /> 重新设置这台雷达
+            </button>
+          </div>
+        )}
+      </BottomSheet>
+    </div>
+  );
+}

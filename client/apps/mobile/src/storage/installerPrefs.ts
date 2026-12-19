@@ -9,7 +9,11 @@ export interface CachedBtInfo {
   updatedAt: number;
 }
 
+export type AppRoleMode = "simple" | "pro";
+
 export interface InstallerPrefs {
+  /** 首次打开选择的身份模式：simple = 普通用户/家属/护理人员，pro = 安装/运维工程师 */
+  roleMode?: AppRoleMode;
   /** 上次使用的楼栋/楼层（连续装机免重复选） */
   buildingId?: string;
   floorId?: string;
@@ -81,6 +85,10 @@ export function cacheDeviceBtInfo(sn: string, info: { btName?: string; btMac?: s
     .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
     .slice(0, 60);
   saveInstallerPrefs({ btCache: Object.fromEntries(entries) });
+}
+
+export function setRoleMode(mode: AppRoleMode) {
+  return saveInstallerPrefs({ roleMode: mode });
 }
 
 export function clearInstallerMemory() {

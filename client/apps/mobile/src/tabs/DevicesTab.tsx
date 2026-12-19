@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Compass, Eye, RefreshCw, Search, Send, SlidersHorizontal } from "lucide-react";
+import { ALARM_POSTURES, BED_POSTURES, POSTURE, type RealtimeState } from "@radar/core/runtime";
 import { getRadars, type Radar } from "@radar/setup/api/device";
 import { getRoomDesign, radarElements, roomSize, type Room } from "@radar/setup/api/room";
 import { getSpaces } from "@radar/setup/api/space";
@@ -16,17 +17,25 @@ type FilterKey = "all" | "online" | "offline" | "pending";
 
 interface RadarRow extends Radar {
   roomObj?: Room;
-  /** 是否未绑定房间或无区域配置 */
   pendingReason?: string;
 }
 
+/** 运维端「非对称 Bento 空间网格」设备总览 */
 export function DevicesTab({
   orgId,
   refreshKey,
+  orgName,
+  userInitial,
+  rtState,
+  onOpenProfile,
   onConfigureDevice,
 }: {
   orgId: string;
   refreshKey: number;
+  orgName: string;
+  userInitial: string;
+  rtState: RealtimeState;
+  onOpenProfile: () => void;
   onConfigureDevice: (d: Radar) => void;
 }) {
   const toast = useToast();
@@ -37,7 +46,6 @@ export function DevicesTab({
   const [busySn, setBusySn] = useState<string>();
   const [batching, setBatching] = useState(false);
 
-  // 操作抽屉
   const [selected, setSelected] = useState<RadarRow>();
   const [selectedCfg, setSelectedCfg] = useState<QlConfig>();
   const [selectedSize, setSelectedSize] = useState<{ w: number; l: number }>({ w: 3.6, l: 4.0 });
@@ -49,7 +57,10 @@ export function DevicesTab({
   async function load() {
     setLoading(true);
     try {
-      const [list, sp] = await Promise.all([getRadars(), getSpaces().catch(() => ({ buildings: [], floors: [], rooms: [] as Room[], beds: [] }))]);
+      const [list, sp] = await Promise.all([
+        getRadars(),
+        getSpaces().catch(() => ({ buildings: [], floors: [], rooms: [] as Room[], beds: [] })),
+      ]);
       const roomMap = new Map(sp.rooms.map((r) => [r.id, r]));
       const rows: RadarRow[] = list
         .filter((d) => !d.isDisabled)
@@ -73,15 +84,27 @@ export function DevicesTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orgId, refreshKey]);
 
-  const enriched = useMemo(
-    () =>
-      radars.map((d) => {
-        const live = liveMap[d.sn];
-        const online = live?.online ?? d.isOnline;
-        return { ...d, liveOnline: online };
-      }),
-    [radars, liveMap],
-  );
+  const enriched = useMemo(() => {
+    return radars.map((d) => {
+      const live = liveMap[d.sn];
+      const online = live?.online ?? d.isOnline;
+      const isAlarm = live?.posture !== undefined && ALARM_POSTURES.has(live.posture);
+      const isBed = live?.posture !== undefined && BED_POSTURES.has(live.posture);
+      const isActive = isAlarm || isBed || live?.presence === 1;
+      const postureText =
+        !online
+          ? "离线"
+          : isAlarm
+            ? POSTURE[live!.posture!] ?? "告警"
+            : isBed
+              ? "在床"
+              : live?.presence === 1
+                ? POSTURE[live!.posture!] ?? "有人"
+                : "在线";
+      const priority = isAlarm ? 0 : isBed ? 1 : live?.presence === 1 ? 2 : online ? 3 : 4;
+      return { ...d, live, liveOnline: online, isAlarm, isBed, isActive, postureText, priority };
+    });
+  }, [radars, liveMap]);
 
   const counts = useMemo(
     () => ({
@@ -95,14 +118,28 @@ export function DevicesTab({
 
   const visible = useMemo(() => {
     const q = keyword.trim().toLowerCase();
-    return enriched.filter((d) => {
-      if (filter === "online" && !d.liveOnline) return false;
-      if (filter === "offline" && d.liveOnline) return false;
-      if (filter === "pending" && d.roomId && d.liveOnline) return false;
-      if (!q) return true;
-      return d.sn.toLowerCase().includes(q) || (d.deviceName ?? "").toLowerCase().includes(q) || (d.roomName ?? "").toLowerCase().includes(q);
-    });
+    return enriched
+      .filter((d) => {
+        if (filter === "online" && !d.liveOnline) return false;
+        if (filter === "offline" && d.liveOnline) return false;
+        if (filter === "pending" && d.roomId && d.liveOnline) return false;
+        if (!q) return true;
+        return d.sn.toLowerCase().includes(q) || (d.deviceName ?? "").toLowerCase().includes(q) || (d.roomName ?? "").toLowerCase().includes(q);
+      })
+      .sort((a, b) => a.priority - b.priority);
   }, [enriched, filter, keyword]);
+
+  // 决定哪些卡片升级为跨两列暗色 Hero Bento 卡
+  const heroIds = useMemo(() => {
+    const set = new Set<string>();
+    const active = visible.filter((d) => d.isActive);
+    for (const d of active.slice(0, 2)) set.add(d.id);
+    if (set.size === 0) {
+      const firstOnline = visible.find((d) => d.liveOnline);
+      if (firstOnline) set.add(firstOnline.id);
+    }
+    return set;
+  }, [visible]);
 
   async function openDevice(d: RadarRow) {
     setSelected(d);
@@ -162,46 +199,62 @@ export function DevicesTab({
     toast(`批量补发完成：成功 ${ok} 台${fail ? `，失败 ${fail} 台` : ""}`, fail ? "warn" : "ok");
   }
 
+  const rtOk = rtState === "connected";
+  const rtWarn = rtState === "connecting" || rtState === "reconnecting";
+
   return (
-    <div className="m-scroll">
-      <div className="m-row" style={{ marginBottom: 10 }}>
-        <div style={{ position: "relative", flex: 1 }}>
-          <Search size={16} color="#8A8FA8" style={{ position: "absolute", left: 12, top: 14 }} />
-          <input
-            className="m-input"
-            style={{ paddingLeft: 36 }}
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            placeholder="搜设备名、SN 或房间号"
-          />
+    <div className="m-scroll m-pro-devices">
+      {/* 轻量顶部栏 */}
+      <div className="m-pro-bar">
+        <div>
+          <b>空间总览</b>
+          <span className="m-pro-bar-sub">
+            <i className={`m-rt-dot${rtOk ? " ok" : rtWarn ? " warn" : ""}`} />
+            {orgName} · {counts.online} 在线 / {counts.all} 总计
+          </span>
         </div>
-        <button type="button" className="m-btn" style={{ width: 44, padding: 0 }} onClick={() => void load()} aria-label="刷新">
-          <RefreshCw size={17} className={loading ? "spin" : undefined} />
-        </button>
+        <div className="m-row" style={{ gap: 8 }}>
+          <button type="button" className="m-round-icon-btn" onClick={() => void load()} aria-label="刷新">
+            <RefreshCw size={15} className={loading ? "spin" : undefined} />
+          </button>
+          <button type="button" className="m-avatar-btn" onClick={onOpenProfile} aria-label="工作台设置">
+            {userInitial}
+          </button>
+        </div>
       </div>
 
-      <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
-        <div className="m-filter-row">
-          {(
-            [
-              ["all", `全部 ${counts.all}`],
-              ["online", `在线 ${counts.online}`],
-              ["offline", `离线 ${counts.offline}`],
-              ["pending", `待处理 ${counts.pending}`],
-            ] as [FilterKey, string][]
-          ).map(([k, label]) => (
-            <button key={k} type="button" className={`m-filter-pill${filter === k ? " active" : ""}`} onClick={() => setFilter(k)}>
-              {label}
-            </button>
-          ))}
-        </div>
+      {/* 紧凑搜索与筛选 */}
+      <div style={{ position: "relative", marginBottom: 10 }}>
+        <Search size={15} color="#71717A" style={{ position: "absolute", left: 12, top: 13 }} />
+        <input
+          className="m-input"
+          style={{ height: 40, paddingLeft: 34, fontSize: 13, borderRadius: 12 }}
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          placeholder="搜房间、设备名或 SN"
+        />
+      </div>
+
+      <div className="m-filter-row" style={{ marginBottom: 10 }}>
+        {(
+          [
+            ["all", `全部 ${counts.all}`],
+            ["online", `在线 ${counts.online}`],
+            ["offline", `离线 ${counts.offline}`],
+            ["pending", `待处理 ${counts.pending}`],
+          ] as [FilterKey, string][]
+        ).map(([k, label]) => (
+          <button key={k} type="button" className={`m-filter-pill${filter === k ? " active" : ""}`} onClick={() => setFilter(k)}>
+            {label}
+          </button>
+        ))}
       </div>
 
       {counts.online > 0 && (
         <button
           type="button"
           className="m-btn m-btn-soft m-btn-block m-btn-sm"
-          style={{ marginBottom: 10 }}
+          style={{ marginBottom: 12, borderRadius: 12 }}
           disabled={batching}
           onClick={() => void handleBatchReissue()}
         >
@@ -209,30 +262,68 @@ export function DevicesTab({
         </button>
       )}
 
+      {/* 非对称 Bento 空间网格 */}
       {visible.length === 0 ? (
         <div className="m-card" style={{ textAlign: "center", padding: 28, color: "var(--rc-text-muted)" }}>
-          {loading ? "正在加载设备…" : "没有符合筛选条件的雷达"}
+          {loading ? "正在加载空间设备…" : "没有符合筛选条件的雷达"}
         </div>
       ) : (
-        visible.map((d) => (
-          <div key={d.id} className="m-dev-card" onClick={() => void openDevice(d)}>
-            <div className="m-dev-top">
-              <div className="m-dev-name">
-                <span className={`m-status-dot${d.liveOnline ? " online" : ""}`} />
-                <span>{d.deviceName || d.sn}</span>
-              </div>
-              <div className="m-row" style={{ gap: 6 }}>
-                {!d.roomId && <span className="m-chip warn">未绑房</span>}
-                <span className={`m-chip ${d.liveOnline ? "ok" : ""}`}>{d.liveOnline ? "在线" : "离线"}</span>
-              </div>
-            </div>
-            <div className="m-dev-meta">
-              <span className="mono">{d.sn}</span>
-              <span>{d.roomName || "无房间"}</span>
-              {d.firmwareVersion && <span>FW {d.firmwareVersion}</span>}
-            </div>
-          </div>
-        ))
+        <div className="m-bento-grid">
+          {visible.map((d) => {
+            const isHero = heroIds.has(d.id);
+            if (isHero) {
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  className={`m-bento-hero${d.isAlarm ? " alarm" : ""}`}
+                  onClick={() => void openDevice(d)}
+                >
+                  <div className="m-bento-hero-top">
+                    <div style={{ textAlign: "left", minWidth: 0 }}>
+                      <b>{d.roomName || d.deviceName || "未命名房间"}</b>
+                      <span className="mono">{d.sn}</span>
+                    </div>
+                    <span className={`m-bento-badge${d.isAlarm ? " alarm" : d.liveOnline ? " ok" : ""}`}>
+                      {d.postureText}
+                    </span>
+                  </div>
+
+                  <div className="m-bento-hero-metrics">
+                    <div>
+                      <small>心率 BPM</small>
+                      <b className="mono">{d.live?.heartRate ?? "—"}</b>
+                    </div>
+                    <div>
+                      <small>呼吸 RPM</small>
+                      <b className="mono">{d.live?.respiratoryRate ?? "—"}</b>
+                    </div>
+                    <div style={{ marginLeft: "auto", textAlign: "right" }}>
+                      <small>操作</small>
+                      <span className="m-bento-cta">进入控制台 →</span>
+                    </div>
+                  </div>
+                </button>
+              );
+            }
+
+            return (
+              <button key={d.id} type="button" className="m-bento-tile" onClick={() => void openDevice(d)}>
+                <div className="m-bento-tile-top">
+                  <span className={`m-status-dot${d.isAlarm ? " alarm" : d.liveOnline ? " online" : ""}`} />
+                  <span className="mono small muted">…{d.sn.slice(-4)}</span>
+                </div>
+                <div className="m-bento-tile-body">
+                  <b>{d.roomName || d.deviceName || "未命名"}</b>
+                  <small>
+                    {!d.roomId ? "未绑房间" : d.postureText}
+                    {d.firmwareVersion ? ` · FW ${d.firmwareVersion}` : ""}
+                  </small>
+                </div>
+              </button>
+            );
+          })}
+        </div>
       )}
 
       <BottomSheet
@@ -262,7 +353,7 @@ export function DevicesTab({
                   onConfigureDevice(target);
                 }}
               >
-                <SlidersHorizontal size={16} /> 进入快配重配
+                <SlidersHorizontal size={16} /> 进入实景分屏台重配
               </button>
               <button type="button" className="m-btn m-btn-block" onClick={() => setSheetMode("angle")}>
                 <Compass size={16} /> 实时安装角度校准

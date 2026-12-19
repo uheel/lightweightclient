@@ -3,7 +3,7 @@ import {
   Bath,
   BedDouble,
   Bell,
-  ChevronLeft,
+  ChevronDown,
   ChevronRight,
   Compass,
   Grid2x2,
@@ -11,10 +11,9 @@ import {
   List,
   QrCode,
   Sofa,
-  Wifi,
   Zap,
 } from "lucide-react";
-import { deviceLink, isAbortError, platformNow, type Session } from "@radar/core/runtime";
+import { deviceLink, isAbortError, platformNow, type RealtimeState, type Session } from "@radar/core/runtime";
 import {
   createRadar,
   getDeviceReport,
@@ -57,7 +56,10 @@ import { AdvancedOptionsContent } from "../components/AdvancedOptionsSheet";
 import { BottomSheet } from "../components/BottomSheet";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
 import { MockScannerSheet } from "../components/MockScannerSheet";
+import { SelectField } from "../components/OptionPickerSheet";
 import { ProvisioningSheet } from "../components/ProvisioningSheet";
+import { ProStageCanvas } from "../components/ProStageCanvas";
+import { RoomPickerSheet } from "../components/RoomPickerSheet";
 import { SetupExecutionView } from "../components/SetupExecutionView";
 import { useToast } from "../components/Toast";
 import { TouchRoomCanvas } from "../components/TouchRoomCanvas";
@@ -80,11 +82,23 @@ type Mode = "home" | "form" | "exec";
 
 export function QuickSetupTab({
   s,
+  orgName,
+  userInitial,
+  rtState,
+  scanTrigger,
+  onOpenProfile,
+  onDockVisibleChange,
   externalDevice,
   onClearExternal,
   onRefreshTrigger,
 }: {
   s: Session;
+  orgName: string;
+  userInitial: string;
+  rtState: RealtimeState;
+  scanTrigger?: number;
+  onOpenProfile: () => void;
+  onDockVisibleChange?: (visible: boolean) => void;
   externalDevice?: Radar | null;
   onClearExternal?: () => void;
   onRefreshTrigger?: () => void;
@@ -126,13 +140,24 @@ export function QuickSetupTab({
 
   // 场景、尺寸与区域布局
   const [preset, setPreset] = useState<ScenePresetKey>(() => loadInstallerPrefs().preset);
+  const [workingType, setWorkingType] = useState<7 | 15>(() =>
+    SCENE_PRESETS[loadInstallerPrefs().preset].workingType === 7 ? 7 : 15,
+  );
   const [roomWidthM, setRoomWidthM] = useState(3.6);
   const [roomLongM, setRoomLongM] = useState(4.0);
   const [installType, setInstallType] = useState<0 | 1>(() => loadInstallerPrefs().installType);
   const [installDirection, setInstallDirection] = useState<1 | 2 | 3 | 4>(1);
   const [installHeight, setInstallHeight] = useState(2.2);
   const [qlConfig, setQlConfig] = useState<QlConfig>(() =>
-    buildPresetConfig({ preset: "bedroom", roomWidthM: 3.6, roomLongM: 4.0, installType: 1, installDirection: 1, installHeight: 2.2 }),
+    buildPresetConfig({
+      preset: "bedroom",
+      roomWidthM: 3.6,
+      roomLongM: 4.0,
+      installType: 1,
+      installDirection: 1,
+      installHeight: 2.2,
+      workingType: 15,
+    }),
   );
 
   // 告警、通话、长者
@@ -152,6 +177,7 @@ export function QuickSetupTab({
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [angleOpen, setAngleOpen] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
+  const [roomPickerOpen, setRoomPickerOpen] = useState(false);
 
   // 执行状态
   const [submitting, setSubmitting] = useState(false);
@@ -166,6 +192,18 @@ export function QuickSetupTab({
 
   const liveMap = useLiveMap(mode === "form" && activeSn ? [activeSn] : []);
   const live = activeSn ? liveMap[activeSn] : undefined;
+
+  useEffect(() => {
+    onDockVisibleChange?.(mode === "home");
+    return () => onDockVisibleChange?.(true);
+  }, [mode, onDockVisibleChange]);
+
+  useEffect(() => {
+    if (!scanTrigger) return;
+    setMode("home");
+    void triggerScan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanTrigger]);
 
   useEffect(() => {
     if (live) setOnlineState((cur) => ({ ...cur, online: true }));
@@ -234,6 +272,7 @@ export function QuickSetupTab({
   // Android 返回键：先关弹层，再退回快配首页
   useEffect(() => {
     setBackButtonHandler(() => {
+      if (roomPickerOpen) return setRoomPickerOpen(false), true;
       if (canvasOpen) return setCanvasOpen(false), true;
       if (angleOpen) return setAngleOpen(false), true;
       if (advOpen) return setAdvOpen(false), true;
@@ -245,7 +284,7 @@ export function QuickSetupTab({
       return false;
     });
     return () => setBackButtonHandler(null);
-  }, [canvasOpen, angleOpen, advOpen, provOpen, pickDevOpen, manualOpen, mockScanOpen, mode]);
+  }, [roomPickerOpen, canvasOpen, angleOpen, advOpen, provOpen, pickDevOpen, manualOpen, mockScanOpen, mode]);
 
   // 型号变化时检查通话能力并重置告警推荐
   useEffect(() => {
@@ -270,14 +309,17 @@ export function QuickSetupTab({
   useEffect(() => {
     const p = SCENE_PRESETS[preset];
     setAlarms(
-      p.alarms.map((item) => ({
-        item,
-        enabled: item.defaultOn,
-        minutes: item.leaveDelay ?? (item.duration ? Math.min(item.duration, maxMinutes(activeType)) : undefined),
-        callMaster: item.defaultCall,
-      })),
+      p.alarms.map((item) => {
+        const bedOnly = item.area?.kind === "bed";
+        return {
+          item,
+          enabled: workingType === 7 && bedOnly ? false : item.defaultOn,
+          minutes: item.leaveDelay ?? (item.duration ? Math.min(item.duration, maxMinutes(activeType)) : undefined),
+          callMaster: item.defaultCall,
+        };
+      }),
     );
-  }, [preset, activeType]);
+  }, [preset, activeType, workingType]);
 
   // 表单页每 4 秒轮询设备在线状态
   useEffect(() => {
@@ -317,8 +359,10 @@ export function QuickSetupTab({
     const w = keepSize ? roomWidthM : p.roomWidth;
     const l = keepSize ? roomLongM : p.roomLong;
     const mt = overrideMount ?? p.installType;
+    const wt: 7 | 15 = p.workingType === 7 ? 7 : 15;
     const h = mt === 1 ? (pKey === "living" ? 2.4 : 2.2) : 2.5;
     setPreset(pKey);
+    setWorkingType(wt);
     if (!keepSize) {
       setRoomWidthM(w);
       setRoomLongM(l);
@@ -326,15 +370,16 @@ export function QuickSetupTab({
     setInstallType(mt);
     setInstallDirection(1);
     setInstallHeight(h);
-    setQlConfig(buildPresetConfig({ preset: pKey, roomWidthM: w, roomLongM: l, installType: mt, installDirection: 1, installHeight: h }));
+    setQlConfig(buildPresetConfig({ preset: pKey, roomWidthM: w, roomLongM: l, installType: mt, installDirection: 1, installHeight: h, workingType: wt }));
   }
 
-  function rebuildLayout(next: Partial<{ w: number; l: number; mt: 0 | 1; dir: 1 | 2 | 3 | 4 }>) {
+  function rebuildLayout(next: Partial<{ w: number; l: number; mt: 0 | 1; dir: 1 | 2 | 3 | 4; wt: 7 | 15 }>) {
     const w = next.w ?? roomWidthM;
     const l = next.l ?? roomLongM;
     const mt = next.mt ?? installType;
     const dir = next.dir ?? installDirection;
-    setQlConfig(buildPresetConfig({ preset, roomWidthM: w, roomLongM: l, installType: mt, installDirection: dir, installHeight }));
+    const wt = next.wt ?? workingType;
+    setQlConfig(buildPresetConfig({ preset, roomWidthM: w, roomLongM: l, installType: mt, installDirection: dir, installHeight, workingType: wt }));
   }
 
   async function hydrateFromRoom(rId: string, radarSn?: string, room?: Room) {
@@ -349,7 +394,9 @@ export function QuickSetupTab({
       if (el?.qingLanConfig) {
         const cfg = el.qingLanConfig;
         const p = inferPreset(cfg, installAreaOf(el)?.type);
+        const wt: 7 | 15 = cfg.workingType === 7 ? 7 : 15;
         setPreset(p);
+        setWorkingType(wt);
         const mt: 0 | 1 = mountOf(cfg) === 0 ? 0 : 1;
         const dir = (cfg.installDirection && cfg.installDirection >= 1 && cfg.installDirection <= 4 ? cfg.installDirection : 1) as 1 | 2 | 3 | 4;
         const h = cfg.installHeight && cfg.installHeight > 0 ? cfg.installHeight : SCENE_PRESETS[p].installHeight;
@@ -359,10 +406,10 @@ export function QuickSetupTab({
         if ((cfg.ranges ?? []).length > 0) {
           setQlConfig(enforceFixedSupervision(cfg));
         } else {
-          setQlConfig(buildPresetConfig({ preset: p, roomWidthM: wM, roomLongM: lM, installType: mt, installDirection: dir, installHeight: h }));
+          setQlConfig(buildPresetConfig({ preset: p, roomWidthM: wM, roomLongM: lM, installType: mt, installDirection: dir, installHeight: h, workingType: wt }));
         }
       } else {
-        setQlConfig(buildPresetConfig({ preset, roomWidthM: wM, roomLongM: lM, installType, installDirection, installHeight }));
+        setQlConfig(buildPresetConfig({ preset, roomWidthM: wM, roomLongM: lM, installType, installDirection, installHeight, workingType }));
       }
     } catch {
       /* 读取房间布置失败则保留当前预设 */
@@ -455,10 +502,7 @@ export function QuickSetupTab({
   }
 
   const visibleFloors = useMemo(() => floors.filter((f) => f.buildingId === buildingId), [floors, buildingId]);
-  const visibleRooms = useMemo(
-    () => rooms.filter((r) => (!buildingId || r.buildingId === buildingId) && (!floorId || r.floorId === floorId)),
-    [rooms, buildingId, floorId],
-  );
+  const selectedRoom = useMemo(() => (roomId ? rooms.find((r) => r.id === roomId) : undefined), [rooms, roomId]);
   const existingResident = useMemo(
     () => (roomMode === "existing" && roomId ? beds.find((b) => b.roomId === roomId && b.realName)?.realName : undefined),
     [beds, roomMode, roomId],
@@ -467,7 +511,11 @@ export function QuickSetupTab({
 
   async function handleExecute() {
     if (!activeSn) return toast("请输入或扫描雷达 SN", "warn");
-    if (roomMode === "new" && !newRoomName.trim()) return toast("请输入房间名称（如 302）", "warn");
+    if (roomMode === "new") {
+      if (!buildingId && !newBuildingName.trim()) return toast("请输入新楼栋名称", "warn");
+      if (!floorId && !newFloorName.trim()) return toast("请输入新楼层名称", "warn");
+      if (!newRoomName.trim()) return toast("请输入房间名称（如 302）", "warn");
+    }
     if (roomMode === "existing" && !roomId) return toast("请选择已有房间或切到一键新房", "warn");
     if (zoneErrors.length) return toast(`区域有误：${zoneErrors[0].text}`, "warn");
     if (callCfg.mode === "master" && !callCfg.master) return toast("请在「告警与通话」中选择管理主机", "warn");
@@ -544,7 +592,7 @@ export function QuickSetupTab({
       newRoomName,
       roomWidthM,
       roomLongM,
-      createBedIfMissing: SCENE_PRESETS[preset].defaultCreateBed || memberCfg.enabled,
+      createBedIfMissing: workingType === 15 || memberCfg.enabled,
       preset,
       installArea: SCENE_PRESETS[preset].installArea,
       qlConfig: hasZones ? qlConfig : undefined,
@@ -639,19 +687,38 @@ export function QuickSetupTab({
     );
   }
 
-  // ==================== 快配首页（扫码英雄入口） ====================
+  // ==================== 运维快配首页（暗色取景器入口） ====================
   if (mode === "home") {
+    const rtOk = rtState === "connected";
+    const rtWarn = rtState === "connecting" || rtState === "reconnecting";
+    const quickRecent = existingRadars.slice(0, 4);
     return (
-      <div className="m-scroll">
-        <div className="m-hero-card">
-          <h2>扫码一键配雷达</h2>
-          <p>自动识别 SN 与型号，带出常用楼栋与预设，最快 15 秒完成建房、区域下发与验收。</p>
-          <button type="button" className="m-scan-cta" onClick={() => void triggerScan()}>
-            <QrCode size={22} /> 扫码一键配雷达
+      <div className="m-scroll m-pro-home">
+        <div className="m-pro-bar">
+          <div>
+            <b>雷达快配</b>
+            <span className="m-pro-bar-sub">
+              <i className={`m-rt-dot${rtOk ? " ok" : rtWarn ? " warn" : ""}`} />
+              {orgName} · {rtOk ? "实时已连" : rtWarn ? "连接中" : "未连接"}
+            </span>
+          </div>
+          <button type="button" className="m-avatar-btn" onClick={onOpenProfile} aria-label="工作台设置">
+            {userInitial}
           </button>
-          <div className="m-hero-sub">
+        </div>
+
+        <div className="m-pro-scan-stage">
+          <div className="m-pro-reticle">
+            <QrCode size={42} strokeWidth={1.6} />
+          </div>
+          <h2>扫码进入实景分屏台</h2>
+          <p>自动识别 AIO 与 Ultra 雷达，上半屏常驻实景波束与水平仪，下半屏点选即联动。</p>
+          <button type="button" className="m-pro-scan-cta" onClick={() => void triggerScan()}>
+            <QrCode size={20} /> 扫一扫快配雷达
+          </button>
+          <div className="m-pro-scan-links">
             <button type="button" onClick={() => setPickDevOpen(true)}>
-              <List size={15} /> 选已有雷达 ({existingRadars.length})
+              <List size={14} /> 已有雷达 ({existingRadars.length})
             </button>
             <button
               type="button"
@@ -660,47 +727,41 @@ export function QuickSetupTab({
                 setManualOpen(true);
               }}
             >
-              <Keyboard size={15} /> 手动输 SN
+              <Keyboard size={14} /> 手动输 SN
             </button>
           </div>
         </div>
 
-        {/* 记住的现场默认偏好 */}
         <div className="m-memory-strip">
-          <span className="small muted">当前默认记忆：</span>
+          <span className="small muted">默认记忆：</span>
           <span className="m-chip primary">{SCENE_PRESETS[prefs.preset].title}</span>
           <span className="m-chip">{prefs.installType === 1 ? "侧装" : "顶装"}</span>
           {rememberedBuilding && <span className="m-chip">{rememberedBuilding}{rememberedFloor ? ` / ${rememberedFloor}` : ""}</span>}
           {rememberedMaster && <span className="m-chip ok">主机 {rememberedMaster}</span>}
         </div>
 
-        {/* 快速操作提示 */}
-        <div className="m-card">
-          <div className="m-card-head">
-            <h3>现场快配 3 步走</h3>
-          </div>
-          <div className="m-list-item">
-            <span className="m-chip primary">1</span>
-            <div style={{ flex: 1 }}>
-              <b style={{ fontSize: 13 }}>扫机身标签二维码</b>
-              <div className="small muted">支持 AIO（radar_DID）与 Ultra（0151…）格式，自动存蓝牙 MAC</div>
+        {quickRecent.length > 0 && (
+          <div style={{ marginTop: 6 }}>
+            <div className="m-pro-sec-label">快捷重配（点击直达分屏台）</div>
+            <div className="m-pro-quick-grid">
+              {quickRecent.map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  className="m-pro-quick-tile"
+                  onClick={() => openExistingDevice(d)}
+                >
+                  <div className="m-row" style={{ justifyContent: "space-between", width: "100%" }}>
+                    <span className={`m-status-dot${d.isOnline ? " online" : ""}`} />
+                    <span className="mono small muted">…{d.sn.slice(-4)}</span>
+                  </div>
+                  <b>{d.roomName || d.deviceName || "未命名"}</b>
+                  <small>{d.isOnline ? "在线 · 点击校准" : "离线 · 点击预配"}</small>
+                </button>
+              ))}
             </div>
           </div>
-          <div className="m-list-item">
-            <span className="m-chip primary">2</span>
-            <div style={{ flex: 1 }}>
-              <b style={{ fontSize: 13 }}>填房号 + 选场景预设</b>
-              <div className="small muted">默认沿用上次楼栋和装法；需要时点开微调画布、倾角或告警</div>
-            </div>
-          </div>
-          <div className="m-list-item" style={{ borderBottom: "none" }}>
-            <span className="m-chip primary">3</span>
-            <div style={{ flex: 1 }}>
-              <b style={{ fontSize: 13 }}>一键下发 + 走动验收</b>
-              <div className="small muted">自动处理 4 属性合并下发与 code 103 重试，完后平面图实时看点位</div>
-            </div>
-          </div>
-        </div>
+        )}
 
         {/* 弹层：模拟扫码 / 选已有设备 / 手输 SN */}
         <MockScannerSheet open={mockScanOpen} onClose={() => setMockScanOpen(false)} onResult={applyScannedQr} />
@@ -768,332 +829,366 @@ export function QuickSetupTab({
     );
   }
 
-  // ==================== 极速单页快配卡 ====================
+  // ==================== 实景分屏舞台：上常驻暗色画布 + 下精简托盘 ====================
   return (
-    <>
-      <div className="m-scroll has-sticky">
-        <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
-          <button type="button" className="m-btn m-btn-ghost m-btn-sm" style={{ paddingLeft: 2 }} onClick={() => setMode("home")}>
-            <ChevronLeft size={18} /> 返回
-          </button>
-          <button
-            type="button"
-            className={`m-chip ${onlineState.online ? "ok" : "warn"}`}
-            style={{ border: "none", cursor: "pointer", padding: "5px 10px" }}
-            onClick={() => setProvOpen(true)}
-          >
-            <Wifi size={12} /> {onlineState.online ? "在线" : skipOffline ? "已选离线预配" : "未上线 · 点此配网"}
-          </button>
-        </div>
+    <div className="m-split-wrap">
+      <ProStageCanvas
+        sn={activeSn}
+        deviceType={activeType}
+        online={onlineState.online}
+        skipOffline={skipOffline}
+        roomWidthM={roomWidthM}
+        roomLongM={roomLongM}
+        installType={installType}
+        installHeight={installHeight}
+        qlConfig={qlConfig}
+        hasZones={hasZones}
+        onBack={() => setMode("home")}
+        onOpenProvisioning={() => setProvOpen(true)}
+        onOpenFullCanvas={() => setCanvasOpen(true)}
+        onAngleGrade={setAngleGrade}
+      />
 
-        {/* 1. 设备信息条 */}
-        <div className="m-card">
-          <div className="m-card-head" style={{ marginBottom: 8 }}>
-            <span className="mono" style={{ fontSize: 13, fontWeight: 700, wordBreak: "break-all" }}>
-              {activeSn}
-            </span>
-            {typeInferred && <span className="m-chip ok">已自动识别</span>}
+      <div className="m-tray">
+        <div className="m-tray-scroll">
+          {/* 1. 目标房间 */}
+          <div className="m-tray-sec">
+            <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+              <span className="m-tray-title">目标房间</span>
+              <div className="m-seg" style={{ width: 148 }}>
+                <button
+                  type="button"
+                  className={`m-seg-btn${roomMode === "new" ? " active" : ""}`}
+                  style={{ height: 26, fontSize: 12 }}
+                  onClick={() => setRoomMode("new")}
+                >
+                  一键新房
+                </button>
+                <button
+                  type="button"
+                  className={`m-seg-btn${roomMode === "existing" ? " active" : ""}`}
+                  style={{ height: 26, fontSize: 12 }}
+                  disabled={!rooms.length}
+                  onClick={() => setRoomMode("existing")}
+                >
+                  已有房
+                </button>
+              </div>
+            </div>
+
+            {roomMode === "new" ? (
+              <>
+                <div className="m-grid-2" style={{ marginBottom: 8 }}>
+                  <div>
+                    <div className="m-label">楼栋</div>
+                    {buildings.length ? (
+                      <SelectField
+                        title="选择或新建楼栋"
+                        compact
+                        value={buildingId ?? ""}
+                        placeholder={newBuildingName.trim() ? `新建：${newBuildingName.trim()}` : "新建楼栋"}
+                        options={buildings.map((b) => ({ value: b.id, label: b.buildingName }))}
+                        allowCreate={{
+                          label: "新楼栋名称",
+                          placeholder: "搜索已有楼栋，或输入新楼栋名",
+                          onCreate: (name) => {
+                            setBuildingId(undefined);
+                            setFloorId(undefined);
+                            setNewBuildingName(name);
+                          },
+                        }}
+                        onChange={(v) => {
+                          const bid = v || undefined;
+                          setBuildingId(bid);
+                          setFloorId(floors.find((f) => f.buildingId === bid)?.id);
+                        }}
+                      />
+                    ) : (
+                      <input
+                        className="m-input"
+                        style={{ height: 38, fontSize: 13 }}
+                        value={newBuildingName}
+                        onChange={(e) => setNewBuildingName(e.target.value)}
+                        placeholder="如 1号楼"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <div className="m-label">楼层</div>
+                    {buildingId && visibleFloors.length ? (
+                      <SelectField
+                        title="选择或新建楼层"
+                        compact
+                        value={floorId ?? ""}
+                        placeholder={newFloorName.trim() ? `新建：${newFloorName.trim()}` : "新建楼层"}
+                        options={visibleFloors.map((f) => ({ value: f.id, label: f.floorName }))}
+                        allowCreate={{
+                          label: "新楼层名称",
+                          placeholder: "搜索已有楼层，或输入新楼层名",
+                          onCreate: (name) => {
+                            setFloorId(undefined);
+                            setNewFloorName(name);
+                          },
+                        }}
+                        onChange={(v) => setFloorId(v || undefined)}
+                      />
+                    ) : (
+                      <input
+                        className="m-input"
+                        style={{ height: 38, fontSize: 13 }}
+                        value={newFloorName}
+                        onChange={(e) => setNewFloorName(e.target.value)}
+                        placeholder="如 1楼"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {buildings.length > 0 && !buildingId && (
+                  <div className="m-field" style={{ marginBottom: 8 }}>
+                    <div className="m-label">新楼栋名称 *</div>
+                    <input
+                      className="m-input"
+                      style={{ height: 38, fontSize: 13 }}
+                      value={newBuildingName}
+                      onChange={(e) => setNewBuildingName(e.target.value)}
+                      placeholder="输入新楼栋名称，如 2号楼 / 东配楼"
+                    />
+                  </div>
+                )}
+
+                {buildingId && visibleFloors.length > 0 && !floorId && (
+                  <div className="m-field" style={{ marginBottom: 8 }}>
+                    <div className="m-label">新楼层名称 *</div>
+                    <input
+                      className="m-input"
+                      style={{ height: 38, fontSize: 13 }}
+                      value={newFloorName}
+                      onChange={(e) => setNewFloorName(e.target.value)}
+                      placeholder="输入新楼层名称，如 3楼 / B1"
+                    />
+                  </div>
+                )}
+
+                <input
+                  className="m-input"
+                  style={{ height: 40, fontSize: 14 }}
+                  value={newRoomName}
+                  onChange={(e) => setNewRoomName(e.target.value)}
+                  placeholder="新房间号 / 名称 *，如 302 或 张大爷卧室"
+                />
+              </>
+            ) : (
+              <button
+                type="button"
+                className="m-select-btn"
+                style={{ height: "auto", minHeight: 44, padding: "8px 10px 8px 12px" }}
+                onClick={() => setRoomPickerOpen(true)}
+              >
+                <div className="m-picker-row-main">
+                  {selectedRoom ? (
+                    <>
+                      <div className="m-picker-row-title" style={{ fontWeight: 600 }}>{selectedRoom.roomName}</div>
+                      {(selectedRoom.buildingName || selectedRoom.floorName) && (
+                        <div className="m-picker-row-sub">
+                          {[selectedRoom.buildingName, selectedRoom.floorName].filter(Boolean).join(" · ")}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <span className="m-select-btn-placeholder">点击搜索或选择房间（共 {rooms.length} 间）</span>
+                  )}
+                </div>
+                <ChevronDown size={17} color="#64748B" style={{ flexShrink: 0 }} />
+              </button>
+            )}
           </div>
-          <div className="m-grid-2">
-            <div className="m-field" style={{ marginBottom: 0 }}>
-              <div className="m-label">雷达型号</div>
-              <select
-                className="m-select"
-                style={{ height: 40, fontSize: 13 }}
-                value={activeType}
-                disabled={deviceMode === "existing" && !!activeDevice}
-                onChange={(e) => {
-                  setDeviceType(Number(e.target.value));
-                  setTypeInferred(false);
+
+          {/* 2. 联动控制托盘：工作模式 & 安装方式 + 场景预设 */}
+          <div className="m-tray-sec">
+            <div className="m-grid-2" style={{ marginBottom: 8 }}>
+              <button
+                type="button"
+                className={`m-tray-tile${workingType === 15 ? " dark" : ""}`}
+                onClick={() => {
+                  const next = workingType === 15 ? 7 : 15;
+                  setWorkingType(next);
+                  rebuildLayout({ wt: next });
                 }}
               >
-                {(radarTypes.length
+                <small>工作模式（点切换）</small>
+                <b>{workingType === 15 ? "床位监护 (15)" : "跌倒检测 (7)"}</b>
+              </button>
+              <button
+                type="button"
+                className="m-tray-tile"
+                onClick={() => {
+                  const next = installType === 1 ? 0 : 1;
+                  setInstallType(next);
+                  setInstallHeight(next === 1 ? 2.2 : 2.6);
+                  rebuildLayout({ mt: next });
+                }}
+              >
+                <small>安装方式（点切换）</small>
+                <b>{installType === 1 ? "侧装 · 挂墙上" : "顶装 · 吸顶"}</b>
+              </button>
+            </div>
+
+            <div className="m-grid-3" style={{ marginBottom: 10 }}>
+              {SCENE_PRESET_LIST.map((p) => {
+                const Icon = p.key === "bedroom" ? BedDouble : p.key === "bathroom" ? Bath : Sofa;
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    className={`m-preset-card${preset === p.key ? " active" : ""}`}
+                    style={{ padding: "8px 4px" }}
+                    onClick={() => applyPreset(p.key, roomMode === "existing")}
+                  >
+                    <Icon size={17} />
+                    <b>{p.key === "living" ? "客厅" : p.title}</b>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="m-label">{installType === 1 ? "装在哪面墙" : "雷达正面朝向"}</div>
+            <div className="m-grid-4" style={{ marginBottom: 10 }}>
+              {(installType === 1 ? SIDE_WALLS : TOP_DIRS).map((d) => (
+                <button
+                  key={d.value}
+                  type="button"
+                  className={`m-dir-btn${installDirection === d.value ? " active" : ""}`}
+                  style={{ height: 34 }}
+                  onClick={() => {
+                    setInstallDirection(d.value);
+                    rebuildLayout({ dir: d.value });
+                  }}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="m-grid-3">
+              <div className="m-stepper">
+                <div className="m-stepper-label">房宽(m)</div>
+                <div className="m-stepper-box">
+                  <button type="button" onClick={() => { const v = Math.max(1.5, +(roomWidthM - 0.2).toFixed(1)); setRoomWidthM(v); rebuildLayout({ w: v }); }}>−</button>
+                  <span>{roomWidthM.toFixed(1)}</span>
+                  <button type="button" onClick={() => { const v = Math.min(10, +(roomWidthM + 0.2).toFixed(1)); setRoomWidthM(v); rebuildLayout({ w: v }); }}>+</button>
+                </div>
+              </div>
+              <div className="m-stepper">
+                <div className="m-stepper-label">房长(m)</div>
+                <div className="m-stepper-box">
+                  <button type="button" onClick={() => { const v = Math.max(1.5, +(roomLongM - 0.2).toFixed(1)); setRoomLongM(v); rebuildLayout({ l: v }); }}>−</button>
+                  <span>{roomLongM.toFixed(1)}</span>
+                  <button type="button" onClick={() => { const v = Math.min(10, +(roomLongM + 0.2).toFixed(1)); setRoomLongM(v); rebuildLayout({ l: v }); }}>+</button>
+                </div>
+              </div>
+              <div className="m-stepper">
+                <div className="m-stepper-label">装高(m)</div>
+                <div className="m-stepper-box">
+                  <button type="button" onClick={() => { const v = Math.max(1.5, +(installHeight - 0.1).toFixed(1)); setInstallHeight(v); setQlConfig((c) => ({ ...c, installHeight: v })); }}>−</button>
+                  <span>{installHeight.toFixed(1)}</span>
+                  <button type="button" onClick={() => { const v = Math.min(4.5, +(installHeight + 0.1).toFixed(1)); setInstallHeight(v); setQlConfig((c) => ({ ...c, installHeight: v })); }}>+</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. 设备型号与名称 */}
+          <div className="m-tray-sec">
+            <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+              <span className="m-tray-title">设备信息</span>
+              {typeInferred && <span className="m-chip ok">已自动识别型号</span>}
+            </div>
+            <div className="m-grid-2">
+              <SelectField
+                title="选择雷达型号"
+                compact
+                value={String(activeType)}
+                disabled={deviceMode === "existing" && !!activeDevice}
+                options={(radarTypes.length
                   ? radarTypes
                   : [
                       { value: 6, label: "AIO Care Terminal (6)" },
                       { value: 13, label: "FallSense Terminal (13)" },
                       { value: 15, label: "FallSense Calling Terminal (15)" },
                     ]
-                ).map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="m-field" style={{ marginBottom: 0 }}>
-              <div className="m-label">设备名称（可留空）</div>
+                ).map((t) => ({ value: String(t.value), label: t.label }))}
+                onChange={(v) => {
+                  setDeviceType(Number(v));
+                  setTypeInferred(false);
+                }}
+              />
               <input
                 className="m-input"
-                style={{ height: 40, fontSize: 13 }}
+                style={{ height: 38, fontSize: 13 }}
                 value={deviceName}
                 onChange={(e) => setDeviceName(e.target.value)}
-                placeholder="留空按房号生成"
+                placeholder="设备名（留空按房号）"
               />
             </div>
           </div>
-        </div>
 
-        {/* 2. 房间位置 */}
-        <div className="m-card">
-          <div className="m-card-head">
-            <h3>安装房间</h3>
-            <div className="m-seg" style={{ width: 156 }}>
-              <button
-                type="button"
-                className={`m-seg-btn${roomMode === "new" ? " active" : ""}`}
-                style={{ height: 28, fontSize: 12 }}
-                onClick={() => setRoomMode("new")}
-              >
-                一键新房
-              </button>
-              <button
-                type="button"
-                className={`m-seg-btn${roomMode === "existing" ? " active" : ""}`}
-                style={{ height: 28, fontSize: 12 }}
-                disabled={!rooms.length}
-                onClick={() => setRoomMode("existing")}
-              >
-                已有房
-              </button>
-            </div>
-          </div>
-
-          {roomMode === "new" ? (
-            <>
-              <div className="m-grid-2" style={{ marginBottom: 10 }}>
-                <div>
-                  <div className="m-label">楼栋</div>
-                  {buildings.length ? (
-                    <select
-                      className="m-select"
-                      style={{ height: 40, fontSize: 13 }}
-                      value={buildingId ?? ""}
-                      onChange={(e) => {
-                        const bid = e.target.value || undefined;
-                        setBuildingId(bid);
-                        setFloorId(floors.find((f) => f.buildingId === bid)?.id);
-                      }}
-                    >
-                      <option value="">新建 {newBuildingName}</option>
-                      {buildings.map((b) => (
-                        <option key={b.id} value={b.id}>{b.buildingName}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input className="m-input" style={{ height: 40, fontSize: 13 }} value={newBuildingName} onChange={(e) => setNewBuildingName(e.target.value)} />
-                  )}
-                </div>
-                <div>
-                  <div className="m-label">楼层</div>
-                  {buildingId && visibleFloors.length ? (
-                    <select
-                      className="m-select"
-                      style={{ height: 40, fontSize: 13 }}
-                      value={floorId ?? ""}
-                      onChange={(e) => setFloorId(e.target.value || undefined)}
-                    >
-                      <option value="">新建 {newFloorName}</option>
-                      {visibleFloors.map((f) => (
-                        <option key={f.id} value={f.id}>{f.floorName}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input className="m-input" style={{ height: 40, fontSize: 13 }} value={newFloorName} onChange={(e) => setNewFloorName(e.target.value)} />
-                  )}
-                </div>
-              </div>
-              <div className="m-field">
-                <div className="m-label">新房间号 / 名称 *</div>
-                <input
-                  className="m-input"
-                  value={newRoomName}
-                  onChange={(e) => setNewRoomName(e.target.value)}
-                  placeholder="例如 302 或 张大爷卧室"
-                />
-              </div>
-            </>
-          ) : (
-            <div className="m-field">
-              <div className="m-label">选择已有房间 *</div>
-              <select
-                className="m-select"
-                value={roomId ?? ""}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setRoomId(id);
-                  if (id) void hydrateFromRoom(id, activeSn, rooms.find((r) => r.id === id));
-                }}
-              >
-                <option value="">请选择房间</option>
-                {visibleRooms.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.roomName}
-                    {r.buildingName ? ` · ${r.buildingName}` : ""}
-                    {r.floorName ? `/${r.floorName}` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-
-        {/* 3. 场景预设与安装方式 */}
-        <div className="m-card">
-          <div className="m-card-head">
-            <h3>场景与装法</h3>
-            <span className="small muted">{roomWidthM.toFixed(1)}×{roomLongM.toFixed(1)} m</span>
-          </div>
-
-          <div className="m-grid-3" style={{ marginBottom: 12 }}>
-            {SCENE_PRESET_LIST.map((p) => {
-              const Icon = p.key === "bedroom" ? BedDouble : p.key === "bathroom" ? Bath : Sofa;
-              return (
-                <button
-                  key={p.key}
-                  type="button"
-                  className={`m-preset-card${preset === p.key ? " active" : ""}`}
-                  onClick={() => applyPreset(p.key, roomMode === "existing")}
-                >
-                  <Icon size={20} />
-                  <b>{p.key === "living" ? "客厅" : p.title}</b>
-                  <small>{p.installType === 1 ? "侧装推荐" : "顶装推荐"}</small>
+          {/* 4. 进阶工具入口 */}
+          <div className="m-tray-sec" style={{ borderBottom: "none", paddingBottom: 14 }}>
+            <div className="m-tray-links">
+              {hasZones && (
+                <button type="button" className="m-acc-row" onClick={() => setCanvasOpen(true)}>
+                  <div className="m-acc-main">
+                    <span className="m-acc-icon"><Grid2x2 size={16} /></span>
+                    <div className="m-acc-text">
+                      <b>全屏区域画布</b>
+                      <small>{zoneErrors.length ? `有错误：${zoneErrors[0].text}` : `${zonesOf(qlConfig).length} 个区域 · 通过`}</small>
+                    </div>
+                  </div>
+                  <ChevronRight size={17} color="#64748B" />
                 </button>
-              );
-            })}
-          </div>
-
-          <div className="m-seg" style={{ marginBottom: 10 }}>
-            <button
-              type="button"
-              className={`m-seg-btn${installType === 1 ? " active" : ""}`}
-              onClick={() => {
-                setInstallType(1);
-                setInstallHeight(2.2);
-                rebuildLayout({ mt: 1 });
-              }}
-            >
-              侧装（装墙上）
-            </button>
-            <button
-              type="button"
-              className={`m-seg-btn${installType === 0 ? " active" : ""}`}
-              onClick={() => {
-                setInstallType(0);
-                setInstallHeight(2.6);
-                rebuildLayout({ mt: 0 });
-              }}
-            >
-              顶装（装天花板）
-            </button>
-          </div>
-
-          <div className="m-label">{installType === 1 ? "装在哪面墙" : "雷达正面朝向"}</div>
-          <div className="m-grid-4" style={{ marginBottom: 12 }}>
-            {(installType === 1 ? SIDE_WALLS : TOP_DIRS).map((d) => (
-              <button
-                key={d.value}
-                type="button"
-                className={`m-dir-btn${installDirection === d.value ? " active" : ""}`}
-                onClick={() => {
-                  setInstallDirection(d.value);
-                  rebuildLayout({ dir: d.value });
-                }}
-              >
-                {d.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="m-grid-3">
-            <div className="m-stepper">
-              <div className="m-stepper-label">房宽(m)</div>
-              <div className="m-stepper-box">
-                <button type="button" onClick={() => { const v = Math.max(1.5, +(roomWidthM - 0.2).toFixed(1)); setRoomWidthM(v); rebuildLayout({ w: v }); }}>−</button>
-                <span>{roomWidthM.toFixed(1)}</span>
-                <button type="button" onClick={() => { const v = Math.min(10, +(roomWidthM + 0.2).toFixed(1)); setRoomWidthM(v); rebuildLayout({ w: v }); }}>+</button>
-              </div>
-            </div>
-            <div className="m-stepper">
-              <div className="m-stepper-label">房长(m)</div>
-              <div className="m-stepper-box">
-                <button type="button" onClick={() => { const v = Math.max(1.5, +(roomLongM - 0.2).toFixed(1)); setRoomLongM(v); rebuildLayout({ l: v }); }}>−</button>
-                <span>{roomLongM.toFixed(1)}</span>
-                <button type="button" onClick={() => { const v = Math.min(10, +(roomLongM + 0.2).toFixed(1)); setRoomLongM(v); rebuildLayout({ l: v }); }}>+</button>
-              </div>
-            </div>
-            <div className="m-stepper">
-              <div className="m-stepper-label">装高(m)</div>
-              <div className="m-stepper-box">
-                <button type="button" onClick={() => { const v = Math.max(1.5, +(installHeight - 0.1).toFixed(1)); setInstallHeight(v); setQlConfig((c) => ({ ...c, installHeight: v })); }}>−</button>
-                <span>{installHeight.toFixed(1)}</span>
-                <button type="button" onClick={() => { const v = Math.min(4.5, +(installHeight + 0.1).toFixed(1)); setInstallHeight(v); setQlConfig((c) => ({ ...c, installHeight: v })); }}>+</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* 4. 按需展开微调抽屉 */}
-        <div className="m-card" style={{ padding: "8px 14px" }}>
-          {hasZones && (
-            <button type="button" className="m-acc-row" onClick={() => setCanvasOpen(true)}>
-              <div className="m-acc-main">
-                <span className="m-acc-icon"><Grid2x2 size={18} /></span>
-                <div className="m-acc-text">
-                  <b>区域画布微调</b>
-                  <small>
-                    {zoneErrors.length ? `有错误：${zoneErrors[0].text}` : `已预设 ${zonesOf(qlConfig).length} 个区域 · 校验通过`}
-                  </small>
+              )}
+              <button type="button" className="m-acc-row" onClick={() => setAngleOpen(true)}>
+                <div className="m-acc-main">
+                  <span className="m-acc-icon"><Compass size={16} /></span>
+                  <div className="m-acc-text">
+                    <b>详细角度校准面板</b>
+                    <small>
+                      {angleGrade === "ok" ? "已达标（±2° 内）" : angleGrade === "bad" ? "角度超限，点击查看指引" : "三轴数值与 70s 实时监听"}
+                    </small>
+                  </div>
                 </div>
-              </div>
-              <ChevronRight size={18} color="#8A8FA8" />
-            </button>
-          )}
-          <button type="button" className="m-acc-row" onClick={() => setAngleOpen(true)}>
-            <div className="m-acc-main">
-              <span className="m-acc-icon"><Compass size={18} /></span>
-              <div className="m-acc-text">
-                <b>实时角度校准</b>
-                <small>
-                  {!onlineState.online
-                    ? "设备上线后可实时校准（±2° 震动提醒）"
-                    : angleGrade === "ok"
-                      ? "安装角度已达标（±2° 内）"
-                      : angleGrade === "bad"
-                        ? "角度超限，点击查看微调指引"
-                        : "点击查看倾角与气泡水平仪"}
-                </small>
-              </div>
+                <ChevronRight size={17} color="#64748B" />
+              </button>
+              <button type="button" className="m-acc-row" onClick={() => setAdvOpen(true)}>
+                <div className="m-acc-main">
+                  <span className="m-acc-icon"><Bell size={16} /></span>
+                  <div className="m-acc-text">
+                    <b>告警、通话与长者入住</b>
+                    <small>
+                      {enabledAlarmCount} 项告警
+                      {callCfg.mode === "master" ? " · 呼叫主机" : callCfg.mode === "phone" ? " · 拨手机号" : callCfg.mode === "tts" ? " · 语音留言" : ""}
+                      {memberCfg.enabled ? " · 顺便入住" : ""}
+                    </small>
+                  </div>
+                </div>
+                <ChevronRight size={17} color="#64748B" />
+              </button>
             </div>
-            <ChevronRight size={18} color="#8A8FA8" />
-          </button>
-          <button type="button" className="m-acc-row" onClick={() => setAdvOpen(true)}>
-            <div className="m-acc-main">
-              <span className="m-acc-icon"><Bell size={18} /></span>
-              <div className="m-acc-text">
-                <b>告警、通话与长者入住</b>
-                <small>
-                  {enabledAlarmCount} 项告警
-                  {callCfg.mode === "master" ? " · 呼叫主机" : callCfg.mode === "phone" ? " · 拨手机号" : callCfg.mode === "tts" ? " · 语音留言" : ""}
-                  {memberCfg.enabled ? " · 顺便入住" : ""}
-                </small>
-              </div>
-            </div>
-            <ChevronRight size={18} color="#8A8FA8" />
+          </div>
+        </div>
+
+        {/* 固定下发条 */}
+        <div className="m-tray-cta">
+          <button
+            type="button"
+            className="m-btn m-btn-primary m-btn-lg m-btn-block"
+            disabled={submitting || zoneErrors.length > 0}
+            onClick={() => void handleExecute()}
+          >
+            <Zap size={17} /> {submitting ? "正在登记设备…" : onlineState.online ? "一键配置并下发到雷达" : "保存到平台（上线后补发）"}
           </button>
         </div>
-      </div>
-
-      {/* 吸底主按钮 */}
-      <div className="m-sticky-cta">
-        <button
-          type="button"
-          className="m-btn m-btn-primary m-btn-lg m-btn-block"
-          disabled={submitting || zoneErrors.length > 0}
-          onClick={() => void handleExecute()}
-        >
-          <Zap size={18} /> {submitting ? "正在登记设备…" : onlineState.online ? "一键配置并下发" : "保存到平台（上线后补发）"}
-        </button>
       </div>
 
       {/* 底部抽屉集合 */}
@@ -1106,6 +1201,26 @@ export function QuickSetupTab({
         btMac={btInfo.btMac}
         skipOffline={skipOffline}
         onToggleSkipOffline={setSkipOffline}
+      />
+
+      <RoomPickerSheet
+        open={roomPickerOpen}
+        onClose={() => setRoomPickerOpen(false)}
+        buildings={buildings}
+        floors={floors}
+        rooms={rooms}
+        selectedRoomId={roomId}
+        initialBuildingId={buildingId}
+        onSelect={(r) => {
+          setRoomId(r.id);
+          if (r.buildingId) setBuildingId(r.buildingId);
+          if (r.floorId) setFloorId(r.floorId);
+          void hydrateFromRoom(r.id, activeSn, r);
+        }}
+        onSwitchToNew={(suggested) => {
+          setRoomMode("new");
+          if (suggested) setNewRoomName(suggested);
+        }}
       />
 
       <BottomSheet open={canvasOpen} title="触屏微调监测区域" onClose={() => setCanvasOpen(false)}>
@@ -1150,7 +1265,7 @@ export function QuickSetupTab({
           确定
         </button>
       </BottomSheet>
-    </>
+    </div>
   );
 }
 

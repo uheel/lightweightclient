@@ -3,6 +3,7 @@ import type { SceneTemplate } from "@radar/setup/api/scene";
 import { leaveDelayOk, maxMinutes, pickTemplates, tplKey } from "@radar/setup/scenes/plan";
 import type { AlarmSelection, CallSetupConfig, MemberSetupConfig } from "@radar/setup/setup/engine";
 import { SCENE_PRESETS, type ScenePresetKey } from "@radar/setup/setup/presets";
+import { SelectField } from "./OptionPickerSheet";
 
 export function AdvancedOptionsContent({
   preset,
@@ -138,19 +139,19 @@ export function AdvancedOptionsContent({
               ))}
             </div>
             {callCfg.mode === "master" && (
-              <select
-                className="m-select"
+              <SelectField
+                title="选择管理主机"
+                zIndex={130}
                 value={callCfg.master?.id ?? ""}
-                onChange={(e) => onCallCfgChange({ ...callCfg, master: masters.find((m) => m.id === e.target.value) })}
-              >
-                <option value="">请选择管理主机</option>
-                {masters.map((m) => (
-                  <option key={m.id} value={m.id} disabled={!m.sipUserName}>
-                    {m.deviceName || m.sn}
-                    {m.sipUserName ? ` · SIP ${m.sipUserName}` : "（未启用 SIP）"}
-                  </option>
-                ))}
-              </select>
+                placeholder="请选择管理主机"
+                options={masters.map((m) => ({
+                  value: m.id,
+                  label: m.deviceName || m.sn,
+                  sub: m.sipUserName ? `SIP ${m.sipUserName}` : "未启用 SIP",
+                  disabled: !m.sipUserName,
+                }))}
+                onChange={(id) => onCallCfgChange({ ...callCfg, master: masters.find((m) => m.id === id) })}
+              />
             )}
             {callCfg.mode === "phone" && (
               <input

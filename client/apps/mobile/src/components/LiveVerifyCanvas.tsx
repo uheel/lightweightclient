@@ -6,6 +6,7 @@ import {
   boundRect,
   containerRect,
   liveToRoom,
+  modeOf,
   radarInRoom,
   supervisionRect,
   ZONE_COLOR,
@@ -78,7 +79,9 @@ export function LiveVerifyCanvas({
               return (
                 <>
                   <rect x={b.x} y={b.y} width={b.width} height={b.height} fill="rgba(59,79,216,0.03)" stroke="#3B4FD8" strokeWidth={2} strokeDasharray="9 6" />
-                  <rect x={s.x} y={s.y} width={s.width} height={s.height} fill="rgba(229,72,77,0.05)" stroke="#E5484D" strokeWidth={1.5} strokeDasharray="6 5" />
+                  {modeOf(config) === 15 && (
+                    <rect x={s.x} y={s.y} width={s.width} height={s.height} fill="rgba(229,72,77,0.05)" stroke="#E5484D" strokeWidth={1.5} strokeDasharray="6 5" />
+                  )}
                   {zones.map((z, idx) => {
                     const rx = c.x + z.x;
                     const ry = c.y + z.y;

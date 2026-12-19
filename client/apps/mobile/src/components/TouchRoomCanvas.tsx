@@ -4,6 +4,7 @@ import {
   boundRect,
   containerRect,
   facingOf,
+  modeOf,
   mountOf,
   radarInRoom,
   supervisionSize,
@@ -73,6 +74,7 @@ export function TouchRoomCanvas({
   const sup = fixedSupervisionRect(normalized);
   const supM = supervisionSize(normalized) / 100;
   const zones = zonesOf(normalized);
+  const isBedCare = modeOf(normalized) === 15;
 
   const issues = useMemo(() => validate(normalized), [normalized]);
   const errors = issues.filter((i) => i.level === "error");
@@ -255,7 +257,11 @@ export function TouchRoomCanvas({
   return (
     <div>
       <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-        <div className="small muted">单指拖动区域，拖角缩放；监护床限定在虚线监护区内</div>
+        <div className="m-row" style={{ gap: 6 }}>
+          <span className="small muted">
+            {isBedCare ? "单指拖动区域，监护床限监护区内" : "单指拖动区域，当前为跌倒检测模式"}
+          </span>
+        </div>
         <div className="m-row" style={{ gap: 6 }}>
           <button type="button" className="m-btn m-btn-soft m-btn-sm" onClick={() => setAddOpen((v) => !v)}>
             <Plus size={14} /> 添加
@@ -269,7 +275,7 @@ export function TouchRoomCanvas({
       {addOpen && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
           {ADD_ZONE_TEMPLATES.map((t) => {
-            const disabled = zones.length >= 16 || (t.type === 5 && hasBed);
+            const disabled = zones.length >= 16 || (t.type === 5 && (hasBed || !isBedCare));
             return (
               <button
                 key={t.key}
@@ -324,20 +330,24 @@ export function TouchRoomCanvas({
             strokeDasharray="10 6"
           />
 
-          {/* 固定监护区 */}
-          <rect
-            x={sup.x}
-            y={sup.y}
-            width={sup.width}
-            height={sup.height}
-            fill="rgba(229,72,77,0.06)"
-            stroke="#E5484D"
-            strokeWidth={2}
-            strokeDasharray="7 5"
-          />
-          <text x={sup.x + 6} y={sup.y + 18} fontSize={14} fill="#C92A2A" fontWeight={600}>
-            固定监护区 {supM}×{supM}m
-          </text>
+          {/* 固定监护区（仅床位监护模式显示） */}
+          {isBedCare && (
+            <>
+              <rect
+                x={sup.x}
+                y={sup.y}
+                width={sup.width}
+                height={sup.height}
+                fill="rgba(229,72,77,0.06)"
+                stroke="#E5484D"
+                strokeWidth={2}
+                strokeDasharray="7 5"
+              />
+              <text x={sup.x + 6} y={sup.y + 18} fontSize={14} fill="#C92A2A" fontWeight={600}>
+                固定监护区 {supM}×{supM}m
+              </text>
+            </>
+          )}
 
           {/* 区域矩形 */}
           {zones.map((z, idx) => {

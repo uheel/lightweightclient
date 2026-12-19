@@ -312,8 +312,11 @@ export function buildPresetConfig(opts: {
   installType: 0 | 1;
   installDirection: 1 | 2 | 3 | 4;
   installHeight: number;
+  /** 可选覆盖工作模式：15 床位监护 / 7 跌倒检测；默认沿用场景预设推荐值 */
+  workingType?: 7 | 15;
 }): QlConfig {
   const p = SCENE_PRESETS[opts.preset];
+  const workingType = opts.workingType ?? (p.workingType as 7 | 15);
   const roomW = snap10(clamp(opts.roomWidthM, 1.5, 10) * 100);
   const roomH = snap10(clamp(opts.roomLongM, 1.5, 10) * 100);
   const cfg = buildBaseConfig({
@@ -322,7 +325,7 @@ export function buildPresetConfig(opts: {
     installType: opts.installType,
     installDirection: opts.installDirection,
     installHeight: opts.installHeight,
-    workingType: p.workingType,
+    workingType,
   });
   const b = boundRect(cfg);
   const bedBox = bedAllowedRect(cfg);
@@ -369,8 +372,12 @@ export function buildPresetConfig(opts: {
       }
     }
 
-    ranges.push(makeZone(cfg, { index: 0, type: 5, text: "监护床", rx: bedX, ry: bedY, w: bedW, h: bedH }));
-    ranges.push(makeZone(cfg, { index: 1, type: 4, text: "房间门", rx: doorX, ry: doorY, w: doorW, h: doorH }));
+    if (workingType === 15) {
+      ranges.push(makeZone(cfg, { index: 0, type: 5, text: "监护床", rx: bedX, ry: bedY, w: bedW, h: bedH }));
+      ranges.push(makeZone(cfg, { index: 1, type: 4, text: "房间门", rx: doorX, ry: doorY, w: doorW, h: doorH }));
+    } else {
+      ranges.push(makeZone(cfg, { index: 0, type: 4, text: "房间门", rx: doorX, ry: doorY, w: doorW, h: doorH }));
+    }
   } else if (opts.preset === "bathroom") {
     const doorW = Math.min(70, Math.max(40, b.width - 40));
     const doorH = 20;
@@ -382,13 +389,25 @@ export function buildPresetConfig(opts: {
     const showerH = Math.min(110, usableH);
 
     ranges.push(makeZone(cfg, { index: 0, type: 4, text: "卫生间门", rx: b.x + b.width - doorW - 10, ry: b.y + b.height - doorH, w: doorW, h: doorH }));
-    ranges.push(makeZone(cfg, { index: 1, type: 6, text: "马桶区", spaceType: 56, rx: b.x + 10, ry: b.y + 10, w: toiletW, h: toiletH }));
-    ranges.push(makeZone(cfg, { index: 2, type: 6, text: "淋浴区", spaceType: 57, rx: b.x + b.width - showerW - 10, ry: b.y + 10, w: showerW, h: showerH }));
+    if (workingType === 15) {
+      const bw = snap10(Math.min(90, bedBox.width));
+      const bh = snap10(Math.min(160, Math.max(60, bedBox.height - 30)));
+      ranges.push(makeZone(cfg, { index: 1, type: 5, text: "监护床", rx: bedBox.x + (bedBox.width - bw) / 2, ry: bedBox.y, w: bw, h: bh }));
+    } else {
+      ranges.push(makeZone(cfg, { index: 1, type: 6, text: "马桶区", spaceType: 56, rx: b.x + 10, ry: b.y + 10, w: toiletW, h: toiletH }));
+      ranges.push(makeZone(cfg, { index: 2, type: 6, text: "淋浴区", spaceType: 57, rx: b.x + b.width - showerW - 10, ry: b.y + 10, w: showerW, h: showerH }));
+    }
   } else {
     const sofaW = snap10(Math.min(200, Math.max(90, b.width - 60)));
     const sofaH = snap10(Math.min(100, Math.max(70, b.height - 60)));
     ranges.push(makeZone(cfg, { index: 0, type: 4, text: "客厅门", rx: b.x + b.width - 90, ry: b.y + b.height - 20, w: 80, h: 20 }));
-    ranges.push(makeZone(cfg, { index: 1, type: 6, text: "沙发区", spaceType: 52, rx: b.x + (b.width - sofaW) / 2, ry: b.y + 10, w: sofaW, h: sofaH }));
+    if (workingType === 15) {
+      const bw = snap10(Math.min(90, bedBox.width));
+      const bh = snap10(Math.min(190, Math.max(60, bedBox.height - 20)));
+      ranges.push(makeZone(cfg, { index: 1, type: 5, text: "监护床", rx: bedBox.x + (bedBox.width - bw) / 2, ry: bedBox.y, w: bw, h: bh }));
+    } else {
+      ranges.push(makeZone(cfg, { index: 1, type: 6, text: "沙发区", spaceType: 52, rx: b.x + (b.width - sofaW) / 2, ry: b.y + 10, w: sofaW, h: sofaH }));
+    }
   }
 
   cfg.ranges = ranges;
@@ -409,6 +428,23 @@ export function buildPresetConfig(opts: {
     }
   }
   return cfg;
+}
+
+/**
+ * 切换已有布局的工作模式（15 床位监护 ↔ 7 跌倒检测），尽可能保留已有区域且保证校验通过。
+ */
+export function switchWorkingType(cfg: QlConfig, nextMode: 7 | 15): QlConfig {
+  const next: QlConfig = { ...cfg, workingType: nextMode };
+  next.supervision = fixedSupervision(next);
+  const ranges = (next.ranges ?? []).map((z, i) => ({ ...z, index: i }));
+  if (nextMode === 7) {
+    // 跌倒检测模式下移除监护床约束：将监护床转为普通床，保留房间床位轮廓
+    next.ranges = ranges.map((z) => (z.type === 5 ? { ...z, type: 2, text: z.text === "监护床" ? "普通床" : z.text, fill: zoneFill(2) } : z));
+    return next;
+  }
+  // 切换到床位监护模式：保留已有监护床；若没有则尝试把不冲突区域外的一张床或新建监护床放进固定监护区
+  next.ranges = ranges;
+  return enforceFixedSupervision(next);
 }
 
 /** 在当前画布中新增一个区域，自动挑选合适且尽量不重叠的初始位置 */

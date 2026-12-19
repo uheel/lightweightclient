@@ -1,12 +1,11 @@
-﻿import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useRef } from "react";
 import { CheckCircle2, Compass, RefreshCw } from "lucide-react";
-import { formatPlatformAgo, isAbortError, platformNow } from "@radar/core/runtime";
-import { getDeviceReport, isSlim, writeDeviceProperties, type Heartbeat } from "@radar/setup/api/device";
+import { formatPlatformAgo } from "@radar/core/runtime";
+import type { Heartbeat } from "@radar/setup/api/device";
 import { evaluate, GRADE_TEXT, signed } from "@radar/setup/devices/angle";
+import { useLiveAngle } from "@radar/setup/hooks/useLiveAngle";
 import { hapticSuccess, playLevelOkTone } from "../native/bridge";
 import { useToast } from "./Toast";
-
-const CONTINUOUS_MS = 70_000;
 
 function tipsFor(hb: Heartbeat, installType: 0 | 1): string[] {
   const ev = evaluate(hb, installType);
@@ -48,84 +47,45 @@ export function MobileAngleCalibrator({
   onGrade?: (g: "ok" | "warn" | "bad" | "none") => void;
 }) {
   const toast = useToast();
-  const slim = isSlim(deviceType);
-  const [hb, setHb] = useState<Heartbeat>();
-  const [loading, setLoading] = useState(false);
-  const [continuousUntil, setContinuousUntil] = useState(0);
-  const [starting, setStarting] = useState(false);
-  const [tick, setTick] = useState(() => platformNow());
   const prevGradeRef = useRef<"ok" | "warn" | "bad" | "none">("none");
 
-  const leftSec = Math.max(0, Math.ceil((continuousUntil - tick) / 1000));
+  const { hb, loading, error, slim, continuousLeft, starting, ackNote, liveCount, startContinuous, refreshNow } = useLiveAngle({
+    sn,
+    deviceType,
+    active: !!sn,
+    onNewSample: (sample) => {
+      const g = evaluate(sample, installType).grade;
+      if (g === "ok" && prevGradeRef.current !== "ok" && prevGradeRef.current !== "none") {
+        hapticSuccess();
+        playLevelOkTone();
+        toast("安装角度已达标（±2° 内）！", "ok");
+      }
+      prevGradeRef.current = g;
+      onGrade?.(g);
+    },
+  });
 
   useEffect(() => {
-    if (!leftSec) return;
-    const t = setTimeout(() => setTick(platformNow()), 1000);
-    return () => clearTimeout(t);
-  }, [leftSec, tick]);
-
-  useEffect(() => {
-    if (!sn || !online) {
-      setHb(undefined);
+    if (!hb) {
       prevGradeRef.current = "none";
       onGrade?.("none");
       return;
     }
-    const ac = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-
-    const poll = async () => {
-      setLoading(true);
-      try {
-        const rep = await getDeviceReport(sn, deviceType, undefined, { signal: ac.signal, priority: "high" });
-        if (!ac.signal.aborted && rep.angle) {
-          setHb(rep.angle);
-          const g = evaluate(rep.angle, installType).grade;
-          // 从非达标进入 ±2° 绿圈时触发手机震动与轻提示音（站梯子上不用一直盯屏幕）
-          if (g === "ok" && prevGradeRef.current !== "ok" && prevGradeRef.current !== "none") {
-            hapticSuccess();
-            playLevelOkTone();
-            toast("安装角度已达标（±2° 内）！", "ok");
-          }
-          prevGradeRef.current = g;
-          onGrade?.(g);
-        }
-      } catch (e) {
-        if (ac.signal.aborted || isAbortError(e)) return;
-      } finally {
-        if (!ac.signal.aborted) setLoading(false);
-      }
-      if (!ac.signal.aborted) timer = setTimeout(poll, leftSec > 0 ? 2200 : 5000);
-    };
-
-    void poll();
-    return () => {
-      ac.abort();
-      clearTimeout(timer);
-    };
+    const g = evaluate(hb, installType).grade;
+    prevGradeRef.current = g;
+    onGrade?.(g);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sn, deviceType, installType, online, leftSec > 0]);
+  }, [installType, hb?.t]);
 
-  async function startContinuous() {
-    if (!sn) return;
-    setStarting(true);
-    try {
-      await writeDeviceProperties(sn, [{ propertyName: "QL_radar_install", value: 1 }], false);
-      const now = platformNow();
-      setContinuousUntil(now + CONTINUOUS_MS);
-      setTick(now);
-      toast("已开启 70 秒实时角度上报，边调支架边看变化", "ok");
-    } catch (e) {
-      toast(`开启失败：${e instanceof Error ? e.message : String(e)}`, "err");
-    } finally {
-      setStarting(false);
-    }
+  async function handleStart() {
+    const res = await startContinuous();
+    toast(res.message, res.ok ? "ok" : "err");
   }
 
-  if (!online || !sn) {
+  if (!sn) {
     return (
       <div className="m-info-banner">
-        设备尚未在线，暂无法读取实时倾角。标准：{installType === 1 ? "侧装向下俯角 22°（±2°）" : "顶装完全水平（±2°）"}。
+        未选择设备。标准：{installType === 1 ? "侧装向下俯角 22°（±2°）" : "顶装完全水平（±2°）"}。
       </div>
     );
   }
@@ -135,16 +95,15 @@ export function MobileAngleCalibrator({
   const ax = ev?.axes.find((a) => a.k === "x");
   const ay = ev?.axes.find((a) => a.k === "y");
 
-  // 水平仪气泡偏移（最多 ±40px）
   const clampB = (v: number) => Math.max(-38, Math.min(38, v * 5));
   const bx = ax ? clampB(ax.dev) : 0;
-  const by = ay ? clampB(installType === 1 ? ay.dev : ay.dev) : 0;
+  const by = ay ? clampB(ay.dev) : 0;
   const color = ev?.grade === "ok" ? "#1F9D55" : ev?.grade === "warn" ? "#D97706" : "#D93036";
 
   return (
     <div>
       <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
-        <div className="m-row" style={{ gap: 6 }}>
+        <div className="m-row" style={{ gap: 6, minWidth: 0 }}>
           <Compass size={16} color="var(--rc-primary)" />
           <b style={{ fontSize: 14 }}>实时安装角度</b>
           {ev && (
@@ -154,20 +113,53 @@ export function MobileAngleCalibrator({
             </span>
           )}
         </div>
-        <span className="small muted">{hb ? `${formatPlatformAgo(hb.t)}更新` : loading ? "读取中…" : "等待上报"}</span>
+        <div className="m-row" style={{ gap: 6 }}>
+          <span className="small muted">{hb ? `${formatPlatformAgo(hb.t)}更新` : loading ? "读取中…" : "等待上报"}</span>
+          <button
+            type="button"
+            className="m-icon-btn"
+            style={{ width: 28, height: 28 }}
+            onClick={() => void refreshNow()}
+            aria-label="立即刷新角度"
+          >
+            <RefreshCw size={13} className={loading ? "spin" : undefined} />
+          </button>
+        </div>
       </div>
+
+      {!online && (
+        <div className="m-warn-banner" style={{ marginBottom: 10 }}>
+          平台当前显示设备离线（列表可能有延迟），仍可尝试读取历史角度或触发上报。
+        </div>
+      )}
 
       {slim && (
         <button
           type="button"
-          className={`m-btn m-btn-block ${leftSec ? "m-btn-soft" : "m-btn-primary"}`}
-          style={{ marginBottom: 12 }}
+          className={`m-btn m-btn-block ${continuousLeft ? "m-btn-soft" : "m-btn-primary"}`}
+          style={{ marginBottom: 10 }}
           disabled={starting}
-          onClick={startContinuous}
+          onClick={() => void handleStart()}
         >
-          <RefreshCw size={15} className={leftSec ? "spin" : undefined} />
-          {leftSec ? `实时上报中（剩余 ${leftSec}s）` : "开启 70 秒实时调角度"}
+          <RefreshCw size={15} className={continuousLeft || starting ? "spin" : undefined} />
+          {starting
+            ? "正在下发实时上报指令…"
+            : continuousLeft
+              ? `实时上报中 ${continuousLeft}s${liveCount > 0 ? ` · 已收 ${liveCount} 帧` : " · 等待首帧…"}`
+              : "开启 70 秒实时调角度"}
         </button>
+      )}
+
+      {ackNote && (
+        <div className="m-info-banner" style={{ marginBottom: 10 }}>
+          {ackNote}
+        </div>
+      )}
+
+      {error && (
+        <div className="m-err-banner" style={{ marginBottom: 10 }}>
+          读取角度失败：{error}
+        </div>
       )}
 
       {ev ? (
@@ -187,7 +179,6 @@ export function MobileAngleCalibrator({
               <svg width={120} height={120} viewBox="-10 -10 120 120">
                 <line x1={12} y1={18} x2={12} y2={102} stroke="#1B1D2E" strokeWidth={3} strokeLinecap="round" />
                 <line x1={12} y1={52} x2={98} y2={52} stroke="#CBD0E0" strokeWidth={1.5} strokeDasharray="4 4" />
-                {/* 标准 22° 扇形 */}
                 <path d="M12,52 L92,81 A85,85 0 0,1 89,89 Z" fill="rgba(31,157,85,0.22)" />
                 <line
                   x1={12}

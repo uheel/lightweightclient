@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeBtMac, parseRadarQr, SAMPLE_RADAR_QRS } from "../qr";
-import { buildPresetConfig, type ScenePresetKey } from "../setup/presets";
+import { buildPresetConfig, switchWorkingType, type ScenePresetKey } from "../setup/presets";
+import { normalizeSlimTimestamp } from "../api/device";
 import { liveToRoom, radarInRoom, validate } from "../rooms/qinglan";
 
 describe("parseRadarQr", () => {
@@ -127,5 +128,63 @@ describe("liveToRoom", () => {
     const c4 = buildPresetConfig({ preset: "bedroom", roomWidthM: 3.6, roomLongM: 4.0, installType: 1, installDirection: 4, installHeight: 2.2 });
     const r4 = radarInRoom(c4);
     expect(liveToRoom(c4, 40, 100)).toEqual([r4.x + 100, r4.y + 40]);
+  });
+});
+
+describe("workingType override and switchWorkingType", () => {
+  const presets: ScenePresetKey[] = ["bedroom", "bathroom", "living"];
+  const modes: (7 | 15)[] = [7, 15];
+
+  for (const preset of presets) {
+    for (const workingType of modes) {
+      it(`builds valid config for ${preset} with workingType=${workingType}`, () => {
+        const cfg = buildPresetConfig({
+          preset,
+          roomWidthM: preset === "bathroom" ? 2.2 : 3.6,
+          roomLongM: preset === "bathroom" ? 2.4 : 4.0,
+          installType: preset === "bathroom" ? 0 : 1,
+          installDirection: 1,
+          installHeight: preset === "bathroom" ? 2.6 : 2.2,
+          workingType,
+        });
+        expect(cfg.workingType).toBe(workingType);
+        expect(validate(cfg).filter((i) => i.level === "error")).toEqual([]);
+      });
+    }
+  }
+
+  it("converts supervision bed to normal bed when switching 15 -> 7", () => {
+    const cfg15 = buildPresetConfig({
+      preset: "bedroom",
+      roomWidthM: 3.6,
+      roomLongM: 4.0,
+      installType: 1,
+      installDirection: 1,
+      installHeight: 2.2,
+      workingType: 15,
+    });
+    const cfg7 = switchWorkingType(cfg15, 7);
+    expect(cfg7.workingType).toBe(7);
+    expect(cfg7.ranges?.some((z) => z.type === 5)).toBe(false);
+    expect(validate(cfg7).filter((i) => i.level === "error")).toEqual([]);
+  });
+});
+
+describe("normalizeSlimTimestamp", () => {
+  const fallback = 1_760_000_000_000;
+
+  it("converts epoch seconds to milliseconds", () => {
+    expect(normalizeSlimTimestamp(1_792_551_141, fallback)).toBe(1_792_551_141_000);
+  });
+
+  it("keeps epoch milliseconds as-is", () => {
+    expect(normalizeSlimTimestamp(1_792_551_141_500, fallback)).toBe(1_792_551_141_500);
+  });
+
+  it("falls back to createdAt when device sends pre-NTP small uptime or invalid values", () => {
+    expect(normalizeSlimTimestamp(0, fallback)).toBe(fallback);
+    expect(normalizeSlimTimestamp(125, fallback)).toBe(fallback);
+    expect(normalizeSlimTimestamp(undefined, fallback)).toBe(fallback);
+    expect(normalizeSlimTimestamp("bad", fallback)).toBe(fallback);
   });
 });

@@ -5,16 +5,18 @@ export function BottomSheet({
   open,
   title,
   onClose,
+  zIndex = 100,
   children,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
+  zIndex?: number;
   children: ReactNode;
 }) {
   if (!open) return null;
   return (
-    <div className="m-sheet-mask" onClick={onClose}>
+    <div className="m-sheet-mask" style={{ zIndex }} onClick={onClose}>
       <div className="m-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="m-sheet-grab" />
         <div className="m-sheet-head">
