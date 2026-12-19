@@ -314,8 +314,8 @@ export function TouchRoomCanvas({
           onPointerDown={() => setSelected(undefined)}
         >
           {/* 房间外框 */}
-          <rect x={0} y={0} width={roomW} height={roomH} fill="#FFFFFF" stroke="#1B1D2E" strokeWidth={4} rx={4} />
-          <text x={roomW / 2} y={-14} textAnchor="middle" fontSize={18} fill="#5B6078" fontWeight={600}>
+          <rect x={0} y={0} width={roomW} height={roomH} fill="var(--md-surface-card)" stroke="var(--md-on-surface)" strokeWidth={4} rx={4} />
+          <text x={roomW / 2} y={-14} textAnchor="middle" fontSize={18} fill="var(--md-on-surface-variant)" fontWeight={600}>
             宽 {roomWidthM.toFixed(1)} m
           </text>
           <text
@@ -323,7 +323,7 @@ export function TouchRoomCanvas({
             y={roomH / 2}
             textAnchor="middle"
             fontSize={18}
-            fill="#5B6078"
+            fill="var(--md-on-surface-variant)"
             fontWeight={600}
             transform={`rotate(-90 -16 ${roomH / 2})`}
           >

@@ -91,6 +91,17 @@ export function DevicesTab({
       const isAlarm = live?.posture !== undefined && ALARM_POSTURES.has(live.posture);
       const isBed = live?.posture !== undefined && BED_POSTURES.has(live.posture);
       const isActive = isAlarm || isBed || live?.presence === 1;
+      const stateCls: "alarm" | "bed" | "ok" | "empty" | "online" | "offline" = !online
+        ? "offline"
+        : isAlarm
+          ? "alarm"
+          : isBed
+            ? "bed"
+            : live?.presence === 1
+              ? "ok"
+              : live?.presence === 0
+                ? "empty"
+                : "online";
       const postureText =
         !online
           ? "离线"
@@ -100,9 +111,11 @@ export function DevicesTab({
               ? "在床"
               : live?.presence === 1
                 ? POSTURE[live!.posture!] ?? "有人"
-                : "在线";
-      const priority = isAlarm ? 0 : isBed ? 1 : live?.presence === 1 ? 2 : online ? 3 : 4;
-      return { ...d, live, liveOnline: online, isAlarm, isBed, isActive, postureText, priority };
+                : live?.presence === 0
+                  ? "无人"
+                  : "在线";
+      const priority = isAlarm ? 0 : isBed ? 1 : live?.presence === 1 ? 2 : online ? (live?.presence === 0 ? 4 : 3) : 5;
+      return { ...d, live, liveOnline: online, isAlarm, isBed, isActive, postureText, stateCls, priority };
     });
   }, [radars, liveMap]);
 
@@ -207,7 +220,7 @@ export function DevicesTab({
       {/* 轻量顶部栏 */}
       <div className="m-pro-bar">
         <div>
-          <b>空间总览</b>
+          <b>全部设备</b>
           <span className="m-pro-bar-sub">
             <i className={`m-rt-dot${rtOk ? " ok" : rtWarn ? " warn" : ""}`} />
             {orgName} · {counts.online} 在线 / {counts.all} 总计
@@ -284,7 +297,7 @@ export function DevicesTab({
                       <b>{d.roomName || d.deviceName || "未命名房间"}</b>
                       <span className="mono">{d.sn}</span>
                     </div>
-                    <span className={`m-bento-badge${d.isAlarm ? " alarm" : d.liveOnline ? " ok" : ""}`}>
+                    <span className={`m-bento-badge ${d.stateCls}`}>
                       {d.postureText}
                     </span>
                   </div>
@@ -308,14 +321,14 @@ export function DevicesTab({
             }
 
             return (
-              <button key={d.id} type="button" className="m-bento-tile" onClick={() => void openDevice(d)}>
+              <button key={d.id} type="button" className={`m-bento-tile${!d.liveOnline ? " offline" : ""}`} onClick={() => void openDevice(d)}>
                 <div className="m-bento-tile-top">
-                  <span className={`m-status-dot${d.isAlarm ? " alarm" : d.liveOnline ? " online" : ""}`} />
+                  <span className={`m-status-dot ${d.stateCls}`} />
                   <span className="mono small muted">…{d.sn.slice(-4)}</span>
                 </div>
                 <div className="m-bento-tile-body">
                   <b>{d.roomName || d.deviceName || "未命名"}</b>
-                  <small>
+                  <small className={`m-state-text ${d.stateCls}`}>
                     {!d.roomId ? "未绑房间" : d.postureText}
                     {d.firmwareVersion ? ` · FW ${d.firmwareVersion}` : ""}
                   </small>
@@ -353,7 +366,7 @@ export function DevicesTab({
                   onConfigureDevice(target);
                 }}
               >
-                <SlidersHorizontal size={16} /> 进入实景分屏台重配
+                <SlidersHorizontal size={16} /> 重新配置设备
               </button>
               <button type="button" className="m-btn m-btn-block" onClick={() => setSheetMode("angle")}>
                 <Compass size={16} /> 实时安装角度校准

@@ -67,9 +67,9 @@ export function LiveVerifyCanvas({
   return (
     <div>
       {config && (
-        <div className="m-canvas-wrap" style={{ background: "#F8FAFF" }}>
+        <div className="m-canvas-wrap" style={{ background: "var(--md-surface-low)" }}>
           <svg viewBox={`${-pad} ${-pad} ${vbW} ${vbH}`} className="m-canvas-svg">
-            <rect x={0} y={0} width={roomW} height={roomH} fill="#FFFFFF" stroke="#111441" strokeWidth={4} rx={4} />
+            <rect x={0} y={0} width={roomW} height={roomH} fill="var(--md-surface-card)" stroke="var(--md-on-surface)" strokeWidth={4} rx={4} />
             {(() => {
               const b = boundRect(config);
               const s = supervisionRect(config);
@@ -78,7 +78,7 @@ export function LiveVerifyCanvas({
               const zones = zonesOf(config);
               return (
                 <>
-                  <rect x={b.x} y={b.y} width={b.width} height={b.height} fill="rgba(59,79,216,0.03)" stroke="#3B4FD8" strokeWidth={2} strokeDasharray="9 6" />
+                  <rect x={b.x} y={b.y} width={b.width} height={b.height} fill="rgba(56,96,133,0.04)" stroke="var(--md-primary)" strokeWidth={2} strokeDasharray="9 6" />
                   {modeOf(config) === 15 && (
                     <rect x={s.x} y={s.y} width={s.width} height={s.height} fill="rgba(229,72,77,0.05)" stroke="#E5484D" strokeWidth={1.5} strokeDasharray="6 5" />
                   )}
@@ -89,13 +89,13 @@ export function LiveVerifyCanvas({
                     return (
                       <g key={z.id ?? idx}>
                         <rect x={rx} y={ry} width={z.width} height={z.height} fill={`${col}30`} stroke={col} strokeWidth={2} rx={3} />
-                        <text x={rx + z.width / 2} y={ry + z.height / 2 + 5} textAnchor="middle" fontSize={14} fill="#5B6078" fontWeight={600}>
+                        <text x={rx + z.width / 2} y={ry + z.height / 2 + 5} textAnchor="middle" fontSize={14} fill="var(--md-on-surface)" fontWeight={600}>
                           {z.text || ZONE_TYPE[z.type]}
                         </text>
                       </g>
                     );
                   })}
-                  <circle cx={r.x} cy={r.y} r={11} fill="#111441" stroke="#fff" strokeWidth={2.5} />
+                  <circle cx={r.x} cy={r.y} r={11} fill="var(--md-on-surface)" stroke="var(--md-surface-card)" strokeWidth={2.5} />
                 </>
               );
             })()}
@@ -105,7 +105,7 @@ export function LiveVerifyCanvas({
               const [x, y] = liveToRoom(config, t.x, t.y);
               const pts = t.trail.slice(0, -1).map(([ax, ay]) => liveToRoom(config, ax, ay));
               const alarm = t.posture !== undefined && ALARM_POSTURES.has(t.posture);
-              const dotColor = alarm ? "#D93036" : "#3B4FD8";
+              const dotColor = alarm ? "var(--md-error)" : "var(--md-primary)";
               const label = t.posture !== undefined ? POSTURE[t.posture] ?? "有人" : "有人";
               return (
                 <g key={`${t.sn}-${t.id}`}>

@@ -137,7 +137,7 @@ function SimpleAngleTarget({
   const clampB = (v: number) => Math.max(-52, Math.min(52, v * 6));
   const bx = ax ? clampB(ax.dev) : 0;
   const by = ay ? clampB(ay.dev) : 0;
-  const dotColor = isOk ? "#1F4E43" : ev?.grade === "warn" ? "#D97706" : "#C95B34";
+  const dotColor = isOk ? "var(--md-ok-dot)" : ev?.grade === "warn" ? "var(--md-warn-dot)" : "var(--md-error)";
 
   const simpleTip = (() => {
     if (!ev || !ax || !ay) return online ? "点下面按钮开始实时调角度，或轻轻晃动雷达" : "雷达连上网后会自动显示圆点位置";
@@ -162,14 +162,14 @@ function SimpleAngleTarget({
 
       <div style={{ display: "flex", justifyContent: "center", padding: "6px 0 10px" }}>
         <svg width={156} height={156} viewBox="-82 -82 164 164">
-          <circle cx={0} cy={0} r={74} fill="#F5F1EA" stroke="#E4DCD0" strokeWidth={2} />
-          <circle cx={0} cy={0} r={26} fill={isOk ? "rgba(31,78,67,0.22)" : "rgba(31,78,67,0.10)"} stroke="#1F4E43" strokeWidth={2.5} strokeDasharray={isOk ? undefined : "6 4"} />
-          <line x1={-66} y1={0} x2={66} y2={0} stroke="#DDD4C6" strokeWidth={1.2} />
-          <line x1={0} y1={-66} x2={0} y2={66} stroke="#DDD4C6" strokeWidth={1.2} />
+          <circle cx={0} cy={0} r={74} fill="var(--md-surface-low)" stroke="var(--md-outline-variant)" strokeWidth={2} />
+          <circle cx={0} cy={0} r={26} fill={isOk ? "rgba(31,157,85,0.22)" : "rgba(31,157,85,0.10)"} stroke="var(--md-ok-dot)" strokeWidth={2.5} strokeDasharray={isOk ? undefined : "6 4"} />
+          <line x1={-66} y1={0} x2={66} y2={0} stroke="var(--md-outline-variant)" strokeWidth={1.2} />
+          <line x1={0} y1={-66} x2={0} y2={66} stroke="var(--md-outline-variant)" strokeWidth={1.2} />
           {ev ? (
-            <circle cx={bx} cy={by} r={13} fill={dotColor} stroke="#FFFDF9" strokeWidth={3} />
+            <circle cx={bx} cy={by} r={13} fill={dotColor} stroke="var(--md-surface-card)" strokeWidth={3} />
           ) : (
-            <text x={0} y={5} textAnchor="middle" fontSize={12} fill="#8A8277">
+            <text x={0} y={5} textAnchor="middle" fontSize={12} fill="var(--md-on-surface-variant)">
               {loading ? "读取中…" : "等待信号"}
             </text>
           )}
@@ -645,15 +645,15 @@ export function SimpleSetupTab({
             <div className="m-stack-medallion lg">
               <Radio size={30} />
             </div>
-            <div className="m-stack-ambient-title">像配对耳机一样<br />装好一台守护雷达</div>
-            <div className="m-stack-ambient-sub">对准机身背面二维码，每一步只做一件事</div>
+            <div className="m-stack-ambient-title">添加新雷达</div>
+            <div className="m-stack-ambient-sub">对准机身背面二维码即可开始</div>
           </div>
         </div>
 
         <div className="m-stack-sheet">
           <div className="m-stack-handle" />
-          <div className="m-stack-sheet-title">准备添加新雷达</div>
-          <p className="m-stack-sheet-sub">扫码 → 选房间 → 摆正角度 → 自动守护</p>
+          <div className="m-stack-sheet-title">只需 4 步即可完成</div>
+          <p className="m-stack-sheet-sub">跟着提示操作，无需懂专业参数</p>
 
           <button type="button" className="m-btn m-btn-primary m-btn-lg m-btn-block" onClick={() => void triggerScan()}>
             <QrCode size={20} /> 扫一扫添加雷达
@@ -865,10 +865,15 @@ export function SimpleSetupTab({
           </div>
 
           <div className="m-stack-footer">
-            <button type="button" className="m-btn" style={{ width: 84 }} onClick={() => setStep("home")}>
+            <button
+              type="button"
+              className="m-btn"
+              style={{ width: "auto", minWidth: 90, padding: "0 14px", whiteSpace: "nowrap", flexShrink: 0 }}
+              onClick={() => setStep("home")}
+            >
               <ChevronLeft size={16} /> 返回
             </button>
-            <button type="button" className="m-btn m-btn-primary m-btn-lg" style={{ flex: 1 }} disabled={registering} onClick={() => void handleStep1Next()}>
+            <button type="button" className="m-btn m-btn-primary m-btn-lg" style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap" }} disabled={registering} onClick={() => void handleStep1Next()}>
               {registering ? "准备中…" : "下一步：连网与调角"} <ArrowRight size={17} />
             </button>
           </div>
@@ -955,13 +960,18 @@ export function SimpleSetupTab({
           </div>
 
           <div className="m-stack-footer">
-            <button type="button" className="m-btn" style={{ width: 88 }} onClick={() => setStep(1)}>
+            <button
+              type="button"
+              className="m-btn"
+              style={{ width: "auto", minWidth: 96, padding: "0 14px", whiteSpace: "nowrap", flexShrink: 0 }}
+              onClick={() => setStep(1)}
+            >
               <ArrowLeft size={16} /> 上一步
             </button>
             <button
               type="button"
               className="m-btn m-btn-primary m-btn-lg"
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap" }}
               disabled={!onlineState.online && !skipOffline}
               onClick={() => setStep(3)}
             >
@@ -990,7 +1000,7 @@ export function SimpleSetupTab({
 
             <div className="m-stack-section">
               <div className="m-stack-sec-head" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <ShieldCheck size={17} color="#1F4E43" /> 为您开启以下安全守护
+                <ShieldCheck size={17} color="var(--md-primary)" /> 为您开启以下安全守护
               </div>
               {alarms.map((a, idx) => (
                 <div key={a.item.label} className="m-list-item">
@@ -1011,7 +1021,7 @@ export function SimpleSetupTab({
             {(callable || activeType === 13) && (
               <div className="m-stack-section" style={{ borderBottom: "none" }}>
                 <div className="m-stack-sec-head" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <PhoneCall size={16} color="#1F4E43" /> 紧急告警通知电话（选填）
+                  <PhoneCall size={16} color="var(--md-primary)" /> 紧急告警通知电话（选填）
                 </div>
                 <input
                   className="m-input mono"
@@ -1029,10 +1039,15 @@ export function SimpleSetupTab({
           </div>
 
           <div className="m-stack-footer">
-            <button type="button" className="m-btn" style={{ width: 88 }} onClick={() => setStep(2)}>
+            <button
+              type="button"
+              className="m-btn"
+              style={{ width: "auto", minWidth: 96, padding: "0 14px", whiteSpace: "nowrap", flexShrink: 0 }}
+              onClick={() => setStep(2)}
+            >
               <ArrowLeft size={16} /> 上一步
             </button>
-            <button type="button" className="m-btn m-btn-primary m-btn-lg" style={{ flex: 1 }} onClick={() => void handleStartSetup()}>
+            <button type="button" className="m-btn m-btn-primary m-btn-lg" style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap" }} onClick={() => void handleStartSetup()}>
               一键完成配置
             </button>
           </div>
@@ -1067,11 +1082,11 @@ export function SimpleSetupTab({
             {tasks.map((t) => (
               <div key={t.key} className={`m-task-item ${t.status}`}>
                 <div style={{ marginTop: 1, flexShrink: 0 }}>
-                  {t.status === "pending" && <Clock size={17} color="#8A8277" />}
-                  {t.status === "running" && <Loader2 size={17} color="#1F4E43" className="spin" />}
-                  {t.status === "ok" && <CheckCircle2 size={17} color="#1F4E43" />}
-                  {t.status === "warn" && <TriangleAlert size={17} color="#D97706" />}
-                  {t.status === "error" && <AlertCircle size={17} color="#C95B34" />}
+                  {t.status === "pending" && <Clock size={17} color="var(--md-outline)" />}
+                  {t.status === "running" && <Loader2 size={17} color="var(--md-primary)" className="spin" />}
+                  {t.status === "ok" && <CheckCircle2 size={17} color="var(--md-ok-dot)" />}
+                  {t.status === "warn" && <TriangleAlert size={17} color="var(--md-warn-dot)" />}
+                  {t.status === "error" && <AlertCircle size={17} color="var(--md-error)" />}
                 </div>
                 <div className="m-task-body">
                   <b>{FRIENDLY_TASK_TITLES[t.key] ?? t.title}</b>

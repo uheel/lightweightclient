@@ -30,6 +30,15 @@ export function setBackButtonHandler(fn: (() => boolean) | null) {
   backHandler = fn;
 }
 
+/** 同步原生状态栏浅色/深色主题（浏览器环境静默忽略） */
+export function applyStatusBarTheme(dark: boolean) {
+  if (!isNativeMobile()) return;
+  StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light }).catch(() => {});
+  if (Capacitor.getPlatform() === "android") {
+    StatusBar.setBackgroundColor({ color: dark ? "#0E1514" : "#F7F9FC" }).catch(() => {});
+  }
+}
+
 /** 初始化 Capacitor 原生桥接：HTTP 传输、持久登录态、前后台唤醒、状态栏与返回键 */
 export async function initMobileBridge(): Promise<Session | null> {
   if (isNativeMobile()) {
@@ -78,11 +87,12 @@ export async function initMobileBridge(): Promise<Session | null> {
       App.minimizeApp().catch(() => {});
     }).catch(() => {});
 
-    // 状态栏深蓝配色
-    StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
-    if (Capacitor.getPlatform() === "android") {
-      StatusBar.setBackgroundColor({ color: "#111441" }).catch(() => {});
-    }
+    // 状态栏随主题同步（启动后由 applyAppTheme 立即刷新）
+    applyStatusBarTheme(
+      typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-color-scheme: dark)").matches,
+    );
   }
 
   // 手机端启用持久化会话（Preferences 原生端走 SharedPreferences/UserDefaults，浏览器端自动回退 localStorage）

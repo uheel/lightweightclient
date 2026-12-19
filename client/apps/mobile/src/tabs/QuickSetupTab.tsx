@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bath,
   BedDouble,
@@ -32,7 +32,7 @@ import type { ParsedRadarQr } from "@radar/setup/qr";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
 import { installAreaOf } from "@radar/setup/rooms/installArea";
 import { mountOf, validate, zonesOf, type QlConfig } from "@radar/setup/rooms/qinglan";
-import { maxMinutes } from "@radar/setup/scenes/plan";
+import { maxMinutes, pickTemplates, tplKey } from "@radar/setup/scenes/plan";
 import {
   initialTasks,
   runAutoSetup,
@@ -85,7 +85,8 @@ export function QuickSetupTab({
   orgName,
   userInitial,
   rtState,
-  scanTrigger,
+  autoScan,
+  onAutoScanConsumed,
   onOpenProfile,
   onDockVisibleChange,
   externalDevice,
@@ -96,7 +97,8 @@ export function QuickSetupTab({
   orgName: string;
   userInitial: string;
   rtState: RealtimeState;
-  scanTrigger?: number;
+  autoScan?: boolean;
+  onAutoScanConsumed?: () => void;
   onOpenProfile: () => void;
   onDockVisibleChange?: (visible: boolean) => void;
   externalDevice?: Radar | null;
@@ -198,12 +200,19 @@ export function QuickSetupTab({
     return () => onDockVisibleChange?.(true);
   }, [mode, onDockVisibleChange]);
 
+  const autoScanFiredRef = useRef(false);
   useEffect(() => {
-    if (!scanTrigger) return;
+    if (!autoScan) {
+      autoScanFiredRef.current = false;
+      return;
+    }
+    if (autoScanFiredRef.current) return;
+    autoScanFiredRef.current = true;
+    onAutoScanConsumed?.();
     setMode("home");
     void triggerScan();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scanTrigger]);
+  }, [autoScan]);
 
   useEffect(() => {
     if (live) setOnlineState((cur) => ({ ...cur, online: true }));
@@ -660,7 +669,10 @@ export function QuickSetupTab({
   const rememberedBuilding = buildings.find((b) => b.id === (buildingId ?? prefs.buildingId))?.buildingName;
   const rememberedFloor = floors.find((f) => f.id === (floorId ?? prefs.floorId))?.floorName;
   const rememberedMaster = masters.find((m) => m.id === (callCfg.master?.id ?? prefs.callMasterId))?.deviceName;
-  const enabledAlarmCount = alarms.filter((a) => a.enabled).length;
+  const tplMap = useMemo(() => pickTemplates(templates), [templates]);
+  const enabledAlarmCount = alarms.filter(
+    (a) => a.enabled && a.item.names.some((n) => tplMap.has(tplKey(activeType, n))),
+  ).length;
 
   const filteredDevs = existingRadars.filter((d) => {
     const q = devKeyword.trim().toLowerCase();
@@ -711,10 +723,10 @@ export function QuickSetupTab({
           <div className="m-pro-reticle">
             <QrCode size={42} strokeWidth={1.6} />
           </div>
-          <h2>扫码进入实景分屏台</h2>
-          <p>自动识别 AIO 与 Ultra 雷达，上半屏常驻实景波束与水平仪，下半屏点选即联动。</p>
+          <h2>扫码配置雷达</h2>
+          <p>支持 AIO 与 Ultra 雷达，自动识别型号</p>
           <button type="button" className="m-pro-scan-cta" onClick={() => void triggerScan()}>
-            <QrCode size={20} /> 扫一扫快配雷达
+            <QrCode size={20} /> 扫一扫添加雷达
           </button>
           <div className="m-pro-scan-links">
             <button type="button" onClick={() => setPickDevOpen(true)}>
@@ -742,7 +754,7 @@ export function QuickSetupTab({
 
         {quickRecent.length > 0 && (
           <div style={{ marginTop: 6 }}>
-            <div className="m-pro-sec-label">快捷重配（点击直达分屏台）</div>
+            <div className="m-pro-sec-label">最近设备</div>
             <div className="m-pro-quick-grid">
               {quickRecent.map((d) => (
                 <button
@@ -756,7 +768,7 @@ export function QuickSetupTab({
                     <span className="mono small muted">…{d.sn.slice(-4)}</span>
                   </div>
                   <b>{d.roomName || d.deviceName || "未命名"}</b>
-                  <small>{d.isOnline ? "在线 · 点击校准" : "离线 · 点击预配"}</small>
+                  <small>{d.isOnline ? "在线" : "离线"}</small>
                 </button>
               ))}
             </div>

@@ -51,12 +51,12 @@ export function SetupExecutionView({
           {tasks.map((t) => (
             <div key={t.key} className={`m-task-item ${t.status}`}>
               <div style={{ marginTop: 1, flexShrink: 0 }}>
-                {t.status === "pending" && <Clock size={17} color="#8A8FA8" />}
-                {t.status === "running" && <Loader2 size={17} color="#3B4FD8" className="spin" />}
-                {t.status === "ok" && <CheckCircle2 size={17} color="#1F9D55" />}
-                {t.status === "warn" && <TriangleAlert size={17} color="#D97706" />}
-                {t.status === "error" && <AlertCircle size={17} color="#D93036" />}
-                {t.status === "skip" && <MinusCircle size={17} color="#8A8FA8" />}
+                {t.status === "pending" && <Clock size={17} color="var(--md-outline)" />}
+                {t.status === "running" && <Loader2 size={17} color="var(--md-primary)" className="spin" />}
+                {t.status === "ok" && <CheckCircle2 size={17} color="var(--md-ok-dot)" />}
+                {t.status === "warn" && <TriangleAlert size={17} color="var(--md-warn-dot)" />}
+                {t.status === "error" && <AlertCircle size={17} color="var(--md-error)" />}
+                {t.status === "skip" && <MinusCircle size={17} color="var(--md-outline)" />}
               </div>
               <div className="m-task-body">
                 <b>{t.title}</b>

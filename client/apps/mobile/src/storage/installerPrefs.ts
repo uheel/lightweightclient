@@ -10,10 +10,13 @@ export interface CachedBtInfo {
 }
 
 export type AppRoleMode = "simple" | "pro";
+export type AppThemeMode = "system" | "light" | "dark";
 
 export interface InstallerPrefs {
   /** 首次打开选择的身份模式：simple = 普通用户/家属/护理人员，pro = 安装/运维工程师 */
   roleMode?: AppRoleMode;
+  /** 外观模式：跟随系统 / 浅色（岩石蓝灰） / 深色（夜间模式） */
+  themeMode: AppThemeMode;
   /** 上次使用的楼栋/楼层（连续装机免重复选） */
   buildingId?: string;
   floorId?: string;
@@ -35,6 +38,7 @@ export interface InstallerPrefs {
 }
 
 const DEFAULT_PREFS: InstallerPrefs = {
+  themeMode: "system",
   preset: "bedroom",
   deviceType: 6,
   installType: 1,
@@ -89,6 +93,10 @@ export function cacheDeviceBtInfo(sn: string, info: { btName?: string; btMac?: s
 
 export function setRoleMode(mode: AppRoleMode) {
   return saveInstallerPrefs({ roleMode: mode });
+}
+
+export function setThemeMode(mode: AppThemeMode) {
+  return saveInstallerPrefs({ themeMode: mode });
 }
 
 export function clearInstallerMemory() {

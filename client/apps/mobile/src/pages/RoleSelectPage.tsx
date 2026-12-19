@@ -12,8 +12,8 @@ export function RoleSelectPage({ onSelect }: { onSelect: (mode: AppRoleMode) => 
           </div>
           <span>雷达快配</span>
         </div>
-        <h2>为您切换最顺手的<br />操作界面与引导</h2>
-        <p>两种身份拥有不同的空间布局与交互节奏，随时可换</p>
+        <h2>请选择您的使用身份</h2>
+        <p>界面会按使用习惯简化，随时可以切换</p>
       </div>
 
       <div className="m-role-cards">
@@ -22,7 +22,7 @@ export function RoleSelectPage({ onSelect }: { onSelect: (mode: AppRoleMode) => 
             <div className="m-role-icon simple">
               <HeartHandshake size={24} />
             </div>
-            <span className="m-role-pill simple">守护头条 · 四步轻装</span>
+            <span className="m-role-pill simple">推荐新手</span>
           </div>
           <div className="m-role-card-title">
             <b>普通用户 / 家属 / 护理人员</b>
@@ -30,13 +30,13 @@ export function RoleSelectPage({ onSelect }: { onSelect: (mode: AppRoleMode) => 
           </div>
           <ul className="m-role-bullets">
             <li>
-              <CheckCircle2 size={14} /> 守护头条 + 杂志大卡，一眼看懂在床与呼吸心率
+              <CheckCircle2 size={14} /> 一眼看懂在床、心率与呼吸状态
             </li>
             <li>
-              <CheckCircle2 size={14} /> AirPods 式步进卡栈，一屏一件事不用懂参数
+              <CheckCircle2 size={14} /> 四步图文引导，不用懂专业参数
             </li>
             <li>
-              <CheckCircle2 size={14} /> 红点调进绿圈震动到位，温暖不冰冷
+              <CheckCircle2 size={14} /> 扫码即配，调正角度震动提醒
             </li>
           </ul>
         </button>
@@ -46,7 +46,7 @@ export function RoleSelectPage({ onSelect }: { onSelect: (mode: AppRoleMode) => 
             <div className="m-role-icon pro">
               <Wrench size={22} />
             </div>
-            <span className="m-role-pill pro">实景分屏 · 极速快配</span>
+            <span className="m-role-pill pro">专业安装</span>
           </div>
           <div className="m-role-card-title">
             <b>安装 / 运维工程师</b>
@@ -54,13 +54,13 @@ export function RoleSelectPage({ onSelect }: { onSelect: (mode: AppRoleMode) => 
           </div>
           <ul className="m-role-bullets">
             <li>
-              <CheckCircle2 size={14} /> 上半屏常驻暗色实景图与水平仪，改参数当场联动
+              <CheckCircle2 size={14} /> 实时预览监测区域与安装角度
             </li>
             <li>
-              <CheckCircle2 size={14} /> 非对称 Bento 空间网格 + 悬浮快门连拍扫码
+              <CheckCircle2 size={14} /> 连续扫码快配，快速管理全部设备
             </li>
             <li>
-              <CheckCircle2 size={14} /> 三轴数值、批量补发、自定义内网服务器
+              <CheckCircle2 size={14} /> 支持三轴调角、批量下发与内网服务器
             </li>
           </ul>
         </button>

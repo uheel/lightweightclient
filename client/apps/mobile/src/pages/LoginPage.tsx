@@ -89,7 +89,7 @@ export function LoginPage({
           </div>
           <h1>雷达快配</h1>
         </div>
-        <p>{isSimple ? "轻松配置智能看护雷达，温暖守护家人每一夜" : "现场装机实景工作台 · 扫码建房、分屏联动与实时验收"}</p>
+        <p>{isSimple ? "轻松配置智能看护雷达，守护家人安全" : "现场装机工具 · 扫码配网、建房与调试"}</p>
       </div>
 
       <form className="m-login-card" onSubmit={handleSubmit}>
@@ -148,9 +148,6 @@ export function LoginPage({
         <button type="submit" className="m-btn m-btn-primary m-btn-lg m-btn-block" disabled={loading}>
           {loading ? "正在登录…" : "登录"}
         </button>
-        <div className="small muted" style={{ textAlign: "center", marginTop: 12 }}>
-          登录后自动保持会话，切微信配网或锁屏不会掉线
-        </div>
 
         <div style={{ textAlign: "center", marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--rc-divider)" }}>
           <button
@@ -159,7 +156,7 @@ export function LoginPage({
             style={{ color: "var(--rc-primary)", fontWeight: 500 }}
             onClick={onSwitchRole}
           >
-            当前：{isSimple ? "家属 / 护理模式" : "运维实景模式"} · 切换身份
+            当前：{isSimple ? "家属 / 护理模式" : "安装 / 运维模式"} · 切换身份
           </button>
         </div>
       </form>

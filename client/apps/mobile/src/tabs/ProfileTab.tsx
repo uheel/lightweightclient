@@ -1,11 +1,12 @@
 ﻿import { useEffect, useState } from "react";
-import { Bluetooth, Building2, HeartHandshake, LogOut, RotateCcw, Server, UserCircle2, Wrench } from "lucide-react";
+import { Bluetooth, Building2, HeartHandshake, LogOut, Moon, RotateCcw, Server, Smartphone, Sun, UserCircle2, Wrench } from "lucide-react";
 import { getOrgTree, serverDisplayName, session, signOut, switchOrg, type OrgNode, type Session } from "@radar/core/runtime";
 import {
   clearInstallerMemory,
   loadInstallerPrefs,
   saveInstallerPrefs,
   type AppRoleMode,
+  type AppThemeMode,
   type InstallerPrefs,
 } from "../storage/installerPrefs";
 import { BottomSheet } from "../components/BottomSheet";
@@ -23,12 +24,16 @@ function flattenOrgs(nodes: OrgNode[], depth = 0): { node: OrgNode; depth: numbe
 export function ProfileTab({
   s,
   roleMode,
+  themeMode,
+  onChangeThemeMode,
   inSheet,
   onChangeRoleMode,
   onSessionChange,
 }: {
   s: Session;
   roleMode: AppRoleMode;
+  themeMode: AppThemeMode;
+  onChangeThemeMode: (m: AppThemeMode) => void;
   inSheet?: boolean;
   onChangeRoleMode: (m: AppRoleMode) => void;
   onSessionChange: (next: Session | null) => void;
@@ -139,10 +144,10 @@ export function ProfileTab({
             }}
           >
             <div className="m-row" style={{ gap: 6 }}>
-              <HeartHandshake size={16} color={isSimple ? "#1F4E43" : "#5B6078"} />
+              <HeartHandshake size={16} color={isSimple ? "var(--rc-primary)" : "var(--rc-text-secondary)"} />
               <b>普通用户 / 护理</b>
             </div>
-            <small>守护头条 + 步进卡栈</small>
+            <small>简单向导，日常查看</small>
           </button>
           <button
             type="button"
@@ -155,11 +160,38 @@ export function ProfileTab({
             }}
           >
             <div className="m-row" style={{ gap: 6 }}>
-              <Wrench size={15} color={!isSimple ? "#0E7490" : "#5B6078"} />
+              <Wrench size={15} color={!isSimple ? "var(--rc-primary)" : "var(--rc-text-secondary)"} />
               <b>安装 / 运维人员</b>
             </div>
-            <small>实景分屏舞台 + 空间网格</small>
+            <small>完整参数，现场安装</small>
           </button>
+        </div>
+      </div>
+
+      {/* 外观模式（浅色岩石蓝灰 / 深色夜间 / 跟随系统） */}
+      <div className="m-card">
+        <div className="m-card-head">
+          <h3>外观模式</h3>
+          <span className="small muted">
+            {themeMode === "system" ? "随系统" : themeMode === "dark" ? "夜间深色" : "岩石蓝灰"}
+          </span>
+        </div>
+        <div className="m-seg">
+          {([
+            ["system", "跟随系统", Smartphone],
+            ["light", "浅色", Sun],
+            ["dark", "深色", Moon],
+          ] as const).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              className={`m-seg-btn${themeMode === key ? " active" : ""}`}
+              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5 }}
+              onClick={() => onChangeThemeMode(key)}
+            >
+              <Icon size={14} /> {label}
+            </button>
+          ))}
         </div>
       </div>
 

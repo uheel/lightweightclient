@@ -73,15 +73,15 @@ export function SimpleRoomsTab({
       const isAlarm = live?.posture !== undefined && ALARM_POSTURES.has(live.posture);
       const isBed = live?.posture !== undefined && BED_POSTURES.has(live.posture);
       let badgeText = "守护中";
-      let badgeCls: "ok" | "bed" | "idle" | "alarm" = "idle";
-      let summary = "雷达持续守护中，状态正常";
+      let badgeCls: "ok" | "online" | "bed" | "empty" | "offline" | "alarm" = "online";
+      let summary = "雷达在线守护中，状态正常";
       let priority = 3;
 
       if (!online) {
         badgeText = "未连网";
-        badgeCls = "idle";
+        badgeCls = "offline";
         summary = "设备暂未连上网，请检查电源或 Wi-Fi";
-        priority = 4;
+        priority = 5;
       } else if (isAlarm) {
         badgeText = POSTURE[live!.posture!] ?? "需要关注";
         badgeCls = "alarm";
@@ -102,9 +102,9 @@ export function SimpleRoomsTab({
         priority = 2;
       } else if (live?.presence === 0) {
         badgeText = "房间无人";
-        badgeCls = "idle";
-        summary = "当前房间无人，雷达持续值守中";
-        priority = 3;
+        badgeCls = "empty";
+        summary = "设备在线，当前房间无人";
+        priority = 4;
       }
       return { d, live, online, isAlarm, badgeText, badgeCls, summary, priority };
     });
@@ -179,11 +179,11 @@ export function SimpleRoomsTab({
           <>
             此刻一切安稳，
             <br />
-            <span>{onlineCnt} 间房正在轻声守护。</span>
+            <span>{onlineCnt} 间房正在守护。</span>
           </>
         ) : loading ? (
           <>
-            正在轻声读取
+            正在读取
             <br />
             <span>各房间实时状态…</span>
           </>
@@ -237,22 +237,25 @@ export function SimpleRoomsTab({
             </div>
 
             <div className="m-ed-hero-title">{focus.d.roomName || focus.d.deviceName || "未命名房间"}</div>
-            <p className="m-ed-hero-note">{focus.summary}</p>
 
             <div className="m-ed-vitals">
               <div className="m-ed-vital">
                 <span className="m-ed-vital-label">
-                  <Heart size={13} /> 实时心率
+                  <Heart size={12} /> 心率
                 </span>
-                <b className="m-ed-vital-num">{focus.live?.heartRate ?? "—"}</b>
-                <small>次/分</small>
+                <div className="m-ed-vital-val">
+                  <b className="m-ed-vital-num">{focus.live?.heartRate ?? "—"}</b>
+                  <small>bpm</small>
+                </div>
               </div>
               <div className="m-ed-vital">
                 <span className="m-ed-vital-label">
-                  <Wind size={13} /> 实时呼吸
+                  <Wind size={12} /> 呼吸
                 </span>
-                <b className="m-ed-vital-num">{focus.live?.respiratoryRate ?? "—"}</b>
-                <small>次/分</small>
+                <div className="m-ed-vital-val">
+                  <b className="m-ed-vital-num">{focus.live?.respiratoryRate ?? "—"}</b>
+                  <small>rpm</small>
+                </div>
               </div>
             </div>
 
@@ -274,7 +277,7 @@ export function SimpleRoomsTab({
                 <button
                   key={item.d.id}
                   type="button"
-                  className={`m-ed-list-row${focus.d.id === item.d.id ? " active" : ""}`}
+                  className={`m-ed-list-row${focus.d.id === item.d.id ? " active" : ""}${!item.online ? " offline" : ""}`}
                   onClick={() => setActiveId(item.d.id)}
                 >
                   <div className="m-ed-list-left">
@@ -285,7 +288,7 @@ export function SimpleRoomsTab({
                         {item.live?.heartRate ? `心率 ${item.live.heartRate}` : ""}
                         {item.live?.heartRate && item.live?.respiratoryRate ? " · " : ""}
                         {item.live?.respiratoryRate ? `呼吸 ${item.live.respiratoryRate}` : ""}
-                        {!item.live?.heartRate && !item.live?.respiratoryRate ? (item.online ? "守护中" : "未连网") : ""}
+                        {!item.live?.heartRate && !item.live?.respiratoryRate ? (item.online ? "在线" : "未连网") : ""}
                       </small>
                     </div>
                   </div>

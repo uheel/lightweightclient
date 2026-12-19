@@ -6,7 +6,8 @@ import { BottomSheet } from "./components/BottomSheet";
 import { ToastProvider } from "./components/Toast";
 import { LoginPage } from "./pages/LoginPage";
 import { RoleSelectPage } from "./pages/RoleSelectPage";
-import { loadInstallerPrefs, setRoleMode, type AppRoleMode } from "./storage/installerPrefs";
+import { loadInstallerPrefs, setRoleMode, setThemeMode, type AppRoleMode, type AppThemeMode } from "./storage/installerPrefs";
+import { applyAppTheme, subscribeSystemTheme } from "./theme";
 import { DevicesTab } from "./tabs/DevicesTab";
 import { ProfileTab } from "./tabs/ProfileTab";
 import { QuickSetupTab } from "./tabs/QuickSetupTab";
@@ -17,6 +18,7 @@ type TabKey = "setup" | "devices";
 
 export default function App({ initialSession }: { initialSession: Session | null }) {
   const [roleMode, setRoleModeState] = useState<AppRoleMode | undefined>(() => loadInstallerPrefs().roleMode);
+  const [themeMode, setThemeModeState] = useState<AppThemeMode>(() => loadInstallerPrefs().themeMode ?? "system");
   const [cur, setCur] = useState<Session | null>(initialSession);
   const [expired, setExpired] = useState(false);
   const [tab, setTab] = useState<TabKey>(() => (loadInstallerPrefs().roleMode === "simple" ? "devices" : "setup"));
@@ -25,7 +27,7 @@ export default function App({ initialSession }: { initialSession: Session | null
   const [devicesRefresh, setDevicesRefresh] = useState(0);
   const [profileOpen, setProfileOpen] = useState(false);
   const [dockVisible, setDockVisible] = useState(true);
-  const [scanTrigger, setScanTrigger] = useState(0);
+  const [pendingScan, setPendingScan] = useState(false);
 
   useEffect(() => {
     const offS = session.subscribe((next, reason) => {
@@ -48,17 +50,32 @@ export default function App({ initialSession }: { initialSession: Session | null
     }
   }, [cur?.token, cur?.orgId]);
 
+  useEffect(() => {
+    applyAppTheme(themeMode);
+    if (themeMode !== "system") return;
+    return subscribeSystemTheme(() => {
+      applyAppTheme("system");
+    });
+  }, [themeMode]);
+
+  function handleSelectTheme(mode: AppThemeMode) {
+    setThemeMode(mode);
+    setThemeModeState(mode);
+  }
+
   function handleSelectRole(mode: AppRoleMode) {
     setRoleMode(mode);
     setRoleModeState(mode);
     setTab(mode === "simple" ? "devices" : "setup");
     setPendingDevice(null);
+    setPendingScan(false);
     setProfileOpen(false);
     setDockVisible(true);
   }
 
   function switchTab(next: TabKey) {
     setTab(next);
+    setPendingScan(false);
     setDockVisible(true);
   }
 
@@ -114,7 +131,8 @@ export default function App({ initialSession }: { initialSession: Session | null
               orgName={cur.orgName}
               userInitial={userInitial}
               rtState={rt}
-              scanTrigger={scanTrigger}
+              autoScan={pendingScan}
+              onAutoScanConsumed={() => setPendingScan(false)}
               onOpenProfile={() => setProfileOpen(true)}
               onDockVisibleChange={setDockVisible}
               externalDevice={pendingDevice}
@@ -169,10 +187,10 @@ export default function App({ initialSession }: { initialSession: Session | null
           <nav className="m-pro-dock" aria-label="主导航">
             <div className="m-pro-dock-pill">
               <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => switchTab("setup")}>
-                快配舞台
+                快配
               </button>
               <button type="button" className={tab === "devices" ? "active" : ""} onClick={() => switchTab("devices")}>
-                空间
+                设备
               </button>
             </div>
             <button
@@ -182,7 +200,7 @@ export default function App({ initialSession }: { initialSession: Session | null
               onClick={() => {
                 setTab("setup");
                 setDockVisible(true);
-                setScanTrigger((n) => n + 1);
+                setPendingScan(true);
               }}
             >
               <QrCode size={21} />
@@ -198,11 +216,16 @@ export default function App({ initialSession }: { initialSession: Session | null
           <ProfileTab
             s={cur}
             roleMode={roleMode}
+            themeMode={themeMode}
+            onChangeThemeMode={handleSelectTheme}
             inSheet
             onChangeRoleMode={handleSelectRole}
             onSessionChange={(next) => {
               setCur(next);
-              if (!next) setProfileOpen(false);
+              if (!next) {
+                setPendingScan(false);
+                setProfileOpen(false);
+              }
             }}
           />
         </BottomSheet>
