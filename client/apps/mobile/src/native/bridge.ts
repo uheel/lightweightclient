@@ -1,0 +1,176 @@
+﻿import { Capacitor, CapacitorHttp } from "@capacitor/core";
+import { App } from "@capacitor/app";
+import { Haptics, ImpactStyle, NotificationType } from "@capacitor/haptics";
+import { Preferences } from "@capacitor/preferences";
+import { StatusBar, Style } from "@capacitor/status-bar";
+import {
+  CapacitorBarcodeScanner,
+  CapacitorBarcodeScannerAndroidScanningLibrary,
+  CapacitorBarcodeScannerTypeHint,
+} from "@capacitor/barcode-scanner";
+import {
+  configureSessionStorage,
+  registerNativeTransport,
+  wakeRealtime,
+  type NativeFetchInit,
+  type NativeFetchResult,
+  type Session,
+} from "@radar/core/runtime";
+import { parseRadarQr, type ParsedRadarQr } from "@radar/setup/qr";
+import { cacheDeviceBtInfo, loadInstallerPrefs } from "../storage/installerPrefs";
+
+const SESSION_KEY = "RC_MOBILE_SESSION";
+
+export const isNativeMobile = () => Capacitor.isNativePlatform();
+
+let backHandler: (() => boolean) | null = null;
+
+/** 注册 Android 物理返回键拦截器（返回 true 表示已消费，不退出应用） */
+export function setBackButtonHandler(fn: (() => boolean) | null) {
+  backHandler = fn;
+}
+
+/** 初始化 Capacitor 原生桥接：HTTP 传输、持久登录态、前后台唤醒、状态栏与返回键 */
+export async function initMobileBridge(): Promise<Session | null> {
+  if (isNativeMobile()) {
+    // 显式使用 CapacitorHttp.request 绕过 WebView CORS，不劫持全局 fetch，确保 SignalR WebSocket 不受影响
+    registerNativeTransport(async (url: string, init: NativeFetchInit): Promise<NativeFetchResult> => {
+      if (init.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const headers: Record<string, string> = { ...init.headers };
+      let data: unknown = undefined;
+      if (typeof init.body === "string") {
+        // 如果声明了 JSON，优先传字符串或对象；CapacitorHttp 对字符串 body 透传最稳定
+        const ct = headers["content-type"] ?? headers["Content-Type"] ?? "";
+        if (ct.includes("application/json")) {
+          try {
+            data = JSON.parse(init.body);
+          } catch {
+            data = init.body;
+          }
+        } else {
+          data = init.body;
+        }
+      }
+      const timeout = init.timeoutMs ?? 30_000;
+      const res = await CapacitorHttp.request({
+        url,
+        method: init.method,
+        headers,
+        data,
+        connectTimeout: timeout,
+        readTimeout: timeout,
+        responseType: "text",
+      });
+      const text = typeof res.data === "string" ? res.data : JSON.stringify(res.data ?? "");
+      const dateHeader =
+        res.headers?.Date ?? res.headers?.date ?? (Object.entries(res.headers ?? {}).find(([k]) => k.toLowerCase() === "date")?.[1] as string | undefined);
+      return { status: res.status, text, date: dateHeader };
+    });
+
+    // 切回前台（如从微信配网小程序回来）立即唤醒 SignalR
+    App.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) wakeRealtime();
+    }).catch(() => {});
+
+    // Android 物理返回键
+    App.addListener("backButton", () => {
+      if (backHandler && backHandler()) return;
+      App.minimizeApp().catch(() => {});
+    }).catch(() => {});
+
+    // 状态栏深蓝配色
+    StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
+    if (Capacitor.getPlatform() === "android") {
+      StatusBar.setBackgroundColor({ color: "#111441" }).catch(() => {});
+    }
+  }
+
+  // 手机端启用持久化会话（Preferences 原生端走 SharedPreferences/UserDefaults，浏览器端自动回退 localStorage）
+  return configureSessionStorage({
+    async load() {
+      const { value } = await Preferences.get({ key: SESSION_KEY });
+      if (!value) return null;
+      return JSON.parse(value) as Session;
+    },
+    async save(s) {
+      if (s) {
+        await Preferences.set({ key: SESSION_KEY, value: JSON.stringify(s) });
+      } else {
+        await Preferences.remove({ key: SESSION_KEY });
+      }
+    },
+  });
+}
+
+/** 扫描雷达机身二维码（原生端使用离线 ZXing 扫描库，不依赖 Google Play 服务，适配国内安卓机） */
+export async function nativeScanBarcode(): Promise<ParsedRadarQr | null> {
+  const res = await CapacitorBarcodeScanner.scanBarcode({
+    hint: CapacitorBarcodeScannerTypeHint.ALL,
+    scanInstructions: "请将雷达机身二维码或条形码放入框内",
+    scanButton: false,
+    scanText: "扫码",
+    android: {
+      // 显式选用 ZXing 离线扫描库，确保国内无 GMS 的华为/小米/OPPO 等机型 100% 开箱即扫
+      scanningLibrary: CapacitorBarcodeScannerAndroidScanningLibrary.ZXING,
+    },
+  });
+  const raw = res?.ScanResult?.trim();
+  if (!raw) return null;
+  const parsed = parseRadarQr(raw);
+  if (parsed) {
+    cacheDeviceBtInfo(parsed.sn, {
+      btName: parsed.btName,
+      btMac: parsed.btMac,
+      deviceType: parsed.inferredDeviceType,
+    });
+  }
+  return parsed;
+}
+
+/** 轻触反馈 */
+export function hapticLight() {
+  if (!isNativeMobile()) return;
+  Haptics.impact({ style: ImpactStyle.Light }).catch(() => {});
+}
+
+/** 角度进入 ±2° 绿圈 / 配置成功时的震动提醒 */
+export function hapticSuccess(force = false) {
+  if (!force && !loadInstallerPrefs().hapticOnAngleOk) return;
+  if (isNativeMobile()) {
+    Haptics.notification({ type: NotificationType.Success }).catch(() => {});
+    return;
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    navigator.vibrate([80, 50, 120]);
+  }
+}
+
+let audioCtx: AudioContext | null = null;
+
+/** 播放轻柔的双音达标提示（不依赖外部音频文件） */
+export function playLevelOkTone(force = false) {
+  if (!force && !loadInstallerPrefs().soundOnAngleOk) return;
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === "suspended") void audioCtx.resume();
+    const now = audioCtx.currentTime;
+    const notes = [880, 1318.5]; // A5 -> E6
+    notes.forEach((freq, i) => {
+      const osc = audioCtx!.createOscillator();
+      const gain = audioCtx!.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.11);
+      gain.gain.setValueAtTime(0.001, now + i * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + i * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.18);
+      osc.connect(gain);
+      gain.connect(audioCtx!.destination);
+      osc.start(now + i * 0.11);
+      osc.stop(now + i * 0.11 + 0.2);
+    });
+  } catch {
+    /* 浏览器自动播放限制时静默忽略 */
+  }
+}

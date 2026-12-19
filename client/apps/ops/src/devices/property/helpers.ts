@@ -5,8 +5,7 @@ import { PROPERTY_TEXT } from "../propertyInfo";
 
 export const TIMEOUT_MS = 30_000;
 /** 设备应答"正忙"：刚应用完上一条设置时会拒绝新的设置 */
-export const BUSY = 103;
-export const BUSY_RETRY_MS = 10_000;
+export { BUSY, BUSY_RETRY_MS } from "@radar/setup/devices/busy";
 export const UNGROUPED = "__ungrouped";
 
 /**

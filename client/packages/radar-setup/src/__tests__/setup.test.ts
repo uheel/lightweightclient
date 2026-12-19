@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import { normalizeBtMac, parseRadarQr, SAMPLE_RADAR_QRS } from "../qr";
+import { buildPresetConfig, type ScenePresetKey } from "../setup/presets";
+import { liveToRoom, radarInRoom, validate } from "../rooms/qinglan";
+
+describe("parseRadarQr", () => {
+  it("parses AIO 6-type JSON QR format", () => {
+    const res = parseRadarQr(SAMPLE_RADAR_QRS.aio6);
+    expect(res).toEqual({
+      sn: "0001000560dc81091515",
+      inferredDeviceType: 6,
+      btName: "FHK_E98A3F95163C",
+      btMac: "E9:8A:3F:95:16:3C",
+      format: "aio_json",
+      raw: SAMPLE_RADAR_QRS.aio6,
+    });
+  });
+
+  it("parses Ultra 13-type JSON QR format and normalizes MAC", () => {
+    const res = parseRadarQr(SAMPLE_RADAR_QRS.ultra13);
+    expect(res).toEqual({
+      sn: "01513CDC7570C50D",
+      inferredDeviceType: 13,
+      btName: undefined,
+      btMac: "3C:DC:75:70:C5:0E",
+      format: "ultra_json",
+      raw: SAMPLE_RADAR_QRS.ultra13,
+    });
+  });
+
+  it("keeps inferredDeviceType undefined when id JSON does not start with 0151", () => {
+    const res = parseRadarQr('{"id":"01521234567890AB","bt":"aabbccddeeff"}');
+    expect(res?.sn).toBe("01521234567890AB");
+    expect(res?.inferredDeviceType).toBeUndefined();
+    expect(res?.btMac).toBe("AA:BB:CC:DD:EE:FF");
+  });
+
+  it("supports URL, key-value, and plain SN fallbacks", () => {
+    expect(parseRadarQr("https://rd.igoodlife.com/bind?sn=0151AAAABBBBCCCC&bt=112233445566")).toMatchObject({
+      sn: "0151AAAABBBBCCCC",
+      inferredDeviceType: 13,
+      btMac: "11:22:33:44:55:66",
+      format: "url",
+    });
+    expect(parseRadarQr("SN: 00010005AABBCCDD")).toMatchObject({
+      sn: "00010005AABBCCDD",
+      format: "kv",
+    });
+    expect(parseRadarQr("0151999988887777")).toMatchObject({
+      sn: "0151999988887777",
+      inferredDeviceType: 13,
+      format: "plain",
+    });
+  });
+
+  it("returns null for empty or invalid strings", () => {
+    expect(parseRadarQr("")).toBeNull();
+    expect(parseRadarQr("   ")).toBeNull();
+    expect(parseRadarQr("abc")).toBeNull();
+    expect(parseRadarQr("https://example.com/no-param")).toBeNull();
+  });
+
+  it("normalizes MAC variations", () => {
+    expect(normalizeBtMac("3cdc7570c50e")).toBe("3C:DC:75:70:C5:0E");
+    expect(normalizeBtMac("3c-dc-75-70-c5-0e")).toBe("3C:DC:75:70:C5:0E");
+    expect(normalizeBtMac("invalid")).toBeUndefined();
+  });
+});
+
+describe("buildPresetConfig + validate", () => {
+  const presets: ScenePresetKey[] = ["bedroom", "bathroom", "living"];
+  const mounts: (0 | 1)[] = [0, 1];
+  const dirs: (1 | 2 | 3 | 4)[] = [1, 2, 3, 4];
+
+  for (const preset of presets) {
+    for (const installType of mounts) {
+      for (const installDirection of dirs) {
+        it(`generates valid config for ${preset} / mount=${installType} / dir=${installDirection}`, () => {
+          const cfg = buildPresetConfig({
+            preset,
+            roomWidthM: preset === "bathroom" ? 2.2 : 3.6,
+            roomLongM: preset === "bathroom" ? 2.4 : 4.0,
+            installType,
+            installDirection,
+            installHeight: installType === 1 ? 2.2 : 2.6,
+          });
+          const errs = validate(cfg).filter((i) => i.level === "error");
+          expect(errs).toEqual([]);
+        });
+      }
+    }
+  }
+});
+
+describe("liveToRoom", () => {
+  it("maps top-mount coordinates accurately across 4 directions", () => {
+    const c1 = buildPresetConfig({ preset: "bathroom", roomWidthM: 3.0, roomLongM: 3.0, installType: 0, installDirection: 1, installHeight: 2.6 });
+    const r1 = radarInRoom(c1);
+    expect(liveToRoom(c1, 30, 50)).toEqual([r1.x + 30, r1.y - 50]);
+
+    const c2 = buildPresetConfig({ preset: "bathroom", roomWidthM: 3.0, roomLongM: 3.0, installType: 0, installDirection: 2, installHeight: 2.6 });
+    const r2 = radarInRoom(c2);
+    expect(liveToRoom(c2, 30, 50)).toEqual([r2.x + 50, r2.y + 30]);
+
+    const c3 = buildPresetConfig({ preset: "bathroom", roomWidthM: 3.0, roomLongM: 3.0, installType: 0, installDirection: 3, installHeight: 2.6 });
+    const r3 = radarInRoom(c3);
+    expect(liveToRoom(c3, 30, 50)).toEqual([r3.x - 30, r3.y + 50]);
+
+    const c4 = buildPresetConfig({ preset: "bathroom", roomWidthM: 3.0, roomLongM: 3.0, installType: 0, installDirection: 4, installHeight: 2.6 });
+    const r4 = radarInRoom(c4);
+    expect(liveToRoom(c4, 30, 50)).toEqual([r4.x - 50, r4.y - 30]);
+  });
+
+  it("maps side-mount coordinates accurately across 4 directions", () => {
+    const c1 = buildPresetConfig({ preset: "bedroom", roomWidthM: 3.6, roomLongM: 4.0, installType: 1, installDirection: 1, installHeight: 2.2 });
+    const r1 = radarInRoom(c1);
+    expect(liveToRoom(c1, 40, 100)).toEqual([r1.x - 40, r1.y + 100]);
+
+    const c2 = buildPresetConfig({ preset: "bedroom", roomWidthM: 3.6, roomLongM: 4.0, installType: 1, installDirection: 2, installHeight: 2.2 });
+    const r2 = radarInRoom(c2);
+    expect(liveToRoom(c2, 40, 100)).toEqual([r2.x - 100, r2.y - 40]);
+
+    const c3 = buildPresetConfig({ preset: "bedroom", roomWidthM: 3.6, roomLongM: 4.0, installType: 1, installDirection: 3, installHeight: 2.2 });
+    const r3 = radarInRoom(c3);
+    expect(liveToRoom(c3, 40, 100)).toEqual([r3.x + 40, r3.y - 100]);
+
+    const c4 = buildPresetConfig({ preset: "bedroom", roomWidthM: 3.6, roomLongM: 4.0, installType: 1, installDirection: 4, installHeight: 2.2 });
+    const r4 = radarInRoom(c4);
+    expect(liveToRoom(c4, 40, 100)).toEqual([r4.x + 100, r4.y + 40]);
+  });
+});

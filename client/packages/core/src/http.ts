@@ -63,7 +63,7 @@ function abortedError() {
 
 export type RequestPriority = "high" | "normal" | "low";
 
-export const isTauri = "__TAURI_INTERNALS__" in window;
+export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 const utf8 = new TextDecoder();
 
@@ -233,11 +233,39 @@ async function tauriUpload(
   return tauriInvoke("api_upload", body, { "x-url": url, "x-method": method, "x-headers": JSON.stringify(all), "x-request-id": requestId }, signal, requestId);
 }
 
+export interface NativeFetchInit {
+  method: string;
+  headers: Record<string, string>;
+  body?: string | FormData;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface NativeFetchResult {
+  status: number;
+  text: string;
+  date?: string;
+}
+
+export type NativeFetchFn = (url: string, init: NativeFetchInit) => Promise<NativeFetchResult>;
+
+let nativeTransport: NativeFetchFn | null = null;
+
+/** 注册原生 HTTP 传输层（如手机端 CapacitorHttp），绕过 WebView CORS 且不劫持全局 fetch / SignalR WebSocket */
+export function registerNativeTransport(fn: NativeFetchFn | null): void {
+  nativeTransport = fn;
+}
+
 /** 普通浏览器调试时走 vite 的 /__proxy 代理，目标服务器见 vite.js */
 async function doFetch(
   url: string,
   init: { method: string; headers: Record<string, string>; body?: string | FormData; timeoutMs?: number; signal?: AbortSignal },
 ): Promise<Fetched> {
+  if (nativeTransport) {
+    if (init.signal?.aborted) throw abortedError();
+    const res = await nativeTransport(url, init);
+    return { status: res.status, text: res.text, date: res.date, decode: 0 };
+  }
   if (isTauri) {
     if (init.body instanceof FormData) return tauriUpload(init.method, url, init.headers, init.body, init.signal);
     const requestId = nextRequestId();
@@ -299,7 +327,7 @@ export function warmUp(server: string) {
 
 export function apiBase(server: string) {
   const clean = server.replace(/\/+$/, "");
-  if (isTauri) return clean;
+  if (isTauri || nativeTransport) return clean;
   const m = /^(https?):\/\/(.+)$/i.exec(clean);
   return m ? `/__proxy/${m[1].toLowerCase()}/${m[2]}` : "/__proxy";
 }

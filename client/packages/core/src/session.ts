@@ -31,7 +31,10 @@ export interface Session {
 type Listener = (s: Session | null, reason?: "expired") => void;
 
 const DEV_KEY = "RC_DEV_SESSION";
-const devPersist = !("__TAURI_INTERNALS__" in window) && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+const devPersist =
+  typeof window !== "undefined" &&
+  !("__TAURI_INTERNALS__" in window) &&
+  ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 
 function loadDev(): Session | null {
   if (!devPersist) return null;
@@ -53,6 +56,42 @@ function saveDev(s: Session | null) {
   }
 }
 
+export interface SessionStorageAdapter {
+  load(): Promise<Session | null> | Session | null;
+  save(s: Session | null): Promise<void> | void;
+}
+
+let persistentAdapter: SessionStorageAdapter | null = null;
+
+function persistSession(s: Session | null) {
+  if (!persistentAdapter) return;
+  try {
+    const r = persistentAdapter.save(s);
+    if (r && typeof (r as Promise<void>).catch === "function") {
+      (r as Promise<void>).catch(() => {});
+    }
+  } catch {
+    /* 忽略持久化失败 */
+  }
+}
+
+/** 仅由手机端调用，启用持久登录态；桌面端不调用，保持 token 仅存内存 */
+export async function configureSessionStorage(adapter: SessionStorageAdapter): Promise<Session | null> {
+  persistentAdapter = adapter;
+  try {
+    const loaded = await adapter.load();
+    if (loaded && loaded.token && loaded.server && loaded.orgId) {
+      current = loaded;
+      setPlatformTimeZone(loaded.timeZone);
+      for (const l of listeners) l(current);
+      return current;
+    }
+  } catch {
+    /* 忽略读取失败 */
+  }
+  return current;
+}
+
 let current: Session | null = loadDev();
 if (current?.timeZone) setPlatformTimeZone(current.timeZone);
 const listeners = new Set<Listener>();
@@ -60,6 +99,7 @@ const listeners = new Set<Listener>();
 function emit(reason?: "expired") {
   setPlatformTimeZone(current?.timeZone);
   saveDev(current);
+  persistSession(current);
   for (const l of listeners) l(current, reason);
 }
 

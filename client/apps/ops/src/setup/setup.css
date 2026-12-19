@@ -58,17 +58,25 @@
 .setup-net-info b { display: block; font-size: 15px; color: var(--rc-text); }
 .setup-net-info span { font-size: 12.5px; color: var(--rc-text-secondary); }
 
-.setup-net-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.setup-net-grid { display: grid; grid-template-columns: minmax(0, 1fr) 216px; gap: 12px; align-items: stretch; margin-bottom: 14px; }
+.setup-net-steps { display: flex; flex-direction: column; gap: 10px; }
 .setup-net-step {
-  background: var(--rc-surface); border: 1px solid var(--rc-border); border-radius: 10px; padding: 14px;
-  display: flex; flex-direction: column; gap: 6px;
+  background: var(--rc-surface); border: 1px solid var(--rc-border); border-radius: 10px; padding: 12px 14px;
+  display: flex; align-items: flex-start; gap: 10px; flex: 1;
 }
 .setup-net-step-num {
   width: 24px; height: 24px; border-radius: 50%; background: var(--rc-selected-bg); color: var(--rc-primary);
-  font-size: 12px; font-weight: 700; display: grid; place-items: center;
+  font-size: 12px; font-weight: 700; display: grid; place-items: center; flex: none; margin-top: 1px;
 }
-.setup-net-step b { font-size: 13.5px; color: var(--rc-text); }
+.setup-net-step b { display: block; font-size: 13.5px; color: var(--rc-text); margin-bottom: 3px; }
 .setup-net-step p { margin: 0; font-size: 12px; color: var(--rc-text-secondary); line-height: 1.55; }
+.setup-net-qr {
+  background: var(--rc-surface); border: 1px solid var(--rc-border); border-radius: 10px; padding: 14px 12px 12px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center;
+}
+.setup-net-qr .ant-image { border-radius: 8px; overflow: hidden; }
+.setup-net-qr img { display: block; }
+.setup-net-qr-cap { font-size: 11.5px; color: var(--rc-text-muted); line-height: 1.4; }
 
 /* 场景预设选择卡 */
 .setup-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
@@ -184,7 +192,7 @@
 
 @media (max-width: 820px) {
   .setup-layout-split { grid-template-columns: 1fr; }
-  .setup-net-steps { grid-template-columns: 1fr; }
+  .setup-net-grid { grid-template-columns: 1fr; }
   .setup-presets { grid-template-columns: 1fr; }
   .setup-angle-body { grid-template-columns: 1fr; }
 }

@@ -6,7 +6,7 @@ import type { OpsAlert } from "../api/device";
 import { ProcessDialog } from "../alerts/ProcessDialog";
 import { getRoomDesign, radarElements, roomSize, type RoomDesign } from "../api/room";
 import RoomPlan, { type PlanRadar } from "../rooms/RoomPlan";
-import { facingOf, MODE, modeOf, MOUNT, mountOf, radarInRoom, zoneRect, zonesOf, type QlConfig } from "../rooms/qinglan";
+import { liveToRoom, MODE, modeOf, MOUNT, mountOf, zoneRect, zonesOf, type QlConfig } from "../rooms/qinglan";
 import ReplayView from "../devices/replay/ReplayView";
 import { STATE_TEXT } from "../pages/RealtimePage";
 import { bedName, bedVitals, CARE_GROUPS, durationText, hasVitals, useMonitorData, type BedVitals, type RoomKind, type RoomTile } from "./useMonitorData";
@@ -25,25 +25,6 @@ const themeOf = (sc: Scheme) => ({
   algorithm: sc.tone === "dark" ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
   token: { ...baseTheme.token, colorBgElevated: sc.tone === "dark" ? sc.c.card : "#FFFFFF", colorBgContainer: sc.c.panel, colorBorder: sc.c.border2, colorPrimary: sc.c.accent },
 });
-
-/**
- * 实时目标（雷达坐标，cm）→ 房间平面图坐标。
- * 与回放的 radarToRoom 同一套换算，但实时数据的 y 轴不用取反（见 docs/site-analysis.md：侧装朝右时实时 (x, y) 对应 (radar.x − y, radar.y − x)）。
- */
-function liveToRoom(c: QlConfig, x: number, y: number): [number, number] {
-  const { x: cx, y: cy } = radarInRoom(c);
-  const dir = facingOf(c);
-  if (mountOf(c) === 0) {
-    if (dir === 1) return [cx + x, cy - y];
-    if (dir === 3) return [cx - x, cy + y];
-    if (dir === 2) return [cx + y, cy + x];
-    return [cx - y, cy - x];
-  }
-  if (dir === 1) return [cx - x, cy + y];
-  if (dir === 3) return [cx + x, cy - y];
-  if (dir === 2) return [cx - y, cy - x];
-  return [cx + y, cy + x];
-}
 
 /** 告警卡片的级别：未处理的护理告警红，未处理的离线 / 安装姿态橙，已处理的灰 */
 function alertLevel(a: OpsAlert) {

@@ -10,11 +10,15 @@
     "user": "npm run app -w @radar/user",
     "web:ops": "npm run dev -w @radar/ops",
     "web:user": "npm run dev -w @radar/user",
+    "web:mobile": "npm run dev -w @radar/mobile",
     "build:ops": "npm run bundle -w @radar/ops",
     "build:ops:offline": "npm run bundle:offline -w @radar/ops",
     "build:user": "npm run bundle -w @radar/user",
+    "build:mobile": "npm run build -w @radar/mobile",
+    "cap:sync": "npm run cap:sync -w @radar/mobile",
+    "test:setup": "npm run test -w @radar/setup",
     "release:ops": "node scripts/release.mjs ops",
     "release:user": "node scripts/release.mjs user",
-    "typecheck": "npm run build -w @radar/ops -w @radar/user --if-present"
+    "typecheck": "npm run typecheck -w @radar/setup && npm run build -w @radar/mobile -w @radar/ops -w @radar/user --if-present"
   }
 }

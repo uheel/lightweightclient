@@ -1,0 +1,34 @@
+{
+  "name": "@radar/setup",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "桌面运维端与手机「雷达快配」共用：雷达接口、坐标换算与校验、场景预设、一键配置引擎、二维码解析",
+  "exports": {
+    ".": "./src/index.ts",
+    "./qr": "./src/qr.ts",
+    "./provisioning": "./src/provisioning.ts",
+    "./storage": "./src/storage.ts",
+    "./api/*": "./src/api/*.ts",
+    "./rooms/*": "./src/rooms/*.ts",
+    "./devices/*": "./src/devices/*.ts",
+    "./scenes/*": "./src/scenes/*.ts",
+    "./setup/*": "./src/setup/*.ts",
+    "./hooks/*": "./src/hooks/*.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@radar/core": "*"
+  },
+  "peerDependencies": {
+    "react": "^19"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.8",
+    "typescript": "~6.0.3",
+    "vitest": "^3.2.4"
+  }
+}

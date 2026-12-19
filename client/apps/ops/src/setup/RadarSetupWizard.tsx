@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, App, Button, Checkbox, Input, InputNumber, Modal, Progress, Radio, Segmented, Select, Space, Steps, Switch, Tag } from "antd";
+import { Alert, App, Button, Checkbox, Image, Input, InputNumber, Modal, Progress, Radio, Segmented, Select, Space, Steps, Switch, Tag } from "antd";
 import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
@@ -48,6 +48,7 @@ import {
 } from "./engine";
 import MiniRoomCanvas from "./MiniRoomCanvas";
 import { buildPresetConfig, enforceFixedSupervision, inferPreset, SCENE_PRESET_LIST, SCENE_PRESETS, type ScenePresetKey } from "./presets";
+import provisioningQr from "./assets/provisioning-qr.jpg";
 import "./setup.css";
 
 /**
@@ -928,21 +929,39 @@ export default function RadarSetupWizard({
                 )}
               </div>
 
-              <div className="setup-net-steps">
-                <div className="setup-net-step">
-                  <span className="setup-net-step-num">1</span>
-                  <b>接通电源</b>
-                  <p>把雷达按标准高度固定在墙面或天花板并通电，等待指示灯闪烁进入待配网状态。</p>
+              <div className="setup-net-grid">
+                <div className="setup-net-steps">
+                  <div className="setup-net-step">
+                    <span className="setup-net-step-num">1</span>
+                    <div>
+                      <b>接通电源</b>
+                      <p>把雷达按标准高度固定在墙面或天花板并通电，等待指示灯闪烁进入待配网状态。</p>
+                    </div>
+                  </div>
+                  <div className="setup-net-step">
+                    <span className="setup-net-step-num">2</span>
+                    <div>
+                      <b>微信扫码打开配网小程序</b>
+                      <p>用手机微信扫描右侧小程序码，搜索并选择当前雷达（或扫机身码），输入现场 <b>2.4GHz Wi-Fi</b> 名称和密码完成配网。</p>
+                    </div>
+                  </div>
+                  <div className="setup-net-step">
+                    <span className="setup-net-step-num">3</span>
+                    <div>
+                      <b>等待自动上线</b>
+                      <p>配网完成后约 30～60 秒雷达自动连上平台，上方状态条会自动变绿。若为 <b>4G / 网线款</b>，插卡或插网线通电即自动上线。</p>
+                    </div>
+                  </div>
                 </div>
-                <div className="setup-net-step">
-                  <span className="setup-net-step-num">2</span>
-                  <b>手机 App / 小程序配 Wi-Fi</b>
-                  <p>打开手机配网 App 或小程序，扫描雷达机身二维码（或开启手机蓝牙搜设备），输入现场 <b>2.4GHz Wi-Fi</b> 名称和密码。</p>
-                </div>
-                <div className="setup-net-step">
-                  <span className="setup-net-step-num">3</span>
-                  <b>自动连上平台</b>
-                  <p>配网完成后约 30～60 秒雷达自动上线，上方状态条会自动变绿。若为 <b>4G / 网线款</b>，插卡或插网线通电即自动上线。</p>
+
+                <div className="setup-net-qr">
+                  <Image
+                    src={provisioningQr}
+                    alt="雷达配网微信小程序码"
+                    width={176}
+                    preview={{ mask: "点击放大扫码" }}
+                  />
+                  <span className="setup-net-qr-cap">打开微信扫一扫进入配网小程序</span>
                 </div>
               </div>
 

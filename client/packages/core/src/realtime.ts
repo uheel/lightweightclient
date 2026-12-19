@@ -184,6 +184,12 @@ export async function startRealtime() {
   }
 }
 
+/** App 从后台切回前台（如从微信配网小程序返回）时立即尝试重连 SignalR 并重订阅频道 */
+export function wakeRealtime() {
+  if (!session.get()) return;
+  if (state === "disconnected" || state === "reconnecting") void startRealtime();
+}
+
 export async function stopRealtime() {
   const gen = ++generation;
   clearRetry();

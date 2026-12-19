@@ -6,6 +6,8 @@
   "description": "用户端和运维端共用：接口封装、登录会话、机构、实时通道、通用界面",
   "exports": {
     ".": "./src/index.ts",
+    "./runtime": "./src/runtime.ts",
+    "./tokens.css": "./src/tokens.css",
     "./vite": {
       "types": "./vite.d.ts",
       "default": "./vite.js"

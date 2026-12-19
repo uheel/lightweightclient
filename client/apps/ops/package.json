@@ -16,6 +16,7 @@
     "@ant-design/icons": "^5.6.1",
     "@ant-design/v5-patch-for-react-19": "^1.0.3",
     "@radar/core": "*",
+    "@radar/setup": "*",
     "@tauri-apps/api": "^2",
     "antd": "^5.29.3",
     "dayjs": "^1.11.23",

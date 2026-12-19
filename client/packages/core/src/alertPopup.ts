@@ -44,7 +44,7 @@ export interface PopupState {
 
 export const POPUP_LABEL = "alert-popup";
 /** 弹窗窗口打开的是同一份页面，带这个 hash（main.tsx 据此渲染 AlertPopup） */
-export const isPopupWindow = location.hash === `#${POPUP_LABEL}`;
+export const isPopupWindow = typeof location !== "undefined" && location.hash === `#${POPUP_LABEL}`;
 
 /** 主窗口 → 弹窗 */
 export function pushPopup(state: PopupState) {

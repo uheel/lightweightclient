@@ -1,0 +1,13 @@
+dist
+node_modules
+android/app/src/main/assets/public
+android/app/build
+android/build
+android/.gradle
+android/local.properties
+android/captures
+android/app/release.keystore
+ios/App/build
+ios/App/Pods
+*.apk
+*.aab
