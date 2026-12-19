@@ -57,6 +57,7 @@ export function TouchRoomCanvas({
   onReset: () => void;
 }) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const dragMovedRef = useRef(false);
   const [selected, setSelected] = useState<number>();
   const [dragging, setDragging] = useState<DragState>();
   const [addOpen, setAddOpen] = useState(false);
@@ -99,10 +100,12 @@ export function TouchRoomCanvas({
 
   function startDrag(e: React.PointerEvent, idx: number, z: QlZone, mode: "move" | "resize", corner?: Corner) {
     if (!svgRef.current) return;
+    e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     const rect = svgRef.current.getBoundingClientRect();
     const scale = Math.min(rect.width / vbW, rect.height / vbH) || 1;
+    dragMovedRef.current = false;
     setSelected(idx);
     setDragging({
       mode,
@@ -121,6 +124,12 @@ export function TouchRoomCanvas({
 
   function onPointerMove(e: React.PointerEvent) {
     if (!dragging) return;
+    if (!dragMovedRef.current) {
+      if (Math.hypot(e.clientX - dragging.startX, e.clientY - dragging.startY) < 6) {
+        return;
+      }
+      dragMovedRef.current = true;
+    }
     const dx = (e.clientX - dragging.startX) / dragging.scale;
     const dy = (e.clientY - dragging.startY) / dragging.scale;
     const lim = limitFor(dragging.type);
@@ -134,24 +143,26 @@ export function TouchRoomCanvas({
       rx = snap10(dragging.origRx + dx);
       ry = snap10(dragging.origRy + dy);
       if (dragging.type === 4) {
-        // 门拖动时自动吸附最近的一堵监测边界墙并自动转向
-        const dTop = Math.abs(ry - bound.y);
-        const dBot = Math.abs(ry + h - (bound.y + bound.height));
-        const dLeft = Math.abs(rx - bound.x);
-        const dRight = Math.abs(rx + w - (bound.x + bound.width));
+        // 门拖动时按中心点到四条边界墙的距离吸附并转向，避免全宽水平门在边缘误翻转为竖门
+        const cx = rx + w / 2;
+        const cy = ry + h / 2;
+        const dTop = Math.abs(cy - bound.y);
+        const dBot = Math.abs(cy - (bound.y + bound.height));
+        const dLeft = Math.abs(cx - bound.x);
+        const dRight = Math.abs(cx - (bound.x + bound.width));
         const min = Math.min(dTop, dBot, dLeft, dRight);
         const len = Math.max(w, h);
-        const thick = 20;
+        const thick = clamp(Math.min(w, h), 20, 40);
         if (min === dTop || min === dBot) {
           w = Math.min(len, bound.width);
           h = thick;
-          rx = snap10(clamp(rx, bound.x, bound.x + bound.width - w));
+          rx = snap10(clamp(cx - w / 2, bound.x, bound.x + bound.width - w));
           ry = min === dTop ? bound.y : bound.y + bound.height - h;
         } else {
           w = thick;
           h = Math.min(len, bound.height);
           rx = min === dLeft ? bound.x : bound.x + bound.width - w;
-          ry = snap10(clamp(ry, bound.y, bound.y + bound.height - h));
+          ry = snap10(clamp(cy - h / 2, bound.y, bound.y + bound.height - h));
         }
       } else {
         rx = snap10(clamp(rx, lim.x, lim.x + lim.width - w));
@@ -182,6 +193,7 @@ export function TouchRoomCanvas({
   }
 
   function endDrag() {
+    dragMovedRef.current = false;
     setDragging(undefined);
   }
 
@@ -324,8 +336,8 @@ export function TouchRoomCanvas({
             y={bound.y}
             width={bound.width}
             height={bound.height}
-            fill="rgba(59,79,216,0.03)"
-            stroke="#3B4FD8"
+            fill="rgba(14,116,144,0.03)"
+            stroke="var(--rc-primary)"
             strokeWidth={2}
             strokeDasharray="10 6"
           />
@@ -356,14 +368,19 @@ export function TouchRoomCanvas({
             const isSel = selected === idx;
             const color = ZONE_COLOR[z.type] ?? "#64748b";
             return (
-              <g key={z.id ?? idx} style={{ cursor: "grab" }} onPointerDown={(e) => startDrag(e, idx, z, "move")}>
+              <g
+                key={z.id ?? idx}
+                style={{ cursor: "grab" }}
+                onPointerDown={(e) => startDrag(e, idx, z, "move")}
+                onClick={(e) => e.stopPropagation()}
+              >
                 <rect
                   x={rx}
                   y={ry}
                   width={z.width}
                   height={z.height}
                   fill={`${color}45`}
-                  stroke={isSel ? "#111441" : color}
+                  stroke={isSel ? "var(--rc-navy)" : color}
                   strokeWidth={isSel ? 4 : 2}
                   rx={4}
                 />
@@ -372,7 +389,7 @@ export function TouchRoomCanvas({
                   y={ry + z.height / 2 + 5}
                   textAnchor="middle"
                   fontSize={Math.max(14, Math.min(22, Math.min(z.width, z.height) * 0.28))}
-                  fill="#1B1D2E"
+                  fill="var(--rc-text)"
                   fontWeight={700}
                   pointerEvents="none"
                 >
@@ -389,9 +406,10 @@ export function TouchRoomCanvas({
                         cy={hy}
                         r={handleR}
                         fill="#FFFFFF"
-                        stroke="#3B4FD8"
+                        stroke="var(--rc-primary)"
                         strokeWidth={4}
                         onPointerDown={(e) => startDrag(e, idx, z, "resize", c)}
+                        onClick={(e) => e.stopPropagation()}
                       />
                     );
                   })}
@@ -401,48 +419,67 @@ export function TouchRoomCanvas({
 
           {/* 雷达图标与朝向箭头 */}
           <g pointerEvents="none">
-            <circle cx={radar.x} cy={radar.y} r={14} fill="#111441" stroke="#FFFFFF" strokeWidth={3} />
-            <polygon points={arrowPoints} fill="#556FF7" />
+            <circle cx={radar.x} cy={radar.y} r={14} fill="var(--rc-navy)" stroke="#FFFFFF" strokeWidth={3} />
+            <polygon points={arrowPoints} fill="var(--rc-accent)" />
           </g>
         </svg>
       </div>
 
-      {/* 选中区域的快速微调栏 */}
-      {selZone && selected !== undefined && (
-        <div className="m-card" style={{ marginTop: 10, marginBottom: 8, background: "var(--rc-subtle-bg)", border: "none", padding: 10 }}>
-          <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-            <b style={{ fontSize: 13 }}>
-              {selZone.text || ZONE_TYPE[selZone.type]}（{(selZone.width / 100).toFixed(1)}×{(selZone.height / 100).toFixed(1)}m）
-            </b>
-            <div className="m-row" style={{ gap: 6 }}>
-              <button type="button" className="m-btn m-btn-sm" onClick={rotateSelected}>
-                <RotateCw size={14} /> 旋转
-              </button>
-              <button type="button" className="m-btn m-btn-danger m-btn-sm" onClick={deleteSelected}>
-                <Trash2 size={14} /> 删除
-              </button>
-            </div>
-          </div>
-          <div className="m-grid-2">
-            <div className="m-stepper">
-              <div className="m-stepper-label">宽（cm）</div>
-              <div className="m-stepper-box">
-                <button type="button" onClick={() => resizeSelected(-10, 0)}>−</button>
-                <span>{selZone.width}</span>
-                <button type="button" onClick={() => resizeSelected(10, 0)}>+</button>
+      {/* 固定高度微调栏容器：选中区域时画布绝不上下跳动，杜绝误触「旋转」 */}
+      <div
+        className="m-card"
+        style={{
+          marginTop: 10,
+          marginBottom: 8,
+          background: "var(--rc-subtle-bg)",
+          border: "none",
+          padding: 10,
+          minHeight: 112,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+        }}
+      >
+        {selZone && selected !== undefined ? (
+          <>
+            <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+              <b style={{ fontSize: 13 }}>
+                {selZone.text || ZONE_TYPE[selZone.type]}（{(selZone.width / 100).toFixed(1)}×{(selZone.height / 100).toFixed(1)}m）
+              </b>
+              <div className="m-row" style={{ gap: 6 }}>
+                <button type="button" className="m-btn m-btn-sm" onClick={rotateSelected}>
+                  <RotateCw size={14} /> 旋转
+                </button>
+                <button type="button" className="m-btn m-btn-danger m-btn-sm" onClick={deleteSelected}>
+                  <Trash2 size={14} /> 删除
+                </button>
               </div>
             </div>
-            <div className="m-stepper">
-              <div className="m-stepper-label">长（cm）</div>
-              <div className="m-stepper-box">
-                <button type="button" onClick={() => resizeSelected(0, -10)}>−</button>
-                <span>{selZone.height}</span>
-                <button type="button" onClick={() => resizeSelected(0, 10)}>+</button>
+            <div className="m-grid-2">
+              <div className="m-stepper">
+                <div className="m-stepper-label">宽（cm）</div>
+                <div className="m-stepper-box">
+                  <button type="button" onClick={() => resizeSelected(-10, 0)}>−</button>
+                  <span>{selZone.width}</span>
+                  <button type="button" onClick={() => resizeSelected(10, 0)}>+</button>
+                </div>
+              </div>
+              <div className="m-stepper">
+                <div className="m-stepper-label">长（cm）</div>
+                <div className="m-stepper-box">
+                  <button type="button" onClick={() => resizeSelected(0, -10)}>−</button>
+                  <span>{selZone.height}</span>
+                  <button type="button" onClick={() => resizeSelected(0, 10)}>+</button>
+                </div>
               </div>
             </div>
+          </>
+        ) : (
+          <div className="small muted" style={{ textAlign: "center" }}>
+            点击上方任意区域可调整尺寸、旋转或删除
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* 校验状态 */}
       <div style={{ marginTop: 8 }}>

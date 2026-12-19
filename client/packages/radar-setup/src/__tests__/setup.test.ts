@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { scopeOrgTree, type OrgNode } from "@radar/core/runtime";
 import { normalizeBtMac, parseRadarQr, SAMPLE_RADAR_QRS } from "../qr";
 import { buildPresetConfig, switchWorkingType, type ScenePresetKey } from "../setup/presets";
 import { normalizeSlimTimestamp } from "../api/device";
@@ -186,5 +187,64 @@ describe("normalizeSlimTimestamp", () => {
     expect(normalizeSlimTimestamp(125, fallback)).toBe(fallback);
     expect(normalizeSlimTimestamp(undefined, fallback)).toBe(fallback);
     expect(normalizeSlimTimestamp("bad", fallback)).toBe(fallback);
+  });
+});
+
+describe("scopeOrgTree", () => {
+  const tree: OrgNode[] = [
+    {
+      key: "root",
+      value: "root",
+      title: "平台根机构",
+      orgType: 0,
+      children: [
+        {
+          key: "parent",
+          value: "parent",
+          title: "上级代理",
+          orgType: 1,
+          children: [
+            {
+              key: "self",
+              value: "self",
+              title: "本级机构",
+              orgType: 2,
+              children: [
+                { key: "child-a", value: "child-a", title: "下级A", orgType: 2 },
+                {
+                  key: "child-b",
+                  value: "child-b",
+                  title: "下级B",
+                  orgType: 2,
+                  children: [{ key: "grand-b1", value: "grand-b1", title: "孙级B1", orgType: 2 }],
+                },
+              ],
+            },
+            { key: "sibling", value: "sibling", title: "平级其他机构", orgType: 2 },
+          ],
+        },
+      ],
+    },
+  ];
+
+  it("keeps only the login org and its descendants (hiding parents and siblings)", () => {
+    const scoped = scopeOrgTree(tree, "self", false);
+    expect(scoped).toHaveLength(1);
+    expect(scoped[0].value).toBe("self");
+    expect(scoped[0].children?.map((c) => c.value)).toEqual(["child-a", "child-b"]);
+    expect(scoped[0].children?.[1].children?.map((c) => c.value)).toEqual(["grand-b1"]);
+  });
+
+  it("returns only the leaf org when it has no children", () => {
+    const scoped = scopeOrgTree(tree, "child-a", false);
+    expect(scoped).toHaveLength(1);
+    expect(scoped[0].value).toBe("child-a");
+    expect(scoped[0].children).toBeUndefined();
+  });
+
+  it("returns empty for non-SA when rootOrgId is missing, or full tree when fallback allowed", () => {
+    expect(scopeOrgTree(tree, "unknown-id", false)).toEqual([]);
+    expect(scopeOrgTree(tree, "unknown-id", true)).toEqual(tree);
+    expect(scopeOrgTree(tree, undefined, false)).toEqual([]);
   });
 });

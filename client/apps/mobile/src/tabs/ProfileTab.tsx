@@ -40,12 +40,20 @@ export function ProfileTab({
   const [orgs, setOrgs] = useState<{ node: OrgNode; depth: number }[]>([]);
   const [switching, setSwitching] = useState(false);
 
+  const rootOrgId = s.rawOrgId || s.orgId;
   useEffect(() => {
-    if (!orgSheet) return;
+    let active = true;
     getOrgTree()
-      .then((tree) => setOrgs(flattenOrgs(tree)))
-      .catch(() => toast("获取机构列表失败", "err"));
-  }, [orgSheet, toast]);
+      .then((tree) => {
+        if (active) setOrgs(flattenOrgs(tree));
+      })
+      .catch(() => {
+        if (active) setOrgs([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [s.server, s.userId, rootOrgId]);
 
   function togglePref(key: "hapticOnAngleOk" | "soundOnAngleOk" | "autoScanNext") {
     const next = saveInstallerPrefs({ [key]: !prefs[key] });
@@ -104,9 +112,13 @@ export function ProfileTab({
         )}
         <div className="m-list-item" style={{ borderBottom: "none", paddingBottom: 0, marginTop: isSimple ? 10 : 0 }}>
           <div className="m-row small"><Building2 size={15} color="#5B6078" /> {isSimple ? "当前家庭 / 机构" : "当前机构"}</div>
-          <button type="button" className="m-btn m-btn-soft m-btn-sm" onClick={() => setOrgSheet(true)}>
-            {s.orgName} · 切换
-          </button>
+          {orgs.length > 1 ? (
+            <button type="button" className="m-btn m-btn-soft m-btn-sm" onClick={() => setOrgSheet(true)}>
+              {s.orgName} · 切换
+            </button>
+          ) : (
+            <span className="small" style={{ fontWeight: 600, color: "var(--rc-text)" }}>{s.orgName}</span>
+          )}
         </div>
       </div>
 
@@ -234,7 +246,7 @@ export function ProfileTab({
         雷达快配 v0.1.0{!isSimple ? " · com.igoodlife.radar.setup" : ""}
       </div>
 
-      <BottomSheet open={orgSheet} title={isSimple ? "切换家庭 / 机构" : "切换机构"} onClose={() => setOrgSheet(false)}>
+      <BottomSheet open={orgSheet} title={isSimple ? "切换家庭 / 机构" : "切换机构（仅本级及下级）"} onClose={() => setOrgSheet(false)}>
         {orgs.length === 0 ? (
           <div className="small muted" style={{ textAlign: "center", padding: 16 }}>加载中…</div>
         ) : (
@@ -244,10 +256,11 @@ export function ProfileTab({
               type="button"
               disabled={switching}
               className={`m-btn m-btn-block ${node.value === s.orgId ? "m-btn-soft" : ""}`}
-              style={{ justifyContent: "flex-start", marginBottom: 6, paddingLeft: 12 + Math.min(depth, 4) * 14 }}
+              style={{ justifyContent: "space-between", marginBottom: 6, paddingLeft: 12 + Math.min(depth, 4) * 14 }}
               onClick={() => void pickOrg(node)}
             >
-              {node.title}
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{node.title}</span>
+              {depth === 0 && <span className="m-chip primary" style={{ flexShrink: 0 }}>本级</span>}
             </button>
           ))
         )}
