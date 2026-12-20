@@ -175,6 +175,30 @@ export function parseDeviceData(m: DeviceDataMessage): Partial<LiveData> | null 
 /** 超过这个时间没有收到设备的任何数据（实时推送或心跳），就认为设备离线 / 状态未知。两端统一用这个值 */
 export const LIVE_STALE_MS = 10 * 60 * 1000;
 
+/** 超过这个时间没再测到心率或呼吸（>0），体征数据视为已过期，界面显示 "—"（与桌面在床判定窗口 IN_BED_MS = 60s 一致） */
+export const VITALS_STALE_MS = 60 * 1000;
+
+/**
+ * 读取当前仍然有效的实时体征数据：
+ * - 设备离线、上报 0 值、或超过 60 秒未再测到有效体征时自动过滤为 undefined；
+ * - 若轨迹已报空房（presence === 0）且超过 15 秒无新体征，也视为无体征，避免人走后残留在床旧数值。
+ */
+export function freshVitals(live: LiveData | undefined, now = platformNow()): {
+  heartRate?: number;
+  respiratoryRate?: number;
+  active: boolean;
+} {
+  if (!live || live.online === false) return { active: false };
+  const hr = live.heartRate !== undefined && live.heartRate > 0 ? live.heartRate : undefined;
+  const rr = live.respiratoryRate !== undefined && live.respiratoryRate > 0 ? live.respiratoryRate : undefined;
+  if (!hr && !rr) return { active: false };
+  if (live.vitalsAt === undefined) return { active: false };
+  const age = Math.max(now, live.updatedAt) - live.vitalsAt;
+  const maxAge = live.presence === 0 ? 15 * 1000 : VITALS_STALE_MS;
+  if (age > maxAge) return { active: false };
+  return { heartRate: hr, respiratoryRate: rr, active: true };
+}
+
 export interface DeviceLink {
   online: boolean;
   /** device = 根据设备自己上报的数据判断；platform = 没收到设备数据，用的是平台记录（可能有延迟） */

@@ -3735,3 +3735,322 @@ html[data-theme="dark"] {
 .m-state-text.offline {
   color: var(--st-offline-fg);
 }
+
+
+/* =========================================================
+ * 联动告警展示（方案 A 轻提醒条 + 方案 D 动态时间线 + 方案 C 角标铃铛）
+ * ========================================================= */
+:root,
+html[data-theme="light"] {
+  --al-warn-dot: #d97706;
+  --al-warn-bg: #fef3c7;
+  --al-warn-fg: #92400e;
+}
+html[data-theme="dark"] {
+  --al-warn-dot: #fbbf24;
+  --al-warn-bg: #452e06;
+  --al-warn-fg: #fde68a;
+}
+
+.m-care-badge.warn {
+  background: var(--al-warn-bg);
+  color: var(--al-warn-fg);
+}
+
+/* 方案 A：底部轻提醒条 */
+.m-alert-bar {
+  width: 100%;
+  margin-top: 12px;
+  border: 1px solid color-mix(in srgb, var(--st-alarm-dot) 32%, transparent);
+  background: var(--st-alarm-bg);
+  color: var(--st-alarm-fg);
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.m-alert-bar.warn {
+  border-color: color-mix(in srgb, var(--al-warn-dot) 32%, transparent);
+  background: var(--al-warn-bg);
+  color: var(--al-warn-fg);
+}
+.m-alert-bar.calm {
+  border-color: var(--md-outline-variant);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+  font-weight: 600;
+}
+.m-alert-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.m-alert-bar-left span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-alert-bar-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+/* 任意页面顶部新告警推送条 */
+.m-alert-toast {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 12px;
+  right: 12px;
+  max-width: 480px;
+  margin: 0 auto;
+  z-index: 1200;
+  border: 1px solid color-mix(in srgb, var(--st-alarm-dot) 55%, transparent);
+  background: var(--st-alarm-bg);
+  color: var(--st-alarm-fg);
+  border-radius: 16px;
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+}
+.m-alert-toast.warn {
+  border-color: color-mix(in srgb, var(--al-warn-dot) 55%, transparent);
+  background: var(--al-warn-bg);
+  color: var(--al-warn-fg);
+}
+
+/* 方案 C：运维端顶栏铃铛角标按钮 */
+.m-bell-btn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-card);
+  color: var(--md-on-surface);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.m-bell-btn.has-alarm {
+  background: var(--st-alarm-bg);
+  border-color: var(--st-alarm-dot);
+  color: var(--st-alarm-fg);
+  animation: mBellPulse 1.8s infinite;
+}
+.m-bell-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #d93036;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
+@keyframes mBellPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 48, 54, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(217, 48, 54, 0); }
+}
+
+/* AlertSheet 通用头部与空状态 */
+.m-alert-sheet-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.m-alert-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 32px 16px;
+  color: var(--md-on-surface-variant);
+}
+.m-alert-empty b {
+  color: var(--md-on-surface);
+  font-size: 15px;
+}
+.m-alert-empty small {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* 方案 D：动态时间线 */
+.m-tl-list {
+  display: flex;
+  flex-direction: column;
+}
+.m-tl-row {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+.m-tl-rail {
+  width: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 6px;
+  flex-shrink: 0;
+}
+.m-tl-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--st-offline-dot);
+}
+.m-tl-dot.err {
+  background: var(--st-alarm-dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-alarm-dot) 24%, transparent);
+}
+.m-tl-dot.warn {
+  background: var(--al-warn-dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--al-warn-dot) 22%, transparent);
+}
+.m-tl-dot.ok {
+  background: var(--st-online-dot);
+}
+.m-tl-line {
+  width: 1.5px;
+  flex: 1;
+  min-height: 18px;
+  background: var(--md-outline-variant);
+  margin: 4px 0;
+}
+.m-tl-body {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 16px;
+}
+.m-tl-row.pending .m-tl-body {
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.m-tl-top,
+.m-alert-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.m-tl-top b,
+.m-alert-card-top b {
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: var(--md-on-surface);
+  min-width: 0;
+}
+.m-tl-meta {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--md-on-surface-variant);
+  line-height: 1.4;
+}
+
+/* 方案 C：运维端告警卡片 */
+.m-alert-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.m-alert-card {
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-outline-variant);
+  border-left-width: 4px;
+  border-radius: 14px;
+  padding: 11px 12px;
+}
+.m-alert-card.err {
+  border-left-color: var(--st-alarm-dot);
+}
+.m-alert-card.warn {
+  border-left-color: var(--al-warn-dot);
+}
+
+.m-alert-acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.m-alert-acts .m-btn {
+  flex: 1;
+}
+.m-btn-danger-solid {
+  background: #d93036;
+  border-color: #d93036;
+  color: #ffffff;
+}
+
+/* 内联处置面板 */
+.m-alert-process {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--md-outline-variant);
+}
+.m-alert-type-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.m-alert-type-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-card);
+  color: var(--md-on-surface-variant);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.m-alert-type-btn.active {
+  background: var(--md-primary);
+  border-color: var(--md-primary);
+  color: var(--md-on-primary);
+}
+.m-alert-note {
+  height: auto;
+  min-height: 54px;
+  padding: 8px 10px;
+  font-size: 13px;
+  resize: none;
+}

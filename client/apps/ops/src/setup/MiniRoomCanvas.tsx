@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Dropdown, Input, InputNumber, Select, Tooltip } from "antd";
 import {
   CheckCircleFilled,
@@ -13,8 +13,11 @@ import {
   boundRect,
   containerRect,
   facingOf,
+  findZoneConflicts,
   mountOf,
   radarInRoom,
+  resolveMoveRect,
+  resolveResizeRect,
   supervisionSize,
   validate,
   ZONE_COLOR,
@@ -23,13 +26,14 @@ import {
   type QlConfig,
   type QlRect,
   type QlZone,
+  type ZoneConflict,
 } from "../rooms/qinglan";
 import {
   ADD_ZONE_TEMPLATES,
   bedAllowedRect,
-  createZoneForConfig,
   fixedSupervision,
   fixedSupervisionRect,
+  tryCreateZoneForConfig,
 } from "./presets";
 
 /**
@@ -71,6 +75,21 @@ interface DragState {
   scale: number;
 }
 
+interface CollisionState {
+  message: string;
+  zoneIndices: number[];
+  supervision: boolean;
+}
+
+function conflictState(conflicts: ZoneConflict[], action?: string): CollisionState {
+  const names = Array.from(new Set(conflicts.map((c) => `「${c.label}」`))).join("、");
+  return {
+    message: action ? `${action}后会与${names}重合，已阻止` : `不能与${names}重合`,
+    zoneIndices: conflicts.flatMap((c) => (c.kind === "zone" && c.zoneIndex !== undefined ? [c.zoneIndex] : [])),
+    supervision: conflicts.some((c) => c.kind === "supervision"),
+  };
+}
+
 export default function MiniRoomCanvas({
   roomWidthM,
   roomLongM,
@@ -85,8 +104,34 @@ export default function MiniRoomCanvas({
   onReset: () => void;
 }) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const lastValidRef = useRef<QlRect | null>(null);
+  const startedOverlappingRef = useRef(false);
+  const flashTimerRef = useRef<number | null>(null);
   const [selected, setSelected] = useState<number>();
   const [dragging, setDragging] = useState<DragState>();
+  const [collision, setCollision] = useState<CollisionState | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
+
+  function clearCollisionFlash() {
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+  }
+
+  function flashCollision(next: CollisionState) {
+    clearCollisionFlash();
+    setCollision(next);
+    flashTimerRef.current = window.setTimeout(() => {
+      setCollision(null);
+      flashTimerRef.current = null;
+    }, 2200);
+  }
 
   const roomW = Math.max(150, Math.round(roomWidthM * 100));
   const roomH = Math.max(150, Math.round(roomLongM * 100));
@@ -132,7 +177,17 @@ export default function MiniRoomCanvas({
     const tpl = ADD_ZONE_TEMPLATES.find((t) => t.key === key);
     if (!tpl || zones.length >= 16) return;
     if (tpl.type === 5 && hasBed) return;
-    const z = createZoneForConfig(normalizedConfig, tpl);
+    const z = tryCreateZoneForConfig(normalizedConfig, tpl);
+    if (!z) {
+      flashCollision({
+        message: `当前空间不足，无法在不重合的情况下添加「${tpl.text}」`,
+        zoneIndices: [],
+        supervision: tpl.type === 2 && normalizedConfig.workingType === 15,
+      });
+      return;
+    }
+    clearCollisionFlash();
+    setCollision(null);
     const next = [...zones, z];
     commitRanges(next);
     setSelected(next.length - 1);
@@ -140,6 +195,8 @@ export default function MiniRoomCanvas({
 
   function deleteSelected() {
     if (selected === undefined) return;
+    clearCollisionFlash();
+    setCollision(null);
     const next = zones.filter((_, i) => i !== selected);
     commitRanges(next);
     setSelected(undefined);
@@ -151,6 +208,16 @@ export default function MiniRoomCanvas({
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     const rect = svgRef.current.getBoundingClientRect();
     const scale = Math.min(rect.width / vbW, rect.height / vbH) || 1;
+    const origRect: QlRect = {
+      x: container.x + z.x,
+      y: container.y + z.y,
+      width: z.width,
+      height: z.height,
+    };
+    startedOverlappingRef.current = findZoneConflicts(normalizedConfig, origRect, z.type, idx).length > 0;
+    lastValidRef.current = origRect;
+    clearCollisionFlash();
+    setCollision(null);
     setSelected(idx);
     setDragging({
       mode,
@@ -158,12 +225,47 @@ export default function MiniRoomCanvas({
       idx,
       startX: e.clientX,
       startY: e.clientY,
-      origRx: container.x + z.x,
-      origRy: container.y + z.y,
+      origRx: origRect.x,
+      origRy: origRect.y,
       origW: z.width,
       origH: z.height,
       type: z.type,
       scale,
+    });
+  }
+
+  function applyDraggedRect(targetRect: QlRect) {
+    if (!dragging) return;
+    const currentZone = zones[dragging.idx];
+    const currentRect: QlRect =
+      lastValidRef.current ??
+      (currentZone
+        ? { x: container.x + currentZone.x, y: container.y + currentZone.y, width: currentZone.width, height: currentZone.height }
+        : targetRect);
+    let finalRect = targetRect;
+    if (startedOverlappingRef.current) {
+      const conflicts = findZoneConflicts(normalizedConfig, targetRect, dragging.type, dragging.idx);
+      if (conflicts.length === 0) {
+        startedOverlappingRef.current = false;
+        lastValidRef.current = targetRect;
+        setCollision(null);
+      } else {
+        setCollision(conflictState(conflicts));
+      }
+    } else {
+      const resolved =
+        dragging.mode === "move"
+          ? resolveMoveRect(normalizedConfig, dragging.idx, dragging.type, currentRect, targetRect)
+          : resolveResizeRect(normalizedConfig, dragging.idx, dragging.type, currentRect, targetRect);
+      finalRect = resolved.rect;
+      lastValidRef.current = finalRect;
+      setCollision(resolved.conflicts.length > 0 ? conflictState(resolved.conflicts) : null);
+    }
+    updateZone(dragging.idx, {
+      x: finalRect.x - container.x,
+      y: finalRect.y - container.y,
+      width: finalRect.width,
+      height: finalRect.height,
     });
   }
 
@@ -207,7 +309,7 @@ export default function MiniRoomCanvas({
         rx = snap10(clamp(rx, lim.x, lim.x + lim.width - w));
         ry = snap10(clamp(ry, lim.y, lim.y + lim.height - h));
       }
-      updateZone(dragging.idx, { x: rx - container.x, y: ry - container.y, width: w, height: h });
+      applyDraggedRect({ x: rx, y: ry, width: w, height: h });
       return;
     }
 
@@ -225,19 +327,24 @@ export default function MiniRoomCanvas({
     if (hDir.includes("n")) y0 = snap10(clamp(dragging.origRy + dy, lim.y, y1 - minH));
     if (hDir.includes("s")) y1 = snap10(clamp(dragging.origRy + dragging.origH + dy, y0 + minH, lim.y + lim.height));
 
-    updateZone(dragging.idx, {
-      x: x0 - container.x,
-      y: y0 - container.y,
+    applyDraggedRect({
+      x: x0,
+      y: y0,
       width: Math.max(minW, x1 - x0),
       height: Math.max(minH, y1 - y0),
     });
   }
 
   function onPointerUp() {
+    lastValidRef.current = null;
+    startedOverlappingRef.current = false;
     setDragging(undefined);
+    if (collision && flashTimerRef.current === null) {
+      setCollision(null);
+    }
   }
 
-  /** 一键旋转选中区域（横/竖互换），按类型限制在固定监护区或监测边界内 */
+  /** 一键旋转选中区域（横/竖互换），按类型限制在固定监护区或监测边界内且不允许重合 */
   function rotateSelected() {
     if (selected === undefined || !selZone) return;
     const lim = limitFor(selZone.type);
@@ -247,6 +354,13 @@ export default function MiniRoomCanvas({
     const cy = container.y + selZone.y + selZone.height / 2;
     const rx = snap10(clamp(cx - nw / 2, lim.x, lim.x + lim.width - nw));
     const ry = snap10(clamp(cy - nh / 2, lim.y, lim.y + lim.height - nh));
+    const conflicts = findZoneConflicts(normalizedConfig, { x: rx, y: ry, width: nw, height: nh }, selZone.type, selected);
+    if (conflicts.length > 0) {
+      flashCollision(conflictState(conflicts, "旋转"));
+      return;
+    }
+    clearCollisionFlash();
+    setCollision(null);
     updateZone(selected, { x: rx - container.x, y: ry - container.y, width: nw, height: nh });
   }
 
@@ -258,11 +372,26 @@ export default function MiniRoomCanvas({
     const cm = snap10(clamp(meters * 100, minCm, dim === "width" ? lim.width : lim.height));
     const rx = container.x + selZone.x;
     const ry = container.y + selZone.y;
+    const currConflicts = findZoneConflicts(normalizedConfig, { x: rx, y: ry, width: selZone.width, height: selZone.height }, selZone.type, selected);
     if (dim === "width") {
       const nx = snap10(clamp(rx, lim.x, lim.x + lim.width - cm));
+      const conflicts = findZoneConflicts(normalizedConfig, { x: nx, y: ry, width: cm, height: selZone.height }, selZone.type, selected);
+      if (conflicts.length > 0 && currConflicts.length === 0) {
+        flashCollision(conflictState(conflicts, "调整尺寸"));
+        return;
+      }
+      clearCollisionFlash();
+      setCollision(null);
       updateZone(selected, { x: nx - container.x, width: cm });
     } else {
       const ny = snap10(clamp(ry, lim.y, lim.y + lim.height - cm));
+      const conflicts = findZoneConflicts(normalizedConfig, { x: rx, y: ny, width: selZone.width, height: cm }, selZone.type, selected);
+      if (conflicts.length > 0 && currConflicts.length === 0) {
+        flashCollision(conflictState(conflicts, "调整尺寸"));
+        return;
+      }
+      clearCollisionFlash();
+      setCollision(null);
       updateZone(selected, { y: ny - container.y, height: cm });
     }
   }
@@ -360,10 +489,10 @@ export default function MiniRoomCanvas({
               y={sup.y}
               width={sup.width}
               height={sup.height}
-              fill="rgba(229, 72, 77, 0.05)"
+              fill={collision?.supervision ? "rgba(229, 72, 77, 0.16)" : "rgba(229, 72, 77, 0.05)"}
               stroke="#E5484D"
-              strokeOpacity={0.6}
-              strokeWidth={2.5}
+              strokeOpacity={collision?.supervision ? 1 : 0.6}
+              strokeWidth={collision?.supervision ? 4 : 2.5}
               strokeDasharray="6 5"
               rx={4}
             />
@@ -386,6 +515,7 @@ export default function MiniRoomCanvas({
           const ry = container.y + z.y;
           const color = ZONE_COLOR[z.type] ?? "#5B6078";
           const isSel = selected === idx;
+          const isConflict = collision?.zoneIndices.includes(idx) ?? false;
           const isBed = z.type === 5;
           const isDoor = z.type === 4;
           const label = z.text || ZONE_TYPE[z.type] || `区域 ${idx}`;
@@ -409,10 +539,11 @@ export default function MiniRoomCanvas({
                 width={z.width}
                 height={z.height}
                 rx={isDoor ? 3 : 6}
-                fill={color}
-                fillOpacity={isDoor ? 0.85 : isSel ? 0.32 : 0.2}
-                stroke={color}
-                strokeWidth={isSel ? 3 : 2}
+                fill={isConflict ? "#E5484D" : color}
+                fillOpacity={isConflict ? 0.28 : isDoor ? 0.85 : isSel ? 0.32 : 0.2}
+                stroke={isConflict ? "#E5484D" : color}
+                strokeWidth={isConflict ? 3.5 : isSel ? 3 : 2}
+                strokeDasharray={isConflict ? "7 4" : undefined}
               />
               {/* 监护床画一个枕头示意 */}
               {isBed && (
@@ -535,8 +666,13 @@ export default function MiniRoomCanvas({
         </div>
       )}
 
-      <div className={`setup-canvas-status ${errors.length ? "err" : warns.length ? "warn" : "ok"}`}>
-        {errors.length ? (
+      <div className={`setup-canvas-status ${collision || errors.length ? "err" : warns.length ? "warn" : "ok"}`}>
+        {collision ? (
+          <>
+            <ExclamationCircleFilled />
+            <span>{collision.message}</span>
+          </>
+        ) : errors.length ? (
           <>
             <ExclamationCircleFilled />
             <span>{errors[0]!.text}（请拖动或缩小区域至不重叠且在虚线框内）</span>

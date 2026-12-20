@@ -1017,7 +1017,7 @@ export function QuickSetupTab({
             <div className="m-grid-2" style={{ marginBottom: 8 }}>
               <button
                 type="button"
-                className={`m-tray-tile${workingType === 15 ? " dark" : ""}`}
+                className="m-tray-tile"
                 onClick={() => {
                   const next = workingType === 15 ? 7 : 15;
                   setWorkingType(next);

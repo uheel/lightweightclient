@@ -4,6 +4,7 @@ import {
   containerRect,
   containerSize,
   facingOf,
+  findZoneConflicts,
   mountOf,
   radarInContainer,
   supervisionSize,
@@ -454,35 +455,41 @@ export function switchWorkingType(cfg: QlConfig, nextMode: 7 | 15): QlConfig {
   return enforceFixedSupervision(next);
 }
 
-/** 在当前画布中新增一个区域，自动挑选合适且尽量不重叠的初始位置 */
-export function createZoneForConfig(c: QlConfig, tpl: AddZoneTemplate): QlZone {
-  const o = containerRect(c);
+/**
+ * 在当前画布中尝试新增一个不与现有区域/固定监护区重合的区域（干扰区除外）。
+ * 先按推荐位置尝试，再按 10cm 网格扫描空闲处；若实在放不下则返回 null。
+ */
+export function tryCreateZoneForConfig(c: QlConfig, tpl: AddZoneTemplate): QlZone | null {
   const b = boundRect(c);
-  const sup = fixedSupervisionRect(c);
-  const existing = (c.ranges ?? []).map((z) => ({
-    x: o.x + z.x,
-    y: o.y + z.y,
-    width: z.width,
-    height: z.height,
-    type: z.type,
-  }));
-  const overlapsAny = (r: QlRect, avoidSup: boolean) => {
-    const hit = (a: QlRect, k: QlRect) =>
-      Math.min(a.x + a.width, k.x + k.width) - Math.max(a.x, k.x) > 0 &&
-      Math.min(a.y + a.height, k.y + k.height) - Math.max(a.y, k.y) > 0;
-    if (avoidSup && hit(r, sup)) return true;
-    return existing.some((e) => e.type !== 3 && hit(r, e));
-  };
-
   const index = (c.ranges ?? []).length;
+  const isFree = (r: QlRect) => tpl.type === 3 || findZoneConflicts(c, r, tpl.type).length === 0;
+
   if (tpl.type === 5) {
     const box = bedAllowedRect(c);
     const w = snap10(Math.min(tpl.w, box.width));
     const h = snap10(Math.min(tpl.h, box.height));
-    return makeZone(c, { index, type: 5, text: tpl.text, rx: box.x + (box.width - w) / 2, ry: box.y + (box.height - h) / 2, w, h });
+    const center: QlRect = {
+      x: snap10(clamp(box.x + (box.width - w) / 2, box.x, box.x + box.width - w)),
+      y: snap10(clamp(box.y + (box.height - h) / 2, box.y, box.y + box.height - h)),
+      width: w,
+      height: h,
+    };
+    if (isFree(center)) {
+      return makeZone(c, { index, type: 5, text: tpl.text, rx: center.x, ry: center.y, w, h });
+    }
+    for (let y = box.y; y <= box.y + box.height - h; y += 10) {
+      for (let x = box.x; x <= box.x + box.width - w; x += 10) {
+        const r: QlRect = { x: snap10(x), y: snap10(y), width: w, height: h };
+        if (isFree(r)) {
+          return makeZone(c, { index, type: 5, text: tpl.text, rx: r.x, ry: r.y, w, h });
+        }
+      }
+    }
+    return null;
   }
+
   if (tpl.type === 4) {
-    // 门：优先放在下墙左/中/右、或左/右墙空闲处
+    // 门：优先放在下墙左/中/右、或上/左/右墙空闲处；不命中时沿四面墙逐格扫描
     const w = snap10(Math.min(tpl.w, b.width));
     const h = 20;
     const candidates: QlRect[] = [
@@ -492,13 +499,37 @@ export function createZoneForConfig(c: QlConfig, tpl: AddZoneTemplate): QlZone {
       { x: b.x, y: b.y + b.height - w - 10, width: h, height: w },
       { x: b.x + b.width - h, y: b.y + b.height - w - 10, width: h, height: w },
     ];
-    const picked = candidates.find((r) => !overlapsAny(r, false)) ?? candidates[0]!;
-    return makeZone(c, { index, type: 4, text: tpl.text, rx: picked.x, ry: picked.y, w: picked.width, h: picked.height });
+    for (const r of candidates) {
+      const clamped: QlRect = {
+        x: snap10(clamp(r.x, b.x, b.x + b.width - r.width)),
+        y: snap10(clamp(r.y, b.y, b.y + b.height - r.height)),
+        width: r.width,
+        height: r.height,
+      };
+      if (clamped.width <= b.width && clamped.height <= b.height && isFree(clamped)) {
+        return makeZone(c, { index, type: 4, text: tpl.text, rx: clamped.x, ry: clamped.y, w: clamped.width, h: clamped.height });
+      }
+    }
+    for (let x = b.x; x <= b.x + b.width - w; x += 10) {
+      const bot: QlRect = { x: snap10(x), y: b.y + b.height - h, width: w, height: h };
+      if (isFree(bot)) return makeZone(c, { index, type: 4, text: tpl.text, rx: bot.x, ry: bot.y, w: bot.width, h: bot.height });
+      const top: QlRect = { x: snap10(x), y: b.y, width: w, height: h };
+      if (isFree(top)) return makeZone(c, { index, type: 4, text: tpl.text, rx: top.x, ry: top.y, w: top.width, h: top.height });
+    }
+    const vh = snap10(Math.min(tpl.w, b.height));
+    for (let y = b.y; y <= b.y + b.height - vh; y += 10) {
+      const left: QlRect = { x: b.x, y: snap10(y), width: h, height: vh };
+      if (isFree(left)) return makeZone(c, { index, type: 4, text: tpl.text, rx: left.x, ry: left.y, w: left.width, h: left.height });
+      const right: QlRect = { x: b.x + b.width - h, y: snap10(y), width: h, height: vh };
+      if (isFree(right)) return makeZone(c, { index, type: 4, text: tpl.text, rx: right.x, ry: right.y, w: right.width, h: right.height });
+    }
+    return null;
   }
 
   const w = snap10(Math.min(tpl.w, Math.max(40, b.width - 20)));
   const h = snap10(Math.min(tpl.h, Math.max(40, b.height - 20)));
-  const avoidSup = tpl.type === 2 && c.workingType === 15;
+  if (w > b.width || h > b.height) return null;
+
   // 按角落 → 边缘 → 中心找一个不重叠的空位
   const spots: [number, number][] = [
     [b.x + 10, b.y + b.height - h - 30],
@@ -508,12 +539,37 @@ export function createZoneForConfig(c: QlConfig, tpl: AddZoneTemplate): QlZone {
     [b.x + (b.width - w) / 2, b.y + b.height - h - 30],
     [b.x + (b.width - w) / 2, b.y + (b.height - h) / 2],
   ];
-  const hit = spots.find(([rx, ry]) => {
-    const r = { x: snap10(clamp(rx, b.x, b.x + b.width - w)), y: snap10(clamp(ry, b.y, b.y + b.height - h)), width: w, height: h };
-    return tpl.type === 3 || !overlapsAny(r, avoidSup);
-  });
-  const [rx, ry] = hit ?? spots[0]!;
-  return makeZone(c, { index, type: tpl.type, text: tpl.text, spaceType: tpl.spaceType, rx, ry, w, h });
+  for (const [rx, ry] of spots) {
+    const r: QlRect = { x: snap10(clamp(rx, b.x, b.x + b.width - w)), y: snap10(clamp(ry, b.y, b.y + b.height - h)), width: w, height: h };
+    if (isFree(r)) {
+      return makeZone(c, { index, type: tpl.type, text: tpl.text, spaceType: tpl.spaceType, rx: r.x, ry: r.y, w, h });
+    }
+  }
+  if (tpl.type === 3) {
+    const [rx, ry] = spots[0]!;
+    return makeZone(c, { index, type: tpl.type, text: tpl.text, spaceType: tpl.spaceType, rx, ry, w, h });
+  }
+  // 网格扫描监测边界内所有不重合位置
+  for (let y = b.y; y <= b.y + b.height - h; y += 10) {
+    for (let x = b.x; x <= b.x + b.width - w; x += 10) {
+      const r: QlRect = { x: snap10(x), y: snap10(y), width: w, height: h };
+      if (isFree(r)) {
+        return makeZone(c, { index, type: tpl.type, text: tpl.text, spaceType: tpl.spaceType, rx: r.x, ry: r.y, w, h });
+      }
+    }
+  }
+  return null;
+}
+
+/** 在当前画布中新增一个区域，自动挑选合适且尽量不重叠的初始位置（兼容旧调用） */
+export function createZoneForConfig(c: QlConfig, tpl: AddZoneTemplate): QlZone {
+  const found = tryCreateZoneForConfig(c, tpl);
+  if (found) return found;
+  const b = boundRect(c);
+  const index = (c.ranges ?? []).length;
+  const w = snap10(Math.min(tpl.w, Math.max(40, b.width - 20)));
+  const h = snap10(Math.min(tpl.h, Math.max(40, b.height - 20)));
+  return makeZone(c, { index, type: tpl.type, text: tpl.text, spaceType: tpl.spaceType, rx: b.x + 10, ry: b.y + 10, w, h });
 }
 
 /** 把任意房间里的现有 QlConfig 推断回最接近的场景预设 */

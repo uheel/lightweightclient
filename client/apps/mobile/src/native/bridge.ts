@@ -143,6 +143,17 @@ export function hapticLight() {
   Haptics.impact({ style: ImpactStyle.Light }).catch(() => {});
 }
 
+/** 收到新联动告警时的震动提醒 */
+export function hapticAlert() {
+  if (isNativeMobile()) {
+    Haptics.notification({ type: NotificationType.Warning }).catch(() => {});
+    return;
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    navigator.vibrate([120, 60, 120]);
+  }
+}
+
 /** 角度进入 ±2° 绿圈 / 配置成功时的震动提醒 */
 export function hapticSuccess(force = false) {
   if (!force && !loadInstallerPrefs().hapticOnAngleOk) return;

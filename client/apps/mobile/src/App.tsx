@@ -1,9 +1,13 @@
 ﻿import { useEffect, useState } from "react";
-import { QrCode } from "lucide-react";
+import { BellRing, ChevronRight, QrCode } from "lucide-react";
 import { realtime, session, startRealtime, stopRealtime, type RealtimeState, type Session } from "@radar/core/runtime";
 import type { Radar } from "@radar/setup/api/device";
+import { alertLocationText, isUrgentAlert, type MobileAlert } from "./alerts/api";
+import { useMobileAlerts } from "./alerts/useMobileAlerts";
+import { AlertSheet } from "./components/AlertSheet";
 import { BottomSheet } from "./components/BottomSheet";
 import { ToastProvider } from "./components/Toast";
+import { hapticAlert } from "./native/bridge";
 import { LoginPage } from "./pages/LoginPage";
 import { RoleSelectPage } from "./pages/RoleSelectPage";
 import { loadInstallerPrefs, setRoleMode, setThemeMode, type AppRoleMode, type AppThemeMode } from "./storage/installerPrefs";
@@ -26,8 +30,12 @@ export default function App({ initialSession }: { initialSession: Session | null
   const [pendingDevice, setPendingDevice] = useState<Radar | null>(null);
   const [devicesRefresh, setDevicesRefresh] = useState(0);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [alertSheetOpen, setAlertSheetOpen] = useState(false);
+  const [jumpAlert, setJumpAlert] = useState<MobileAlert | null>(null);
   const [dockVisible, setDockVisible] = useState(true);
   const [pendingScan, setPendingScan] = useState(false);
+
+  const alerts = useMobileAlerts(cur?.orgId, !!(roleMode && cur), () => hapticAlert());
 
   useEffect(() => {
     const offS = session.subscribe((next, reason) => {
@@ -70,7 +78,16 @@ export default function App({ initialSession }: { initialSession: Session | null
     setPendingDevice(null);
     setPendingScan(false);
     setProfileOpen(false);
+    setAlertSheetOpen(false);
+    setJumpAlert(null);
     setDockVisible(true);
+  }
+
+  function handleViewAlertRoom(a: MobileAlert) {
+    setAlertSheetOpen(false);
+    alerts.dismissIncoming();
+    setJumpAlert(a);
+    switchTab("devices");
   }
 
   function switchTab(next: TabKey) {
@@ -109,6 +126,29 @@ export default function App({ initialSession }: { initialSession: Session | null
   return (
     <ToastProvider>
       <div className="m-app" data-role={roleMode}>
+        {/* 任意页面收到新联动告警时的顶部轻量推送条 */}
+        {alerts.incoming && (
+          <button
+            type="button"
+            className={`m-alert-toast${isUrgentAlert(alerts.incoming) ? "" : " warn"}`}
+            onClick={() => {
+              alerts.dismissIncoming();
+              setAlertSheetOpen(true);
+            }}
+          >
+            <span className="m-alert-bar-left">
+              <BellRing size={15} style={{ flexShrink: 0 }} />
+              <span>
+                新告警：{alertLocationText(alerts.incoming)} · {alerts.incoming.alertTypeName}
+              </span>
+            </span>
+            <span className="m-alert-bar-count">
+              查看
+              <ChevronRight size={13} />
+            </span>
+          </button>
+        )}
+
         {tab === "setup" &&
           (isSimple ? (
             <SimpleSetupTab
@@ -149,6 +189,10 @@ export default function App({ initialSession }: { initialSession: Session | null
               orgName={cur.orgName}
               userInitial={userInitial}
               rtState={rt}
+              alerts={alerts}
+              onOpenAlerts={() => setAlertSheetOpen(true)}
+              jumpAlert={jumpAlert}
+              onJumpAlertConsumed={() => setJumpAlert(null)}
               onOpenProfile={() => setProfileOpen(true)}
               onGoSetup={() => switchTab("setup")}
               onReconfigure={(d) => {
@@ -163,6 +207,11 @@ export default function App({ initialSession }: { initialSession: Session | null
               orgName={cur.orgName}
               userInitial={userInitial}
               rtState={rt}
+              alertCount={alerts.pendingTotal}
+              urgentAlertCount={alerts.urgentCount}
+              onOpenAlerts={() => setAlertSheetOpen(true)}
+              jumpAlert={jumpAlert}
+              onJumpAlertConsumed={() => setJumpAlert(null)}
               onOpenProfile={() => setProfileOpen(true)}
               onConfigureDevice={(d) => {
                 setPendingDevice(d);
@@ -225,10 +274,20 @@ export default function App({ initialSession }: { initialSession: Session | null
               if (!next) {
                 setPendingScan(false);
                 setProfileOpen(false);
+                setAlertSheetOpen(false);
+                setJumpAlert(null);
               }
             }}
           />
         </BottomSheet>
+
+        <AlertSheet
+          open={alertSheetOpen}
+          variant={isSimple ? "timeline" : "center"}
+          alerts={alerts}
+          onClose={() => setAlertSheetOpen(false)}
+          onViewRoom={handleViewAlertRoom}
+        />
       </div>
     </ToastProvider>
   );

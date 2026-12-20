@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { scopeOrgTree, type OrgNode } from "@radar/core/runtime";
+import { freshVitals, scopeOrgTree, VITALS_STALE_MS, type OrgNode } from "@radar/core/runtime";
 import { normalizeBtMac, parseRadarQr, SAMPLE_RADAR_QRS } from "../qr";
-import { buildPresetConfig, switchWorkingType, type ScenePresetKey } from "../setup/presets";
+import {
+  ADD_ZONE_TEMPLATES,
+  buildPresetConfig,
+  switchWorkingType,
+  tryCreateZoneForConfig,
+  type ScenePresetKey,
+} from "../setup/presets";
 import { normalizeSlimTimestamp } from "../api/device";
-import { liveToRoom, radarInRoom, validate } from "../rooms/qinglan";
+import {
+  boundRect,
+  containerRect,
+  findZoneConflicts,
+  liveToRoom,
+  radarInRoom,
+  resolveMoveRect,
+  resolveResizeRect,
+  supervisionRect,
+  validate,
+  zoneRect,
+} from "../rooms/qinglan";
 
 describe("parseRadarQr", () => {
   it("parses AIO 6-type JSON QR format", () => {
@@ -246,5 +263,177 @@ describe("scopeOrgTree", () => {
     expect(scopeOrgTree(tree, "unknown-id", false)).toEqual([]);
     expect(scopeOrgTree(tree, "unknown-id", true)).toEqual(tree);
     expect(scopeOrgTree(tree, undefined, false)).toEqual([]);
+  });
+});
+
+describe("zone collision detection", () => {
+  it("allows touching edges and interference zones, blocks positive overlaps", () => {
+    const cfg = buildPresetConfig({
+      preset: "bedroom",
+      roomWidthM: 4.0,
+      roomLongM: 4.0,
+      installType: 1,
+      installDirection: 1,
+      installHeight: 2.2,
+    });
+    const bed = zoneRect(cfg, cfg.ranges![0]!);
+
+    // Touching right edge is allowed
+    const adjacent = { x: bed.x + bed.width, y: bed.y, width: 60, height: 60 };
+    expect(findZoneConflicts(cfg, adjacent, 6)).toEqual([]);
+
+    // Overlapping by 10cm is blocked
+    const overlapping = { x: bed.x + bed.width - 10, y: bed.y, width: 60, height: 60 };
+    const hits = findZoneConflicts(cfg, overlapping, 6);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ kind: "zone", zoneIndex: 0, label: "监护床" });
+
+    // Ignoring self returns no conflict
+    expect(findZoneConflicts(cfg, bed, 5, 0)).toEqual([]);
+
+    // Interference zone (type 3) never collides
+    expect(findZoneConflicts(cfg, bed, 3)).toEqual([]);
+  });
+
+  it("blocks ordinary bed overlapping fixed supervision box in bed-care mode only", () => {
+    const cfg = buildPresetConfig({
+      preset: "bedroom",
+      roomWidthM: 4.0,
+      roomLongM: 4.0,
+      installType: 1,
+      installDirection: 1,
+      installHeight: 2.2,
+    });
+    const sup = supervisionRect(cfg);
+    const probe = { x: sup.x, y: sup.y, width: 50, height: 50 };
+    const hitsCare = findZoneConflicts(cfg, probe, 2);
+    expect(hitsCare.some((h) => h.kind === "supervision")).toBe(true);
+
+    const fallCfg = switchWorkingType(cfg, 7);
+    const hitsFall = findZoneConflicts(fallCfg, probe, 2);
+    expect(hitsFall.some((h) => h.kind === "supervision")).toBe(false);
+  });
+
+  it("slides flush to obstacle boundary during move and resize", () => {
+    const cfg = buildPresetConfig({
+      preset: "bedroom",
+      roomWidthM: 4.0,
+      roomLongM: 4.0,
+      installType: 1,
+      installDirection: 1,
+      installHeight: 2.2,
+    });
+    const o = containerRect(cfg);
+    const bed = zoneRect(cfg, cfg.ranges![0]!);
+    const furnitureStart = { x: bed.x + bed.width + 40, y: bed.y + 10, width: 60, height: 60 };
+    const withFurniture = {
+      ...cfg,
+      ranges: [
+        ...cfg.ranges!,
+        {
+          id: "furn1",
+          index: 2,
+          type: 7,
+          text: "家具",
+          x: furnitureStart.x - o.x,
+          y: furnitureStart.y - o.y,
+          width: furnitureStart.width,
+          height: furnitureStart.height,
+        },
+      ],
+    };
+
+    // Drag left straight into the bed and slightly down: X stops flush against bed.x + bed.width, Y slides freely
+    const moved = resolveMoveRect(withFurniture, 2, 7, furnitureStart, {
+      ...furnitureStart,
+      x: bed.x + 20,
+      y: bed.y + 40,
+    });
+    expect(moved.conflicts.length).toBeGreaterThan(0);
+    expect(moved.rect.x).toBe(bed.x + bed.width);
+    expect(moved.rect.y).toBe(bed.y + 40);
+
+    // Resize left edge toward bed: stops flush against bed.x + bed.width
+    const resized = resolveResizeRect(withFurniture, 2, 7, furnitureStart, {
+      x: bed.x + 20,
+      y: furnitureStart.y,
+      width: furnitureStart.x + furnitureStart.width - (bed.x + 20),
+      height: furnitureStart.height,
+    });
+    expect(resized.conflicts.length).toBeGreaterThan(0);
+    expect(resized.rect.x).toBe(bed.x + bed.width);
+    expect(resized.rect.x + resized.rect.width).toBe(furnitureStart.x + furnitureStart.width);
+  });
+
+  it("blocks door orientation flip when target wall overlaps an existing zone", () => {
+    const cfg = buildPresetConfig({
+      preset: "bedroom",
+      roomWidthM: 4.0,
+      roomLongM: 4.0,
+      installType: 1,
+      installDirection: 1,
+      installHeight: 2.2,
+    });
+    const door = zoneRect(cfg, cfg.ranges![1]!);
+    const bed = zoneRect(cfg, cfg.ranges![0]!);
+    const flippedTarget = { x: bed.x, y: bed.y, width: door.height, height: door.width };
+    const resolved = resolveMoveRect(cfg, 1, 4, door, flippedTarget);
+    expect(resolved.conflicts.length).toBeGreaterThan(0);
+    expect(resolved.rect).toEqual(door);
+  });
+
+  it("returns null from tryCreateZoneForConfig when no non-overlapping space exists", () => {
+    const cfg = buildPresetConfig({
+      preset: "bathroom",
+      roomWidthM: 2.0,
+      roomLongM: 2.0,
+      installType: 0,
+      installDirection: 1,
+      installHeight: 2.5,
+      workingType: 7,
+    });
+    const o = containerRect(cfg);
+    const b = boundRect(cfg);
+    const fullCfg = {
+      ...cfg,
+      ranges: [
+        { id: "fill", index: 0, type: 7, text: "占满", x: b.x - o.x, y: b.y - o.y, width: b.width, height: b.height },
+      ],
+    };
+    const furnitureTpl = ADD_ZONE_TEMPLATES.find((t) => t.key === "furniture")!;
+    const interfereTpl = ADD_ZONE_TEMPLATES.find((t) => t.key === "interfere")!;
+    expect(tryCreateZoneForConfig(fullCfg, furnitureTpl)).toBeNull();
+    expect(tryCreateZoneForConfig(fullCfg, interfereTpl)).not.toBeNull();
+  });
+});
+
+describe("freshVitals", () => {
+  const t0 = 1_700_000_000_000;
+
+  it("returns active vitals when fresh and positive", () => {
+    expect(
+      freshVitals({ online: true, presence: 1, heartRate: 64, respiratoryRate: 16, vitalsAt: t0 - 5_000, updatedAt: t0 }, t0),
+    ).toEqual({ heartRate: 64, respiratoryRate: 16, active: true });
+  });
+
+  it("clears vitals when offline, zeroed, or stale beyond VITALS_STALE_MS", () => {
+    expect(
+      freshVitals({ online: false, heartRate: 64, respiratoryRate: 16, vitalsAt: t0, updatedAt: t0 }, t0),
+    ).toEqual({ active: false });
+    expect(
+      freshVitals({ online: true, heartRate: 0, respiratoryRate: 0, vitalsAt: t0, updatedAt: t0 }, t0),
+    ).toEqual({ active: false });
+    expect(
+      freshVitals({ online: true, presence: 1, heartRate: 62, respiratoryRate: 17, vitalsAt: t0 - VITALS_STALE_MS - 1, updatedAt: t0 }, t0),
+    ).toEqual({ active: false });
+  });
+
+  it("clears vitals faster (15s) when room is reported empty", () => {
+    expect(
+      freshVitals({ online: true, presence: 0, heartRate: 62, respiratoryRate: 17, vitalsAt: t0 - 10_000, updatedAt: t0 }, t0),
+    ).toEqual({ heartRate: 62, respiratoryRate: 17, active: true });
+    expect(
+      freshVitals({ online: true, presence: 0, heartRate: 62, respiratoryRate: 17, vitalsAt: t0 - 16_000, updatedAt: t0 }, t0),
+    ).toEqual({ active: false });
   });
 });

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Compass, Eye, Heart, RefreshCw, Settings2, Wind } from "lucide-react";
-import { ALARM_POSTURES, BED_POSTURES, POSTURE, type RealtimeState } from "@radar/core/runtime";
+import { BellRing, ChevronRight, Compass, Eye, Heart, RefreshCw, Settings2, Wind } from "lucide-react";
+import { ALARM_POSTURES, BED_POSTURES, freshVitals, POSTURE, type RealtimeState } from "@radar/core/runtime";
 import { getRadars, type Radar } from "@radar/setup/api/device";
 import { getRoomDesign, radarElements, roomSize, type Room } from "@radar/setup/api/room";
 import { getSpaces } from "@radar/setup/api/space";
 import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
 import { mountOf, type QlConfig } from "@radar/setup/rooms/qinglan";
+import { alertLocationText, alertShortTime, isUrgentAlert, type MobileAlert } from "../alerts/api";
+import type { MobileAlertsState } from "../alerts/useMobileAlerts";
 import { BottomSheet } from "../components/BottomSheet";
 import { LiveVerifyCanvas } from "../components/LiveVerifyCanvas";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
@@ -18,6 +20,10 @@ export function SimpleRoomsTab({
   orgName,
   userInitial,
   rtState,
+  alerts,
+  onOpenAlerts,
+  jumpAlert,
+  onJumpAlertConsumed,
   onOpenProfile,
   onGoSetup,
   onReconfigure,
@@ -27,6 +33,10 @@ export function SimpleRoomsTab({
   orgName: string;
   userInitial: string;
   rtState: RealtimeState;
+  alerts: MobileAlertsState;
+  onOpenAlerts: () => void;
+  jumpAlert?: MobileAlert | null;
+  onJumpAlertConsumed?: () => void;
   onOpenProfile: () => void;
   onGoSetup: () => void;
   onReconfigure: (d: Radar) => void;
@@ -44,6 +54,12 @@ export function SimpleRoomsTab({
 
   const sns = useMemo(() => radars.slice(0, 40).map((d) => d.sn), [radars]);
   const liveMap = useLiveMap(sns);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 5000);
+    return () => window.clearInterval(t);
+  }, []);
 
   async function load() {
     setLoading(true);
@@ -66,10 +82,28 @@ export function SimpleRoomsTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orgId, refreshKey]);
 
+  // 从告警抽屉点击「查看点位」时，自动定位对应房间并打开实时点位图
+  useEffect(() => {
+    if (!jumpAlert || !radars.length) return;
+    const hit =
+      (jumpAlert.roomId && radars.find((r) => r.roomId === jumpAlert.roomId)) ||
+      (jumpAlert.roomName && radars.find((r) => r.roomName === jumpAlert.roomName)) ||
+      (jumpAlert.roomName && radars.find((r) => r.roomName?.includes(jumpAlert.roomName!) || r.deviceName?.includes(jumpAlert.roomName!)));
+    onJumpAlertConsumed?.();
+    if (hit) {
+      setActiveId(hit.id);
+      void openRoom(hit, "live");
+    } else {
+      toast(`未找到「${alertLocationText(jumpAlert)}」对应的在线雷达`, "info");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpAlert, radars]);
+
   const items = useMemo(() => {
     const mapped = radars.map((d) => {
       const live = liveMap[d.sn];
       const online = live?.online ?? d.isOnline;
+      const vitals = online ? freshVitals(live, now) : { active: false };
       const isAlarm = live?.posture !== undefined && ALARM_POSTURES.has(live.posture);
       const isBed = live?.posture !== undefined && BED_POSTURES.has(live.posture);
       let badgeText = "守护中";
@@ -91,7 +125,7 @@ export function SimpleRoomsTab({
         badgeText = "在床安睡";
         badgeCls = "bed";
         summary =
-          live?.heartRate || live?.respiratoryRate
+          vitals.heartRate || vitals.respiratoryRate
             ? "呼吸与心率稳定在床上，一切安稳"
             : "当前正在床上休息，状态平稳";
         priority = 1;
@@ -106,10 +140,10 @@ export function SimpleRoomsTab({
         summary = "设备在线，当前房间无人";
         priority = 4;
       }
-      return { d, live, online, isAlarm, badgeText, badgeCls, summary, priority };
+      return { d, live, vitals, online, isAlarm, badgeText, badgeCls, summary, priority };
     });
     return mapped.sort((a, b) => a.priority - b.priority);
-  }, [radars, liveMap]);
+  }, [radars, liveMap, now]);
 
   useEffect(() => {
     if (!items.length) {
@@ -144,6 +178,12 @@ export function SimpleRoomsTab({
 
   const onlineCnt = items.filter((x) => x.online).length;
   const alarmCnt = items.filter((x) => x.isAlarm).length;
+  const topAlert = alerts.pending.find(isUrgentAlert) ?? alerts.pending[0];
+  const topAlertUrgent = topAlert ? isUrgentAlert(topAlert) : false;
+  const alertRoomNames = useMemo(
+    () => new Set(alerts.pending.filter(isUrgentAlert).map((a) => a.roomName).filter(Boolean) as string[]),
+    [alerts.pending],
+  );
   const focus = items.find((x) => x.d.id === activeId) ?? items[0];
   const rtOk = rtState === "connected";
 
@@ -169,11 +209,15 @@ export function SimpleRoomsTab({
 
       {/* 自然语言守护头条 */}
       <h1 className="m-ed-headline">
-        {alarmCnt > 0 ? (
+        {alarmCnt > 0 || alerts.urgentCount > 0 ? (
           <>
             需要立即关注，
             <br />
-            <span className="alarm">{alarmCnt} 间房有异常提醒。</span>
+            <span className="alarm">
+              {alerts.urgentCount > 0
+                ? `${alerts.urgentCount} 条紧急提醒。`
+                : `${alarmCnt} 间房有异常提醒。`}
+            </span>
           </>
         ) : onlineCnt > 0 ? (
           <>
@@ -212,16 +256,17 @@ export function SimpleRoomsTab({
             <div className="m-ed-pills" role="tablist">
               {items.map((item) => {
                 const label = item.d.roomName || item.d.deviceName || `尾号${item.d.sn.slice(-4)}`;
+                const hasUrgentAlert = !!(item.d.roomName && alertRoomNames.has(item.d.roomName));
                 return (
                   <button
                     key={item.d.id}
                     type="button"
                     role="tab"
                     aria-selected={focus.d.id === item.d.id}
-                    className={`m-ed-pill${focus.d.id === item.d.id ? " active" : ""}${item.isAlarm ? " alarm" : ""}`}
+                    className={`m-ed-pill${focus.d.id === item.d.id ? " active" : ""}${item.isAlarm || hasUrgentAlert ? " alarm" : ""}`}
                     onClick={() => setActiveId(item.d.id)}
                   >
-                    {item.isAlarm && <i />}
+                    {(item.isAlarm || hasUrgentAlert) && <i />}
                     {label}
                   </button>
                 );
@@ -244,7 +289,7 @@ export function SimpleRoomsTab({
                   <Heart size={12} /> 心率
                 </span>
                 <div className="m-ed-vital-val">
-                  <b className="m-ed-vital-num">{focus.live?.heartRate ?? "—"}</b>
+                  <b className="m-ed-vital-num">{focus.vitals.heartRate ?? "—"}</b>
                   <small>bpm</small>
                 </div>
               </div>
@@ -253,7 +298,7 @@ export function SimpleRoomsTab({
                   <Wind size={12} /> 呼吸
                 </span>
                 <div className="m-ed-vital-val">
-                  <b className="m-ed-vital-num">{focus.live?.respiratoryRate ?? "—"}</b>
+                  <b className="m-ed-vital-num">{focus.vitals.respiratoryRate ?? "—"}</b>
                   <small>rpm</small>
                 </div>
               </div>
@@ -268,6 +313,41 @@ export function SimpleRoomsTab({
               </button>
             </div>
           </article>
+
+          {/* 方案 A：底部轻提醒条（点击打开方案 D 动态时间线抽屉） */}
+          {topAlert ? (
+            <button
+              type="button"
+              className={`m-alert-bar${topAlertUrgent ? "" : " warn"}`}
+              onClick={onOpenAlerts}
+            >
+              <span className="m-alert-bar-left">
+                <BellRing size={14} style={{ flexShrink: 0 }} />
+                <span>
+                  {alertLocationText(topAlert)} · {topAlert.alertTypeName}（{alertShortTime(topAlert.createdAt)}）
+                </span>
+              </span>
+              <span className="m-alert-bar-count">
+                {alerts.pendingTotal > 1 ? `共 ${alerts.pendingTotal} 条` : "查看"}
+                <ChevronRight size={13} />
+              </span>
+            </button>
+          ) : alerts.loaded && alerts.recent.length > 0 ? (
+            <button
+              type="button"
+              className="m-alert-bar calm"
+              onClick={onOpenAlerts}
+            >
+              <span className="m-alert-bar-left">
+                <BellRing size={14} style={{ flexShrink: 0 }} />
+                <span>暂无待处理告警 · 查看近期守护动态</span>
+              </span>
+              <span className="m-alert-bar-count">
+                {alerts.recent.length} 条
+                <ChevronRight size={13} />
+              </span>
+            </button>
+          ) : null}
 
           {/* 其余房间极简细线总览 */}
           {items.length > 1 && (
@@ -285,10 +365,10 @@ export function SimpleRoomsTab({
                     <div>
                       <b>{item.d.roomName || item.d.deviceName || "未命名房间"}</b>
                       <small>
-                        {item.live?.heartRate ? `心率 ${item.live.heartRate}` : ""}
-                        {item.live?.heartRate && item.live?.respiratoryRate ? " · " : ""}
-                        {item.live?.respiratoryRate ? `呼吸 ${item.live.respiratoryRate}` : ""}
-                        {!item.live?.heartRate && !item.live?.respiratoryRate ? (item.online ? "在线" : "未连网") : ""}
+                        {item.vitals.heartRate ? `心率 ${item.vitals.heartRate}` : ""}
+                        {item.vitals.heartRate && item.vitals.respiratoryRate ? " · " : ""}
+                        {item.vitals.respiratoryRate ? `呼吸 ${item.vitals.respiratoryRate}` : ""}
+                        {!item.vitals.heartRate && !item.vitals.respiratoryRate ? (item.online ? "在线" : "未连网") : ""}
                       </small>
                     </div>
                   </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Compass, Eye, RefreshCw, Search, Send, SlidersHorizontal } from "lucide-react";
-import { ALARM_POSTURES, BED_POSTURES, POSTURE, type RealtimeState } from "@radar/core/runtime";
+import { Bell, Compass, Eye, RefreshCw, Search, Send, SlidersHorizontal } from "lucide-react";
+import { ALARM_POSTURES, BED_POSTURES, freshVitals, POSTURE, type RealtimeState } from "@radar/core/runtime";
 import { getRadars, type Radar } from "@radar/setup/api/device";
 import { getRoomDesign, radarElements, roomSize, type Room } from "@radar/setup/api/room";
 import { getSpaces } from "@radar/setup/api/space";
@@ -8,6 +8,7 @@ import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
 import { mountOf, type QlConfig } from "@radar/setup/rooms/qinglan";
 import { reissueRadarConfig } from "@radar/setup/setup/engine";
+import { alertLocationText, type MobileAlert } from "../alerts/api";
 import { BottomSheet } from "../components/BottomSheet";
 import { LiveVerifyCanvas } from "../components/LiveVerifyCanvas";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
@@ -27,6 +28,11 @@ export function DevicesTab({
   orgName,
   userInitial,
   rtState,
+  alertCount,
+  urgentAlertCount,
+  onOpenAlerts,
+  jumpAlert,
+  onJumpAlertConsumed,
   onOpenProfile,
   onConfigureDevice,
 }: {
@@ -35,6 +41,11 @@ export function DevicesTab({
   orgName: string;
   userInitial: string;
   rtState: RealtimeState;
+  alertCount: number;
+  urgentAlertCount: number;
+  onOpenAlerts: () => void;
+  jumpAlert?: MobileAlert | null;
+  onJumpAlertConsumed?: () => void;
   onOpenProfile: () => void;
   onConfigureDevice: (d: Radar) => void;
 }) {
@@ -53,6 +64,12 @@ export function DevicesTab({
 
   const sns = useMemo(() => radars.slice(0, 40).map((d) => d.sn), [radars]);
   const liveMap = useLiveMap(sns);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 5000);
+    return () => window.clearInterval(t);
+  }, []);
 
   async function load() {
     setLoading(true);
@@ -84,10 +101,27 @@ export function DevicesTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orgId, refreshKey]);
 
+  // 从告警中心点击「查看点位」时，自动定位对应设备并打开实时点位图
+  useEffect(() => {
+    if (!jumpAlert || !radars.length) return;
+    const hit =
+      (jumpAlert.roomId && radars.find((r) => r.roomId === jumpAlert.roomId)) ||
+      (jumpAlert.roomName && radars.find((r) => r.roomName === jumpAlert.roomName)) ||
+      (jumpAlert.roomName && radars.find((r) => r.roomName?.includes(jumpAlert.roomName!) || r.deviceName?.includes(jumpAlert.roomName!)));
+    onJumpAlertConsumed?.();
+    if (hit) {
+      void openDevice(hit, "live");
+    } else {
+      toast(`未找到「${alertLocationText(jumpAlert)}」对应的在线雷达`, "info");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpAlert, radars]);
+
   const enriched = useMemo(() => {
     return radars.map((d) => {
       const live = liveMap[d.sn];
       const online = live?.online ?? d.isOnline;
+      const vitals = online ? freshVitals(live, now) : { active: false };
       const isAlarm = live?.posture !== undefined && ALARM_POSTURES.has(live.posture);
       const isBed = live?.posture !== undefined && BED_POSTURES.has(live.posture);
       const isActive = isAlarm || isBed || live?.presence === 1;
@@ -115,9 +149,9 @@ export function DevicesTab({
                   ? "无人"
                   : "在线";
       const priority = isAlarm ? 0 : isBed ? 1 : live?.presence === 1 ? 2 : online ? (live?.presence === 0 ? 4 : 3) : 5;
-      return { ...d, live, liveOnline: online, isAlarm, isBed, isActive, postureText, stateCls, priority };
+      return { ...d, live, vitals, liveOnline: online, isAlarm, isBed, isActive, postureText, stateCls, priority };
     });
-  }, [radars, liveMap]);
+  }, [radars, liveMap, now]);
 
   const counts = useMemo(
     () => ({
@@ -154,9 +188,9 @@ export function DevicesTab({
     return set;
   }, [visible]);
 
-  async function openDevice(d: RadarRow) {
+  async function openDevice(d: RadarRow, initialMode: "menu" | "angle" | "live" = "menu") {
     setSelected(d);
-    setSheetMode("menu");
+    setSheetMode(initialMode);
     setSelectedCfg(undefined);
     if (d.roomId) {
       try {
@@ -227,6 +261,17 @@ export function DevicesTab({
           </span>
         </div>
         <div className="m-row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className={`m-bell-btn${urgentAlertCount > 0 ? " has-alarm" : ""}`}
+            onClick={onOpenAlerts}
+            aria-label={`告警中心，${alertCount} 条待处理`}
+          >
+            <Bell size={15} />
+            {alertCount > 0 && (
+              <span className="m-bell-badge">{alertCount > 99 ? "99+" : alertCount}</span>
+            )}
+          </button>
           <button type="button" className="m-round-icon-btn" onClick={() => void load()} aria-label="刷新">
             <RefreshCw size={15} className={loading ? "spin" : undefined} />
           </button>
@@ -305,11 +350,11 @@ export function DevicesTab({
                   <div className="m-bento-hero-metrics">
                     <div>
                       <small>心率 BPM</small>
-                      <b className="mono">{d.live?.heartRate ?? "—"}</b>
+                      <b className="mono">{d.vitals.heartRate ?? "—"}</b>
                     </div>
                     <div>
                       <small>呼吸 RPM</small>
-                      <b className="mono">{d.live?.respiratoryRate ?? "—"}</b>
+                      <b className="mono">{d.vitals.respiratoryRate ?? "—"}</b>
                     </div>
                     <div style={{ marginLeft: "auto", textAlign: "right" }}>
                       <small>操作</small>

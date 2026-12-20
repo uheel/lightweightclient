@@ -298,10 +298,130 @@ export interface Issue {
 
 const zoneName = (z: QlZone & { index: number }) => `区域 ${z.index}（${z.text || ZONE_TYPE[z.type] || `类型 ${z.type}`}）`;
 
-function overlaps(a: QlRect, b: QlRect) {
+/** 两个矩形是否发生正面积重合（仅贴边不算重合） */
+export function rectsOverlap(a: QlRect, b: QlRect): boolean {
   return Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0 && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 0;
 }
+const overlaps = rectsOverlap;
 const inside = (a: QlRect, b: QlRect) => a.x >= b.x && a.y >= b.y && a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
+
+export interface ZoneConflict {
+  /** 冲突对象类型：zone 为已有区域，supervision 为固定监护区 */
+  kind: "zone" | "supervision";
+  /** 冲突区域索引（kind === "zone" 时） */
+  zoneIndex?: number;
+  /** 供界面提示的名称 */
+  label: string;
+}
+
+/**
+ * 检测房间坐标矩形 candidate（区域类型 type）是否与现有区域或固定监护区重合。
+ * ignoreIndex 用于编辑/拖动已有区域时跳过自身。
+ * 规则与 validate() 保持一致：干扰区（type === 3）不参与碰撞检测；床位监护模式下普通床（type === 2）不能与固定监护区重合。
+ */
+export function findZoneConflicts(c: QlConfig, candidate: QlRect, type: number, ignoreIndex?: number): ZoneConflict[] {
+  if (type === 3) return [];
+  const out: ZoneConflict[] = [];
+  if (modeOf(c) === BED_CARE && type === 2 && rectsOverlap(candidate, supervisionRect(c))) {
+    out.push({ kind: "supervision", label: "固定监护区" });
+  }
+  const zones = zonesOf(c);
+  for (let i = 0; i < zones.length; i++) {
+    if (i === ignoreIndex) continue;
+    const z = zones[i]!;
+    if (z.type === 3) continue;
+    if (rectsOverlap(candidate, zoneRect(c, z))) {
+      out.push({ kind: "zone", zoneIndex: i, label: z.text || ZONE_TYPE[z.type] || `区域 ${i}` });
+    }
+  }
+  return out;
+}
+
+function stepTowards(from: number, to: number, test: (v: number) => boolean): number {
+  if (from === to) return from;
+  const dir = to > from ? 1 : -1;
+  let best = from;
+  let v = from;
+  while (v !== to) {
+    const next = dir > 0 ? Math.min(to, v + 10) : Math.max(to, v - 10);
+    if (!test(next)) break;
+    best = next;
+    v = next;
+  }
+  return best;
+}
+
+/** 拖动区域时解析不重合的最终位置，碰撞时沿着边界顺滑贴边停住 */
+export function resolveMoveRect(
+  c: QlConfig,
+  idx: number,
+  type: number,
+  current: QlRect,
+  target: QlRect,
+): { rect: QlRect; conflicts: ZoneConflict[] } {
+  const direct = findZoneConflicts(c, target, type, idx);
+  if (direct.length === 0) return { rect: target, conflicts: [] };
+
+  // 门的横竖尺寸发生切换（跨墙吸附）且目标位置冲突时，保持原位
+  if (current.width !== target.width || current.height !== target.height) {
+    return { rect: current, conflicts: direct };
+  }
+
+  const nextX = stepTowards(
+    current.x,
+    target.x,
+    (x) => findZoneConflicts(c, { x, y: current.y, width: target.width, height: target.height }, type, idx).length === 0,
+  );
+  const nextY = stepTowards(
+    current.y,
+    target.y,
+    (y) => findZoneConflicts(c, { x: nextX, y, width: target.width, height: target.height }, type, idx).length === 0,
+  );
+  return {
+    rect: { x: nextX, y: nextY, width: target.width, height: target.height },
+    conflicts: direct,
+  };
+}
+
+/** 缩放区域时解析不重合的最终矩形，碰撞时在对应边缘贴边停住 */
+export function resolveResizeRect(
+  c: QlConfig,
+  idx: number,
+  type: number,
+  current: QlRect,
+  target: QlRect,
+): { rect: QlRect; conflicts: ZoneConflict[] } {
+  const direct = findZoneConflicts(c, target, type, idx);
+  if (direct.length === 0) return { rect: target, conflicts: [] };
+
+  let x0 = current.x;
+  let y0 = current.y;
+  let x1 = current.x + current.width;
+  let y1 = current.y + current.height;
+
+  const tx0 = target.x;
+  const ty0 = target.y;
+  const tx1 = target.x + target.width;
+  const ty1 = target.y + target.height;
+
+  if (tx0 !== x0) {
+    x0 = stepTowards(x0, tx0, (nx) => nx < x1 && findZoneConflicts(c, { x: nx, y: y0, width: x1 - nx, height: y1 - y0 }, type, idx).length === 0);
+  }
+  if (tx1 !== x1) {
+    x1 = stepTowards(x1, tx1, (nx) => nx > x0 && findZoneConflicts(c, { x: x0, y: y0, width: nx - x0, height: y1 - y0 }, type, idx).length === 0);
+  }
+  if (ty0 !== y0) {
+    y0 = stepTowards(y0, ty0, (ny) => ny < y1 && findZoneConflicts(c, { x: x0, y: ny, width: x1 - x0, height: y1 - ny }, type, idx).length === 0);
+  }
+  if (ty1 !== y1) {
+    y1 = stepTowards(y1, ty1, (ny) => ny > y0 && findZoneConflicts(c, { x: x0, y: y0, width: x1 - x0, height: ny - y0 }, type, idx).length === 0);
+  }
+
+  return {
+    rect: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
+    conflicts: direct,
+  };
+}
 
 /**
  * 平台网页端和后端校验规则的并集（后端还查重叠、前端还查边界），外加平台不查但设备会出问题的几条。
