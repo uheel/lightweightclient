@@ -13,4 +13,6 @@ export * from "./rooms/installArea";
 export * from "./rooms/check";
 export * from "./rooms/radarSlot";
 export * from "./rooms/syncLayout";
+export * from "./scenes/catalog";
+export * from "./scenes/synthesizer";
 export * from "./scenes/plan";

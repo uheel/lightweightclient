@@ -28,8 +28,6 @@ import {
   fillVoiceIds,
   getDeviceScenes,
   getSceneIssueStatus,
-  getSceneTemplates,
-  getTemplateScene,
   mergeDeviceScenes,
   readDeviceScenes,
   saveDeviceScenes,
@@ -42,7 +40,8 @@ import { ZONE_TYPES } from "../rooms/check";
 import { type InstallArea, withArea } from "../rooms/installArea";
 import { radarInRoom, toDeviceArrays, zonesOf, type QlConfig } from "../rooms/qinglan";
 import { findRadar, mapRadars, newId } from "../rooms/radarSlot";
-import { leaveDelayOk, maxMinutes, pickTemplates, toggleScene, tplKey } from "../scenes/plan";
+import { leaveDelayOk, maxMinutes, upsertScene } from "../scenes/plan";
+import { adaptSceneToDevice, isRecipeSupported, synthesizeRecipe } from "../scenes/synthesizer";
 import { enforceFixedSupervision, type AlarmPresetItem, type ScenePresetKey } from "./presets";
 
 /**
@@ -71,6 +70,8 @@ export interface AlarmSelection {
   enabled: boolean;
   /** 离床延迟或久坐时长（分钟） */
   minutes?: number;
+  /** 可选生效时段（如 "22:00-06:00"，仅立即/条件模式生效） */
+  timeRange?: string;
   /** 告警时联动呼叫管理主机/紧急号码 */
   callMaster?: boolean;
 }
@@ -119,6 +120,9 @@ export interface SetupPlanInput {
 
   /** 告警套餐 */
   alarms: AlarmSelection[];
+
+  /** 额外附加的自定义告警场景（无需模板，直接随向导一起下发） */
+  customScenes?: Scene[];
 
   /** 紧急呼叫 / 13 型语音留言 */
   call: CallSetupConfig;
@@ -666,23 +670,22 @@ export async function runAutoSetup(
     }
   }
 
-  // 5. 自动启用并下发告警场景
+  // 5. 自动合成并下发告警场景（不依赖平台模板）
   const enabledAlarms = input.alarms.filter((a) => a.enabled);
+  const extraCustom = input.customScenes ?? [];
+  const totalAlarms = enabledAlarms.length + extraCustom.length;
   const enabledScenesForTts: Scene[] = [];
-  if (!enabledAlarms.length) {
+  if (!totalAlarms) {
     update("scenes", { status: "skip", detail: "未选择需要启用的告警" });
   } else if (!input.online) {
-    update("scenes", { status: "warn", detail: `已选 ${enabledAlarms.length} 项告警，设备当前离线无法下发，上线后可点重试或在「告警配置」启用` });
+    update("scenes", { status: "warn", detail: `已选 ${totalAlarms} 项告警，设备当前离线无法下发，上线后可点重试或在「告警配置」启用` });
   } else {
-    update("scenes", { status: "running", detail: "正在读取模板并生成告警场景…" });
+    update("scenes", { status: "running", detail: "正在按设备型号自动合成告警规则…" });
     try {
       // 刚下发完安装区域后给雷达固件短暂缓冲，避免 13 型立刻收到场景命令时正忙
       if (propsIssued) await sleep(1500);
 
-      const [templates, platformScenes] = await Promise.all([
-        getSceneTemplates(),
-        getDeviceScenes(deviceId).catch(() => [] as Scene[]),
-      ]);
+      const platformScenes = await getDeviceScenes(deviceId).catch(() => [] as Scene[]);
       // 已有设备且刚下发畅通时，快速尝试读回设备上已有场景合并（6 秒超时，避免无谓卡顿）
       const deviceScenes =
         input.deviceMode === "existing" && (propsIssued || !hasZones)
@@ -694,7 +697,6 @@ export async function runAutoSetup(
         list = list.filter((s) => s.conditionType !== "timeout" && s.conditionType !== "expression");
       }
 
-      const tplMap = pickTemplates(templates);
       const zones = normalizedQl ? zonesOf(normalizedQl) : [];
       const callable = await supportsCall(input.deviceType).catch(() => false);
       const canDial = callable && (input.call.mode === "master" || input.call.mode === "phone");
@@ -703,20 +705,14 @@ export async function runAutoSetup(
       const skipped: string[] = [];
 
       for (const sel of enabledAlarms) {
-        const matched = sel.item.names
-          .map((n) => ({ name: n, tpl: tplMap.get(tplKey(input.deviceType, n)) }))
-          .find((x) => x.tpl);
-        if (!matched?.tpl) {
-          skipped.push(`${sel.item.label}（该型号无模板）`);
-          continue;
-        }
-        const tplScene = await getTemplateScene(matched.tpl.id);
-        if (!tplScene) {
-          skipped.push(`${sel.item.label}（模板定义为空）`);
+        const recipeId = sel.item.recipeId || sel.item.label;
+        if (!isRecipeSupported(recipeId, input.deviceType)) {
+          skipped.push(`${sel.item.label}（该型号不支持）`);
           continue;
         }
         let areaIdx: number | undefined;
-        if (sel.item.area) {
+        const needsArea = sel.item.area && input.deviceType !== 12 && input.deviceType !== 16 && input.deviceType !== 2;
+        if (needsArea && sel.item.area) {
           if (sel.item.area.kind === "bed") {
             areaIdx = zones.find((z) => z.type === 5)?.index;
           } else {
@@ -728,39 +724,45 @@ export async function runAutoSetup(
             continue;
           }
         }
-        let duration: number | undefined;
-        let mode: "stay" | "leave" | undefined;
+        let minutes: number | undefined;
         if (sel.item.leaveDelay !== undefined) {
-          if (sel.minutes && sel.minutes > 0 && leaveDelayOk(input.deviceType)) {
-            duration = sel.minutes;
-            mode = "leave";
+          if (sel.minutes && sel.minutes > 0 && (leaveDelayOk(input.deviceType) || input.deviceType === 12 || input.deviceType === 16)) {
+            minutes = sel.minutes;
           }
         } else if (sel.item.duration !== undefined && sel.minutes && sel.minutes > 0) {
-          duration = Math.min(sel.minutes, maxMinutes(input.deviceType));
-          mode = "stay";
+          minutes = Math.min(sel.minutes, maxMinutes(input.deviceType));
         }
 
         const wantCall = canDial && !!sel.callMaster;
         try {
-          list = toggleScene(list, sel.item.names, {
-            name: matched.name,
-            scene: tplScene,
-            area: areaIdx,
-            duration,
-            mode,
-            deviceType: input.deviceType,
-            callMaster: wantCall ? true : undefined,
+          const synthesized = synthesizeRecipe(recipeId, input.deviceType, {
+            sceneName: sel.item.label,
+            areaIndex: areaIdx,
+            minutes,
+            timeRange: sel.timeRange ?? sel.item.timeRange,
+            callMaster: wantCall,
           });
+          list = upsertScene(list, synthesized, sel.item.names);
           applied.push(sel.item.label);
-          const added = list.find((s) => s.sceneName === matched.name);
-          if (added) enabledScenesForTts.push(added);
+          enabledScenesForTts.push(synthesized);
         } catch (e) {
           skipped.push(`${sel.item.label}（${errText(e)}）`);
         }
       }
 
+      for (const custom of extraCustom) {
+        try {
+          const adapted = adaptSceneToDevice(custom, input.deviceType);
+          list = upsertScene(list, adapted);
+          applied.push(adapted.sceneName);
+          enabledScenesForTts.push(adapted);
+        } catch (e) {
+          skipped.push(`${custom.sceneName}（${errText(e)}）`);
+        }
+      }
+
       if (!applied.length) {
-        update("scenes", { status: "warn", detail: skipped.length ? `未下发：${skipped.join("；")}` : "没有可应用的告警模板" });
+        update("scenes", { status: "warn", detail: skipped.length ? `未下发：${skipped.join("；")}` : "没有可应用的告警规则" });
       } else {
         update("scenes", { status: "running", detail: `正在下发 ${applied.length} 项告警场景并等待设备确认…` });
         list = await fillVoiceIds(list, platformScenes, deviceId);

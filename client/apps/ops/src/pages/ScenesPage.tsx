@@ -1,23 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Checkbox, Empty, Input, InputNumber, Progress, Segmented, Select, Space, Steps, Table, Tag, Tooltip } from "antd";
 import type { TableColumnsType } from "antd";
-import { ArrowLeftOutlined, ReloadOutlined, SearchOutlined, SendOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SendOutlined } from "@ant-design/icons";
+import { getAlertTypes, type AlertType } from "../api/alertType";
 import { getDeviceTypeMap, getRadars, type Radar } from "../api/device";
 import {
   getDeviceScenes,
   getRoomLayouts,
   getSceneIssueStatus,
-  getSceneTemplates,
-  getTemplateScene,
-  INSTALL_AREA,
   saveDeviceScenes,
   waitIssued,
   type RadarLayout,
   type Scene,
-  type SceneTemplate,
   type SendState,
 } from "../api/scene";
-import { AREA_NEED, DELAY_TEMPLATES, INSTALL_NEED, LEAVE_DELAY, pickTemplates, planDevice, pool, tplKey, type Choice, type DevicePlan, type OpKind } from "../scenes/plan";
+import { isSceneSupported } from "../scenes/catalog";
+import { planDeviceSynthesized, pool, type BatchAlarmChoice, type Choice, type DevicePlan, type OpKind } from "../scenes/plan";
+import {
+  ALARM_RECIPES,
+  deleteCustomAlarm,
+  describeScene,
+  isRecipeSupported,
+  loadCustomAlarms,
+  saveCustomAlarm,
+  type AlarmRecipe,
+  type AreaRole,
+  type CustomAlarmPreset,
+} from "../scenes/synthesizer";
+import SceneBuilderModal from "../devices/SceneBuilderModal";
 import { ModuleName } from "../workspace/ModuleName";
 import { PermButton } from "../workspace/Perm";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
@@ -35,13 +45,33 @@ const OP_TAG: Record<OpKind, { color?: string; text: string }> = {
 
 const REFRESH_ON: Topic[] = ["device", "space", "member"];
 
-/** 批量场景：选设备 → 选场景（启用 / 禁用）→ 预览 → 下发 */
+type BatchRow =
+  | {
+      rowKey: string;
+      kind: "recipe";
+      recipe: AlarmRecipe;
+      name: string;
+      group: string;
+      support: [number, number][];
+      unsupported: number;
+    }
+  | {
+      rowKey: string;
+      kind: "custom";
+      preset: CustomAlarmPreset;
+      name: string;
+      group: string;
+      support: [number, number][];
+      unsupported: number;
+    };
+
+/** 批量场景（无模板依赖）：选设备 → 调配内置配方或自定义规则 → 预览 → 下发 */
 export default function ScenesPage() {
   const { message, modal } = App.useApp();
   const [step, setStep] = useState(0);
   const [devices, setDevices] = useState<Radar[]>([]);
   const [types, setTypes] = useState<Map<number, string>>(new Map());
-  const [templates, setTemplates] = useState<SceneTemplate[]>([]);
+  const [alertTypes, setAlertTypes] = useState<AlertType[]>([]);
   const [loading, setLoading] = useState(true);
 
   // 第 1 步
@@ -50,11 +80,15 @@ export default function ScenesPage() {
   const [onlineOnly, setOnlineOnly] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
 
-  // 第 2 步
+  // 第 2 步：无模板内置配方 + 自定义规则
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [overwrite, setOverwrite] = useState(false);
-  /** 离床告警的"离开多少分钟后告警"，不填 = 一离开就告警 */
-  const [leaveMin, setLeaveMin] = useState<Record<string, number | null>>({});
+  const [minutesMap, setMinutesMap] = useState<Record<string, number | null>>({});
+  const [timeRangeMap, setTimeRangeMap] = useState<Record<string, string>>({});
+  const [callMap, setCallMap] = useState<Record<string, boolean>>({});
+  const [customPresets, setCustomPresets] = useState<CustomAlarmPreset[]>(() => loadCustomAlarms());
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [catFilter, setCatFilter] = useState<string>();
 
   // 第 3 步
   const [plans, setPlans] = useState<DevicePlan[]>([]);
@@ -66,9 +100,10 @@ export default function ScenesPage() {
   const load = async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const [d, t] = await Promise.all([getRadars(), getSceneTemplates()]);
+      const [d, a] = await Promise.all([getRadars(), getAlertTypes().catch(() => [] as AlertType[])]);
       setDevices(d);
-      setTemplates(t);
+      setAlertTypes(a);
+      setCustomPresets(loadCustomAlarms());
     } catch (e) {
       message.error(`加载失败：${errText(e)}`);
     } finally {
@@ -81,12 +116,13 @@ export default function ScenesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 设备或它的房间、长者变了：换掉列表，勾选和做到第几步不变
   useRefreshOn(REFRESH_ON, () => load(true));
 
   const typeName = (t?: number) => (t === undefined ? "未知型号" : types.get(t) ?? `型号 ${t}`);
-  const picked = useMemo(() => pickTemplates(templates), [templates]);
-  const tplTypes = useMemo(() => new Set(templates.map((t) => t.deviceType)), [templates]);
+  const alertTypeNames = useMemo(
+    () => Object.fromEntries(alertTypes.map((a) => [a.id, a.alertTypeName])),
+    [alertTypes],
+  );
 
   // ---------- 第 1 步：选设备 ----------
 
@@ -129,41 +165,106 @@ export default function ScenesPage() {
     { title: "房间", width: 200, ellipsis: true, render: (_, d) => d.roomName || <span className="muted">未绑定</span> },
     {
       title: "",
-      width: 110,
-      render: (_, d) => (tplTypes.has(d.deviceType ?? -1) ? null : <span className="muted small">该型号没有模板</span>),
+      width: 120,
+      render: (_, d) => (isSceneSupported(d.deviceType) ? null : <span className="muted small">暂不支持场景</span>),
     },
   ];
 
-  // ---------- 第 2 步：选场景 ----------
+  // ---------- 第 2 步：无模板内置配方 + 自定义规则 ----------
 
-  interface SceneRow {
-    name: string;
-    group?: string;
-    /** 型号 → 所选设备里该型号的台数 */
-    support: [number, number][];
-    unsupported: number;
-  }
-
-  const sceneRows = useMemo<SceneRow[]>(() => {
+  const batchRows = useMemo<BatchRow[]>(() => {
     const byType = new Map<number, number>();
     for (const d of selDevices) if (d.deviceType !== undefined) byType.set(d.deviceType, (byType.get(d.deviceType) ?? 0) + 1);
-    const rows = new Map<string, SceneRow>();
-    for (const t of picked.values()) {
-      if (!byType.has(t.deviceType)) continue;
-      const r = rows.get(t.templateName) ?? { name: t.templateName, group: t.sceneGroupName, support: [], unsupported: 0 };
-      r.group ??= t.sceneGroupName;
-      r.support.push([t.deviceType, byType.get(t.deviceType)!]);
-      rows.set(t.templateName, r);
+    const allSupport: [number, number][] = [...byType.entries()];
+
+    const customRows: BatchRow[] = customPresets.map((preset) => ({
+      rowKey: `custom:${preset.id}`,
+      kind: "custom",
+      preset,
+      name: preset.scene.sceneName || preset.name,
+      group: "本机自定义",
+      support: allSupport,
+      unsupported: 0,
+    }));
+
+    const recipeRows: BatchRow[] = [];
+    for (const recipe of ALARM_RECIPES) {
+      const support: [number, number][] = [];
+      for (const [dt, cnt] of byType) {
+        if (isRecipeSupported(recipe.id, dt)) support.push([dt, cnt]);
+      }
+      if (!support.length) continue;
+      const supportedCount = support.reduce((n, [, c]) => n + c, 0);
+      recipeRows.push({
+        rowKey: `recipe:${recipe.id}`,
+        kind: "recipe",
+        recipe,
+        name: recipe.name,
+        group: recipe.category,
+        support,
+        unsupported: selDevices.length - supportedCount,
+      });
     }
-    for (const r of rows.values()) r.unsupported = selDevices.length - r.support.reduce((n, [, c]) => n + c, 0);
-    return [...rows.values()].sort((a, b) => (a.group ?? "").localeCompare(b.group ?? "") || b.support.length - a.support.length);
-  }, [picked, selDevices]);
 
-  const activeChoices = Object.entries(choices).filter(([, c]) => c !== "keep");
+    const combined = [...customRows, ...recipeRows];
+    return catFilter ? combined.filter((r) => r.group === catFilter) : combined;
+  }, [selDevices, customPresets, catFilter]);
 
-  const sceneCols: TableColumnsType<SceneRow> = [
-    { title: "场景", dataIndex: "name", width: 160, render: (v) => <b className="scene-name">{v}</b> },
-    { title: "分组", dataIndex: "group", width: 100, render: (v) => v || <span className="muted">—</span> },
+  const groupOptions = useMemo(() => {
+    const set = new Set<string>();
+    if (customPresets.length) set.add("本机自定义");
+    for (const r of ALARM_RECIPES) set.add(r.category);
+    return [...set].map((g) => ({ value: g, label: g }));
+  }, [customPresets.length]);
+
+  const activeChoices = useMemo(
+    () => Object.entries(choices).filter(([, c]) => c !== "keep"),
+    [choices],
+  );
+
+  function addCustomRule(scene: Scene, meta: { areaRole?: AreaRole; presetDesc?: string }) {
+    const preset: CustomAlarmPreset = {
+      id: `custom-${Date.now().toString(36)}`,
+      name: scene.sceneName,
+      desc: meta.presetDesc || describeScene(scene, { deviceType: selDevices[0]?.deviceType, alertTypeNames }),
+      baseDeviceType: selDevices[0]?.deviceType ?? 6,
+      areaRole: meta.areaRole,
+      scene,
+      updatedAt: Date.now(),
+    };
+    const nextList = saveCustomAlarm(preset);
+    setCustomPresets(nextList);
+    setChoices((c) => ({ ...c, [`custom:${preset.id}`]: "enable" }));
+    setBuilderOpen(false);
+    message.success(`已添加自定义告警「${preset.name}」并设为启用`);
+  }
+
+  const sceneCols: TableColumnsType<BatchRow> = [
+    {
+      title: "告警场景",
+      width: 210,
+      render: (_, r) => (
+        <div>
+          <b className="scene-name">{r.name}</b>
+          {r.kind === "custom" && (
+            <Tag color="purple" bordered={false} style={{ marginLeft: 6 }}>
+              自定义
+            </Tag>
+          )}
+          <div className="muted small" style={{ lineHeight: 1.35, marginTop: 2 }}>
+            {r.kind === "recipe"
+              ? r.recipe.desc
+              : r.preset.desc || describeScene(r.preset.scene, { deviceType: r.preset.baseDeviceType, alertTypeNames })}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: "分类",
+      dataIndex: "group",
+      width: 105,
+      render: (v) => <Tag bordered={false}>{v}</Tag>,
+    },
     {
       title: "适用设备",
       render: (_, r) => (
@@ -178,58 +279,110 @@ export default function ScenesPage() {
       ),
     },
     {
-      title: "需要",
-      width: 150,
-      render: (_, r) =>
-        DELAY_TEMPLATES.has(r.name) ? (
-          <Tooltip title="平台自带的延迟离床模板：6 型区域写死成 1（一般是门），13 型设备不收。建议改用离床告警，填离开多少分钟后告警">
-            <span className="small warn-text">建议用离床告警 + 离开分钟数</span>
-          </Tooltip>
-        ) : AREA_NEED[r.name] ? (
-          <span className="small">户型里的{AREA_NEED[r.name]!.label}</span>
-        ) : INSTALL_NEED[r.name] !== undefined ? (
-          <span className="small">装在{INSTALL_AREA[INSTALL_NEED[r.name]!]}的雷达</span>
-        ) : (
-          <span className="muted">—</span>
-        ),
+      title: "区域要求",
+      width: 120,
+      render: (_, r) => {
+        const area = r.kind === "recipe" ? r.recipe.area : r.preset.areaRole;
+        if (!area) return <span className="muted">—</span>;
+        return (
+          <span className="small">
+            {area.kind === "bed" ? "户型里的监护床" : area.kind === "space" ? `户型里的${area.label}` : "户型里的感应区"}
+          </span>
+        );
+      },
     },
     {
-      title: "操作",
-      width: 200,
-      render: (_, r) => (
-        <div className="scene-choice">
-          <Segmented<Choice>
-            size="small"
-            value={choices[r.name] ?? "keep"}
-            onChange={(v) => setChoices((c) => ({ ...c, [r.name]: v }))}
-            options={[
-              { value: "keep", label: "不变" },
-              { value: "enable", label: "启用" },
-              { value: "disable", label: "禁用" },
-            ]}
-          />
-          {LEAVE_DELAY.has(r.name) && choices[r.name] === "enable" && (
-            <Tooltip title="不填 = 一离开就告警；填了 = 离开后这么久还没回到监护床才告警。13 型设备不收延迟场景，仍按一离开就告警下发">
-              <InputNumber
+      title: "操作与参数调配",
+      width: 280,
+      render: (_, r) => {
+        const cur = choices[r.rowKey] ?? "keep";
+        return (
+          <div className="scene-choice">
+            <Space size={6}>
+              <Segmented<Choice>
                 size="small"
-                style={{ width: 170, marginTop: 6 }}
-                min={1}
-                max={999}
-                precision={0}
-                prefix="离开"
-                suffix="分钟后"
-                placeholder="立即"
-                value={leaveMin[r.name] ?? null}
-                onChange={(v) => setLeaveMin((m) => ({ ...m, [r.name]: v }))}
+                value={cur}
+                onChange={(v) => setChoices((c) => ({ ...c, [r.rowKey]: v }))}
+                options={[
+                  { value: "keep", label: "不变" },
+                  { value: "enable", label: "启用" },
+                  { value: "disable", label: "禁用" },
+                ]}
               />
-            </Tooltip>
-          )}
-        </div>
-      ),
+              {r.kind === "custom" && (
+                <Tooltip title="从本机自定义库删除">
+                  <Button
+                    size="small"
+                    type="text"
+                    danger
+                    icon={<DeleteOutlined />}
+                    onClick={() => {
+                      setCustomPresets(deleteCustomAlarm(r.preset.id));
+                      setChoices(({ [r.rowKey]: _, ...rest }) => rest);
+                    }}
+                  />
+                </Tooltip>
+              )}
+            </Space>
+
+            {r.kind === "recipe" && cur === "enable" && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                {r.recipe.leaveDelay && (
+                  <Tooltip title="不填 = 一离开就告警；填了 = 离开后这么久还没回床才告警（13 型固定立即告警）">
+                    <InputNumber
+                      size="small"
+                      style={{ width: 145 }}
+                      min={1}
+                      max={999}
+                      precision={0}
+                      prefix="离开"
+                      suffix="分"
+                      placeholder="立即"
+                      value={minutesMap[r.rowKey] ?? null}
+                      onChange={(v) => setMinutesMap((m) => ({ ...m, [r.rowKey]: v }))}
+                    />
+                  </Tooltip>
+                )}
+                {r.recipe.stayDuration && (
+                  <Tooltip title="13 型设备自动限制上限 10 分钟，6/15 型不限">
+                    <InputNumber
+                      size="small"
+                      style={{ width: 145 }}
+                      min={r.recipe.stayDuration.min}
+                      max={999}
+                      precision={0}
+                      prefix="超过"
+                      suffix="分"
+                      placeholder={String(r.recipe.stayDuration.defaultMin)}
+                      value={minutesMap[r.rowKey] ?? r.recipe.stayDuration.defaultMin}
+                      onChange={(v) => setMinutesMap((m) => ({ ...m, [r.rowKey]: v }))}
+                    />
+                  </Tooltip>
+                )}
+                {r.recipe.supportsTimeRange && (
+                  <Input
+                    size="small"
+                    style={{ width: 135 }}
+                    placeholder="时段 22:00-06:00"
+                    value={timeRangeMap[r.rowKey] ?? r.recipe.defaultTimeRange ?? ""}
+                    onChange={(e) => setTimeRangeMap((m) => ({ ...m, [r.rowKey]: e.target.value }))}
+                  />
+                )}
+                <Checkbox
+                  checked={!!callMap[r.rowKey]}
+                  onChange={(e) => setCallMap((m) => ({ ...m, [r.rowKey]: e.target.checked }))}
+                >
+                  <span className="small">拨紧急号</span>
+                </Checkbox>
+              </div>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
-  // ---------- 第 3 步：预览 ----------
+  // ---------- 第 3 步：无模板合成预览 ----------
 
   async function buildPlans() {
     const seq = ++planSeq.current;
@@ -237,28 +390,37 @@ export default function ScenesPage() {
     setPlans([]);
     setSend({});
     setProgress({ done: 0, total: selDevices.length });
-    const list = activeChoices as [string, Choice][];
 
-    // 用到的模板场景定义
-    const need = new Map<string, SceneTemplate>();
-    for (const d of selDevices)
-      for (const [name, c] of list) {
-        const t = c === "enable" ? picked.get(tplKey(d.deviceType, name)) : undefined;
-        if (t) need.set(t.id, t);
+    const items: BatchAlarmChoice[] = [];
+    let needLayout = false;
+
+    for (const [key, choice] of activeChoices) {
+      if (key.startsWith("recipe:")) {
+        const recipeId = key.slice("recipe:".length);
+        const recipe = ALARM_RECIPES.find((r) => r.id === recipeId);
+        if (!recipe) continue;
+        if (choice === "enable" && recipe.area) needLayout = true;
+        const mins = minutesMap[key];
+        const tr = timeRangeMap[key] ?? recipe.defaultTimeRange;
+        items.push({
+          kind: "recipe",
+          recipeId,
+          choice,
+          params: {
+            minutes: mins ?? undefined,
+            timeRange: tr?.trim() || undefined,
+            callMaster: !!callMap[key],
+          },
+        });
+      } else if (key.startsWith("custom:")) {
+        const id = key.slice("custom:".length);
+        const preset = customPresets.find((p) => p.id === id);
+        if (!preset) continue;
+        if (choice === "enable" && preset.areaRole) needLayout = true;
+        items.push({ kind: "custom", preset, choice });
       }
-    const defs = new Map<string, Scene>();
-    try {
-      await pool([...need.values()], 4, async (t) => {
-        const s = await getTemplateScene(t.id);
-        if (s) defs.set(tplKey(t.deviceType, t.templateName), s);
-      });
-    } catch (e) {
-      message.error(`读取场景模板失败：${errText(e)}`);
-      setProgress(undefined);
-      return;
     }
 
-    // 房间布局按房间取一次
     const rooms = new Map<string, Promise<Map<string, RadarLayout>>>();
     const layoutOf = (d: Radar) => {
       if (!d.roomId) return Promise.resolve(undefined);
@@ -266,23 +428,13 @@ export default function ScenesPage() {
       if (!p) rooms.set(d.roomId, (p = getRoomLayouts(d.roomId)));
       return p.then((m) => m.get(d.sn));
     };
-    // 只有涉及区域或安装区域的场景才需要房间布局
-    const needLayout = list.some(([name, c]) => c === "enable" && (AREA_NEED[name] || INSTALL_NEED[name] !== undefined));
 
     const out: DevicePlan[] = new Array(selDevices.length);
     let done = 0;
     await pool(selDevices, 6, async (device, i) => {
       try {
         const [current, layout] = await Promise.all([getDeviceScenes(device.id), needLayout ? layoutOf(device) : undefined]);
-        out[i] = planDevice({
-          device,
-          current,
-          layout,
-          choices: list,
-          templateScene: (t, name) => defs.get(tplKey(t, name)),
-          overwrite,
-          leaveMinutes: Object.fromEntries(Object.entries(leaveMin).filter((e): e is [string, number] => e[1] != null)),
-        });
+        out[i] = planDeviceSynthesized({ device, current, layout, items, overwrite });
       } catch (e) {
         out[i] = { device, ops: [], dropped: 0, error: errText(e) };
       }
@@ -399,8 +551,6 @@ export default function ScenesPage() {
     },
   ];
 
-  // ---------- 渲染 ----------
-
   return (
     <div className="page scene-page">
       <div className="page-head">
@@ -409,7 +559,7 @@ export default function ScenesPage() {
           size="small"
           current={step}
           style={{ maxWidth: 560 }}
-          items={[{ title: "选设备" }, { title: "选场景" }, { title: "预览并下发" }]}
+          items={[{ title: "选设备" }, { title: "调配告警规则" }, { title: "预览并下发" }]}
         />
       </div>
 
@@ -437,7 +587,7 @@ export default function ScenesPage() {
               </Button>
             )}
             <Button type="primary" disabled={!selected.length} onClick={() => setStep(1)}>
-              下一步：选场景
+              下一步：调配告警规则
             </Button>
           </div>
           <Table<Radar>
@@ -451,7 +601,7 @@ export default function ScenesPage() {
               selectedRowKeys: selected,
               preserveSelectedRowKeys: true,
               onChange: (keys) => setSelected(keys as string[]),
-              getCheckboxProps: (d) => ({ disabled: !tplTypes.has(d.deviceType ?? -1) }),
+              getCheckboxProps: (d) => ({ disabled: !isSceneSupported(d.deviceType) }),
             }}
             scroll={{ y: "calc(100vh - 330px)" }}
           />
@@ -464,12 +614,23 @@ export default function ScenesPage() {
             <Button icon={<ArrowLeftOutlined />} onClick={() => setStep(0)}>
               改选设备
             </Button>
-            <span className="muted">
-              {selDevices.length} 台设备，可选 {sceneRows.length} 个场景。只改选了"启用"或"禁用"的场景，其余保持不变
+            <Select
+              allowClear
+              style={{ width: 145 }}
+              placeholder="全部分类"
+              value={catFilter}
+              onChange={setCatFilter}
+              options={groupOptions}
+            />
+            <Button icon={<PlusOutlined />} onClick={() => setBuilderOpen(true)}>
+              新建自定义告警
+            </Button>
+            <span className="muted small">
+              {selDevices.length} 台设备 · 全部规则免模板按型号自动合成
             </span>
             <span className="grow" />
             <Checkbox checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)}>
-              已有同名场景时用模板覆盖
+              覆盖已有同名场景
             </Checkbox>
             {activeChoices.length > 0 && (
               <Button type="link" onClick={() => setChoices({})}>
@@ -480,15 +641,15 @@ export default function ScenesPage() {
               下一步：预览（{activeChoices.length}）
             </Button>
           </div>
-          <Table<SceneRow>
-            rowKey="name"
+          <Table<BatchRow>
+            rowKey="rowKey"
             size="small"
             columns={sceneCols}
-            dataSource={sceneRows}
+            dataSource={batchRows}
             pagination={false}
-            rowClassName={(r) => `scene-row-${choices[r.name] ?? "keep"}`}
+            rowClassName={(r) => `scene-row-${choices[r.rowKey] ?? "keep"}`}
             scroll={{ y: "calc(100vh - 300px)" }}
-            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="所选设备的型号没有场景模板" /> }}
+            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有可用规则" /> }}
           />
         </div>
       )}
@@ -497,7 +658,7 @@ export default function ScenesPage() {
         <div className="ops-card">
           <div className="toolbar">
             <Button icon={<ArrowLeftOutlined />} disabled={sending} onClick={() => setStep(1)}>
-              改选场景
+              改选规则
             </Button>
             {progress ? (
               <span className="scene-progress">
@@ -524,7 +685,14 @@ export default function ScenesPage() {
             <Button icon={<ReloadOutlined />} disabled={sending || !!progress} onClick={buildPlans}>
               重新预览
             </Button>
-            <PermButton perm="DEVICE_RADAR_MANAGE:scene-config" type="primary" icon={<SendOutlined />} loading={sending} disabled={!!progress || !toSend.length || sendCount.total > 0} onClick={confirmSend}>
+            <PermButton
+              perm="DEVICE_RADAR_MANAGE:scene-config"
+              type="primary"
+              icon={<SendOutlined />}
+              loading={sending}
+              disabled={!!progress || !toSend.length || sendCount.total > 0}
+              onClick={confirmSend}
+            >
               下发到 {toSend.length} 台
             </PermButton>
           </div>
@@ -534,7 +702,7 @@ export default function ScenesPage() {
               showIcon
               style={{ marginBottom: 10 }}
               message="有场景被跳过"
-              description="跳过的场景不会改动设备（已有的保持原样，没有的不会加上）。多数是户型里没画对应区域，或没设置空间区域类型（马桶 / 淋浴 / 沙发），补好户型后重新预览即可。"
+              description="跳过的场景不会改动设备（已有的保持原样，没有的不会加上）。常见原因是户型未画对应区域，或 13 型不接受超时/表达式自定义规则。"
             />
           )}
           <Table<DevicePlan>
@@ -548,6 +716,18 @@ export default function ScenesPage() {
           />
         </div>
       )}
+
+      {/* 批量模式自定义告警编排弹窗 */}
+      <SceneBuilderModal
+        open={builderOpen}
+        title="新建批量自定义告警规则"
+        deviceType={selDevices[0]?.deviceType ?? 6}
+        alertTypes={alertTypes}
+        allowSavePreset={false}
+        okText="加入批量列表"
+        onCancel={() => setBuilderOpen(false)}
+        onSubmit={addCustomRule}
+      />
     </div>
   );
 }

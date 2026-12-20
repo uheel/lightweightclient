@@ -27,15 +27,18 @@ import {
   type DeviceReport,
   type Radar,
 } from "../api/device";
+import { getAlertTypes, type AlertType } from "../api/alertType";
 import { getMasters, type MasterOption } from "../api/master";
 import { getRoomDesign, radarElements, roomSize, type Room } from "../api/room";
-import { getSceneTemplates, type SceneTemplate } from "../api/scene";
+import type { LayoutRange, Scene } from "../api/scene";
 import { getSpaces, type BedRow, type Building, type Floor } from "../api/space";
+import SceneBuilderModal from "../devices/SceneBuilderModal";
 import { useLiveMap } from "../devices/useLiveMap";
 import { ZONE_TYPES } from "../rooms/check";
 import { installAreaOf } from "../rooms/installArea";
-import { mountOf, validate, type QlConfig } from "../rooms/qinglan";
-import { leaveDelayOk, maxMinutes, pickTemplates, tplKey } from "../scenes/plan";
+import { mountOf, validate, zonesOf, type QlConfig } from "../rooms/qinglan";
+import { maxMinutes } from "../scenes/plan";
+import { describeScene, isRecipeSupported, supportsLeaveDelay } from "../scenes/synthesizer";
 import AngleCalibrator from "./AngleCalibrator";
 import {
   initialTasks,
@@ -119,7 +122,9 @@ export default function RadarSetupWizard({
   const [rooms, setRooms] = useState<Room[]>([]);
   const [beds, setBeds] = useState<BedRow[]>([]);
   const [masters, setMasters] = useState<MasterOption[]>([]);
-  const [templates, setTemplates] = useState<SceneTemplate[]>([]);
+  const [alertTypes, setAlertTypes] = useState<AlertType[]>([]);
+  const [customScenes, setCustomScenes] = useState<Scene[]>([]);
+  const [customBuilderOpen, setCustomBuilderOpen] = useState(false);
 
   // Step 1: 设备与房间
   const [deviceMode, setDeviceMode] = useState<"new" | "existing">("new");
@@ -235,12 +240,12 @@ export default function RadarSetupWizard({
 
     (async () => {
       try {
-        const [rTypes, rList, sp, mList, tList] = await Promise.all([
+        const [rTypes, rList, sp, mList, aTypes] = await Promise.all([
           getRadarTypes().catch(() => []),
           getRadars().catch(() => []),
           getSpaces().catch(() => ({ buildings: [] as Building[], floors: [] as Floor[], rooms: [] as Room[], beds: [] as BedRow[] })),
           getMasters().catch(() => []),
-          getSceneTemplates().catch(() => []),
+          getAlertTypes().catch(() => [] as AlertType[]),
         ]);
         if (!alive) return;
         setRadarTypes(rTypes);
@@ -262,7 +267,8 @@ export default function RadarSetupWizard({
               covers: false,
             })),
         );
-        setTemplates(tList);
+        setAlertTypes(aTypes);
+        setCustomScenes([]);
 
         // 根据入口模式预填状态
         if (initialDevice) {
@@ -436,7 +442,10 @@ export default function RadarSetupWizard({
   const visibleRooms = useMemo(() => rooms.filter((r) => (!buildingId || r.buildingId === buildingId) && (!floorId || r.floorId === floorId)), [rooms, buildingId, floorId]);
   const existingBedsInRoom = useMemo(() => (roomMode === "existing" && roomId ? beds.filter((b) => b.roomId === roomId) : []), [beds, roomMode, roomId]);
   const existingResident = existingBedsInRoom.find((b) => b.realName)?.realName;
-  const tplMap = useMemo(() => pickTemplates(templates), [templates]);
+  const wizardZones: LayoutRange[] = useMemo(
+    () => (hasZones ? zonesOf(qlConfig).map((z) => ({ index: z.index, type: z.type, text: z.text, spaceType: z.spaceType })) : []),
+    [hasZones, qlConfig],
+  );
 
   // Step 1 → Step 2：校验并登记新设备（这样 Step 2 才能立刻收到该 SN 的 SignalR 上线推送）
   async function handleStep1Next() {
@@ -566,6 +575,7 @@ export default function RadarSetupWizard({
       installArea: SCENE_PRESETS[preset].installArea,
       qlConfig: hasZones ? qlConfig : undefined,
       alarms,
+      customScenes,
       call: callCfg,
       member: memberCfg,
     };
@@ -1124,20 +1134,25 @@ export default function RadarSetupWizard({
             <>
               <div className="setup-card">
                 <div className="setup-card-title">
-                  <span>1. 自动启用的告警套餐（按「{SCENE_PRESETS[preset].title}」推荐）</span>
-                  <small>自动关联床/马桶/沙发区域，不用手动填编号</small>
+                  <span>1. 自动启用的告警套餐（按「{SCENE_PRESETS[preset].title}」推荐 · 免模板合成）</span>
+                  <Space size={8}>
+                    <small>自动关联床/马桶/沙发区域，无需平台模板</small>
+                    <Button size="small" icon={<PlusOutlined />} onClick={() => setCustomBuilderOpen(true)}>
+                      添加自定义告警
+                    </Button>
+                  </Space>
                 </div>
                 <div className="setup-alarm-list">
                   {alarms.map((a, idx) => {
-                    const hasTpl = a.item.names.some((n) => tplMap.has(tplKey(activeType, n)));
+                    const supported = isRecipeSupported(a.item.recipeId, activeType);
                     const isLeave = a.item.leaveDelay !== undefined;
                     const isStay = a.item.duration !== undefined;
-                    const delaySupported = isLeave ? leaveDelayOk(activeType) : true;
+                    const delaySupported = isLeave ? supportsLeaveDelay(activeType) : true;
                     return (
-                      <div key={a.item.label} className={`setup-alarm-row${a.enabled && hasTpl ? " on" : ""}`}>
+                      <div key={a.item.label} className={`setup-alarm-row${a.enabled && supported ? " on" : ""}`}>
                         <Checkbox
-                          checked={a.enabled && hasTpl}
-                          disabled={!hasTpl}
+                          checked={a.enabled && supported}
+                          disabled={!supported}
                           onChange={(e) =>
                             setAlarms((list) => list.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)))
                           }
@@ -1145,9 +1160,9 @@ export default function RadarSetupWizard({
                         <div className="setup-alarm-main">
                           <b>
                             {a.item.label}
-                            {!hasTpl && (
+                            {!supported && (
                               <Tag style={{ marginLeft: 8 }} color="default">
-                                该型号无此模板
+                                该型号不支持
                               </Tag>
                             )}
                           </b>
@@ -1156,7 +1171,7 @@ export default function RadarSetupWizard({
                             {isLeave && !delaySupported ? "（当前 13 型固件固定一离床即告警）" : ""}
                           </small>
                         </div>
-                        {a.enabled && hasTpl && (
+                        {a.enabled && supported && (
                           <div className="setup-alarm-ctrl">
                             {isLeave && delaySupported && (
                               <Space size={4}>
@@ -1210,6 +1225,30 @@ export default function RadarSetupWizard({
                     );
                   })}
                 </div>
+                {customScenes.length > 0 && (
+                  <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div className="muted small">已附加的自定义告警（{customScenes.length} 条）：</div>
+                    {customScenes.map((cs, idx) => (
+                      <div key={`${cs.sceneName}-${idx}`} className="setup-alarm-row on" style={{ justifyContent: "space-between" }}>
+                        <div className="setup-alarm-main">
+                          <b>
+                            {cs.sceneName}
+                            <Tag color="purple" bordered={false} style={{ marginLeft: 6 }}>自定义</Tag>
+                          </b>
+                          <small>{describeScene(cs, { deviceType: activeType, zones: wizardZones })}</small>
+                        </div>
+                        <Button
+                          size="small"
+                          type="link"
+                          danger
+                          onClick={() => setCustomScenes((list) => list.filter((_, i) => i !== idx))}
+                        >
+                          移除
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="setup-card">
@@ -1520,6 +1559,20 @@ export default function RadarSetupWizard({
           </div>
         </div>
       </div>
+      <SceneBuilderModal
+        open={customBuilderOpen}
+        title="向一键配置附加自定义告警"
+        deviceType={activeType}
+        zones={wizardZones}
+        alertTypes={alertTypes}
+        existingNames={[...alarms.filter((a) => a.enabled).map((a) => a.item.label), ...customScenes.map((c) => c.sceneName)]}
+        okText="添加到配置清单"
+        onCancel={() => setCustomBuilderOpen(false)}
+        onSubmit={(scene) => {
+          setCustomScenes((list) => [...list.filter((x) => x.sceneName !== scene.sceneName), scene]);
+          setCustomBuilderOpen(false);
+        }}
+      />
     </Modal>
   );
 }

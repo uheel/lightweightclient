@@ -1,9 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, App, Button, Checkbox, Input, InputNumber, Modal, Select, Spin, Switch, Tag, Tooltip } from "antd";
-import { ReloadOutlined } from "@ant-design/icons";
+import { Alert, App, Button, Checkbox, Dropdown, Input, InputNumber, Modal, Select, Space, Spin, Switch, Tag, Tooltip } from "antd";
+import { CopyOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SlidersOutlined } from "@ant-design/icons";
 import { RES } from "@radar/core";
 import { awaitDeviceResponse, getStoredProperties, readDeviceProperties, writeDeviceProperties, type Radar, type StoredProperty } from "../api/device";
-import { alertTypeOf, getAlertTypeConfig, setTtsVoiceMessage, setWatchPush, watchPushOn, TTS_MAX_LENGTH, TTS_PHONE, TTS_VARIABLES, type AlertTypeConfig } from "../api/alertType";
+import {
+  alertTypeOf,
+  getAlertTypeConfig,
+  getAlertTypes,
+  setTtsVoiceMessage,
+  setWatchPush,
+  watchPushOn,
+  TTS_MAX_LENGTH,
+  TTS_PHONE,
+  TTS_VARIABLES,
+  type AlertType,
+  type AlertTypeConfig,
+} from "../api/alertType";
 import { getMasterOptions, getRadarCallConfig, orgOf, type MasterOption } from "../api/master";
 import { getOrgSettings, onWatchPushChanged } from "../api/orgSettings";
 import { isMobileNumber, toShownNumber } from "./dialNumber";
@@ -12,8 +24,6 @@ import {
   getDeviceScenes,
   getRoomLayouts,
   getSceneIssueStatus,
-  getSceneTemplates,
-  getTemplateScene,
   mergeDeviceScenes,
   RANGE_TYPE,
   readDeviceScenes,
@@ -24,42 +34,62 @@ import {
   type RadarLayout,
   type Scene,
 } from "../api/scene";
-import { callsMaster, durationOf, leaveDelayOk, maxMinutes, pickTemplates, playsAudio, templateAreaValues, toggleScene, tplKey } from "../scenes/plan";
+import { callsMaster, durationOf, playsAudio, removeScenes, templateAreaValues, upsertScene } from "../scenes/plan";
+import {
+  adaptSceneToDevice,
+  deleteCustomAlarm,
+  describeScene,
+  getRecipe,
+  isRecipeSupported,
+  loadCustomAlarms,
+  matchAreaForRecipe,
+  maxDurationMinutes,
+  supportsLeaveDelay,
+  synthesizeRecipe,
+  timeRangeOf,
+  type AlarmRecipe,
+  type CustomAlarmPreset,
+} from "../scenes/synthesizer";
 import { parseArray } from "../rooms/qinglan";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
 import { HelpTip, ScopeBadge } from "../workspace/ScopeBadge";
 import { PermButton, usePerm } from "../workspace/Perm";
+import SceneBuilderModal from "./SceneBuilderModal";
 
 /**
- * 告警配置：单台设备上常用告警的开关，不用走批量场景。
- * 开 = 把模板场景加进设备场景列表，关 = 去掉；其他场景原样带回（保存是整体覆盖，规则同批量场景）。
+ * 单设备「告警配置」页（无模板依赖）：
+ * 1. 常用快捷告警：直接按设备型号自动合成合规 Scene JSON（不再依赖平台 /api/scene-template），支持跌倒、离床延迟、坐起、坐地、房间/区域滞留、久坐、马桶/淋浴、夜间出没、体征异常等；
+ * 2. 全部告警场景 & 自定义编排：完整展示设备上当前所有生效规则的中文解读，支持自由新增、编辑、复制、删除任意自定义告警以及复用本机自定义告警库。
  */
 
-interface AlarmDef {
-  label: string;
-  /** 模板 / 设备场景里可能用的名字，第一个有模板的为准（2026-10-16 平台模板：离床告警、床上坐起、疑似跌倒、跌倒告警；还没有滞留类模板，建好后按名字自动接上） */
-  names: string[];
-  desc: string;
-  /** 涉及区域时用哪个：bed 自动用监护床，pick 让用户选 */
-  area?: "bed" | "pick";
-  /** 要设持续时间（分钟）时的默认值：条件持续满足这么久才告警 */
-  duration?: number;
-  /** 可选的"离开多久后告警"（分钟）：不填 = 一离开就告警（模板原样）；填了 = 离开后这么久还没回到区域才告警 */
-  leaveDelay?: boolean;
-}
-
-const ALARMS: AlarmDef[] = [
-  { label: "离床告警", names: ["离床告警", "离床报警"], desc: "离开监护床；可设离开多久还没回来才告警", area: "bed", leaveDelay: true },
-  { label: "床上坐起告警", names: ["床上坐起告警", "床上坐起", "坐起告警"], desc: "在监护床上坐起", area: "bed" },
-  { label: "疑似跌倒", names: ["疑似跌倒", "疑似跌倒告警"], desc: "检测到疑似跌倒，尽快查看" },
-  { label: "跌倒告警", names: ["跌倒告警", "跌倒报警", "确认跌倒"], desc: "确认跌倒" },
-  { label: "房间滞留告警", names: ["房间滞留告警", "房间滞留"], desc: "在房间内停留过久" },
-  { label: "区域滞留告警", names: ["区域滞留告警", "区域滞留"], desc: "在指定区域停留过久", area: "pick" },
-  // 2026-10-21 平台模板：6 型、13 型有（坐姿 + 最近几条区域都是 {{area}}），15 型没有
-  { label: "久坐提醒", names: ["久坐提醒"], desc: "在选定区域坐着超过设定时间", area: "pick", duration: 30 },
+/** 核心置顶快捷告警配方 ID */
+const CORE_RECIPE_IDS = [
+  "leave_bed",
+  "sit_up",
+  "suspected_fall",
+  "fall",
+  "floor_sit",
+  "room_stay",
+  "area_stay",
+  "sedentary",
 ];
 
-/** 平台记录的值可能是 JSON 字符串 */
+/** 展开后显示的扩展快捷告警配方 ID */
+const EXTRA_RECIPE_IDS = [
+  "toilet_sit",
+  "shower_long",
+  "night_presence",
+  "over_sleep",
+  "heart_high",
+  "heart_low",
+  "breath_high",
+  "breath_low",
+  "apnea",
+  "vital_weak",
+  "voice_sos",
+  "bt_sos",
+];
+
 const parseObject = (v: unknown) => {
   if (typeof v !== "string") return v;
   try {
@@ -69,10 +99,6 @@ const parseObject = (v: unknown) => {
   }
 };
 
-/**
- * 安装设置里的区域（属性 QL_radar_area：[[区域 ID, 类型, 8 个角], …]，场景里的区域编号就是这个 ID）。
- * 名字从同一份安装设置的 QL_radar_design（整份布置，ranges 按位置 = 区域 ID）取，没有时按区域 ID 用房间布置里的。
- */
 function zonesFromProps(values: Record<string, StoredProperty>, layout?: RadarLayout): LayoutRange[] {
   const named = (parseObject(values.QL_radar_design?.value) as { ranges?: { text?: string; spaceType?: number }[] } | undefined)?.ranges;
   return (parseArray(values.QL_radar_area?.value) ?? [])
@@ -89,11 +115,14 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const rangeText = (r: LayoutRange) =>
   `区域 ${r.index} · ${r.text || (r.spaceType !== undefined && SPACE_TYPE[r.spaceType]) || RANGE_TYPE[r.type] || `类型 ${r.type}`}`;
 
-interface Row {
-  def: AlarmDef;
-  /** 这个型号用的模板 */
-  tpl?: { name: string; id: string };
-  /** 设备上已启用的同名场景 */
+const MODE_TAG: Record<string, { label: string; color?: string }> = {
+  conditions: { label: "条件" },
+  timeout: { label: "延迟超时", color: "purple" },
+  expression: { label: "表达式", color: "geekblue" },
+};
+
+interface QuickRow {
+  recipe: AlarmRecipe;
   current?: Scene;
 }
 
@@ -107,97 +136,86 @@ export default function AlarmTab({
 }: {
   d: Radar;
   online: boolean;
-  /** 这个型号能通话：每种告警可以选触发时呼叫管理主机 */
   callable?: boolean;
-  /** 跳到通话页选所属管理主机 */
   onGoCall?: () => void;
 }) {
   const { message, modal } = App.useApp();
   const { allowed: canScene } = usePerm("DEVICE_RADAR_MANAGE:scene-config");
   const { allowed: canAlertType } = usePerm({ orgAdmin: true, anyOf: RES.alertTypeUpdate });
-  /** 13 型不能拨紧急号码，告警时改由平台的 SIP 服务商给设备的语音留言电话打电话播留言 */
   const tts = d.deviceType === 13;
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [scenes, setScenes] = useState<Scene[]>([]);
-  const [tpls, setTpls] = useState<Map<string, { name: string; id: string }>>(new Map());
-  const [defs, setDefs] = useState<Map<string, Scene>>(new Map());
+  const [alertTypes, setAlertTypes] = useState<AlertType[]>([]);
   const [layout, setLayout] = useState<RadarLayout>();
-  /** 安装设置（设备属性）里的区域 */
   const [propZones, setPropZones] = useState<LayoutRange[]>([]);
-  /** 区域滞留、久坐选的区域（未开启时用） */
   const [pick, setPick] = useState<Record<string, number>>({});
-  /** 输入框里改过、还没下发的持续时间（分钟） */
   const [dur, setDur] = useState<Record<string, number | null>>({});
-  /** 所属管理主机（通话页选的）；undefined = 没选 */
+  const [showMoreQuick, setShowMoreQuick] = useState(false);
+
   const [master, setMaster] = useState<MasterOption>();
-  /** 紧急号码和呼叫方式："拨紧急号码"动作拨的就是它（先用平台记录，在线时读设备的现值） */
   const [emergency, setEmergency] = useState<{ number: string; type?: number }>({ number: "" });
-  /** 未开启的告警勾的"拨紧急号码"，开启时带上 */
   const [pendingCall, setPendingCall] = useState<Record<string, boolean>>({});
-  /** 语音留言电话（平台属性 tts-phone）；editing = 正在改的输入 */
   const [ttsPhone, setTtsPhone] = useState<{ value: string; editing?: string; saving?: boolean }>({ value: "" });
-  /** 告警类型 → 所属机构的配置（语音留言开关和内容、单独推送到护工手表） */
   const [ttsCfg, setTtsCfg] = useState<Map<string, AlertTypeConfig>>(new Map());
   const ttsCfgRef = useRef(ttsCfg);
   ttsCfgRef.current = ttsCfg;
-  /** 正在填留言内容的告警 */
   const [ttsDraft, setTtsDraft] = useState<{ label: string; alertTypeId: string; content: string }>();
-  /** 所属机构开了"全部告警推送到护工手表"：每类都推，不用单独勾 */
   const [watchAll, setWatchAll] = useState(false);
+
   const [busy, setBusy] = useState<string>();
   const [result, setResult] = useState<{ label: string; ok: boolean; text?: string }>();
-  /** 设备上的场景是否已读回并合并；extra = 只在设备上有、平台没记录的场景数 */
   const [deviceRead, setDeviceRead] = useState<{ state: "skip" | "reading" | "ok" | "fail"; text?: string; extra?: number }>({ state: "skip" });
 
-  /** quiet：别的页面改了配置后的重取，不转圈，没保存的时长和电话留着 */
+  // 自定义规则编辑器弹窗状态
+  const [builder, setBuilder] = useState<{
+    open: boolean;
+    initialScene?: Scene;
+    initialRecipeId?: string;
+    replaceName?: string;
+    title?: string;
+  }>({ open: false });
+  const [customPresets, setCustomPresets] = useState<CustomAlarmPreset[]>(() => loadCustomAlarms());
+
   async function load(quiet = false) {
     if (!quiet) {
       setLoading(true);
       setError(undefined);
     }
     try {
-      const [all, current, layouts, props, mine] = await Promise.all([
-        getSceneTemplates(),
+      const [current, layouts, props, aTypes, mine] = await Promise.all([
         getDeviceScenes(d.id),
         d.roomId ? getRoomLayouts(d.roomId).catch(() => undefined) : undefined,
         getStoredProperties(d.sn).catch(() => ({}) as Record<string, StoredProperty>),
+        getAlertTypes().catch(() => [] as AlertType[]),
         callable ? Promise.all([getRadarCallConfig(d), getMasterOptions(d)]).catch(() => undefined) : undefined,
       ]);
-      // 平台不一定记了 masterId：没记时按紧急号码对上主机的 SIP 号
+
       const number = String(props.talk_master_number?.value ?? "");
       const type = props.talk_type_sel?.value;
       setEmergency({ number, type: type === undefined || type === null || type === "" ? undefined : Number(type) });
       setMaster(mine?.[1].find((o) => (mine[0].masterId ? o.id === mine[0].masterId : !!o.sipUserName && o.sipUserName === number)));
       if (callable && online && !d.isDisabled) readEmergency(mine?.[1] ?? [], mine?.[0].masterId);
-      const picked = pickTemplates(all);
-      const m = new Map<string, { name: string; id: string }>();
-      for (const a of ALARMS) {
-        const name = a.names.find((n) => picked.has(tplKey(d.deviceType, n)));
-        if (name) m.set(a.label, { name, id: picked.get(tplKey(d.deviceType, name))!.id });
-      }
-      const sc = new Map<string, Scene>();
-      await Promise.all(
-        [...m].map(async ([label, t]) => {
-          const s = await getTemplateScene(t.id);
-          if (s) sc.set(label, s);
-        }),
-      );
       if (tts) setTtsPhone((p) => ({ value: String(props[TTS_PHONE]?.value ?? ""), editing: quiet ? p.editing : undefined }));
-      // 告警类型的机构配置：语音留言（13 型）和推送到护工手表都看它
-      const ids = new Set([...sc.values(), ...current].map(alertTypeOf).filter((x): x is string => !!x));
+
+      // 收集本设备常用配方 + 已有场景涉及的全部 alertTypeId
+      const recipeIds = [...CORE_RECIPE_IDS, ...EXTRA_RECIPE_IDS]
+        .map((id) => getRecipe(id)?.defaultAlertTypeId)
+        .filter((x): x is string => !!x);
+      const ids = new Set([...recipeIds, ...current.map(alertTypeOf).filter((x): x is string => !!x)]);
       const [cfgs, orgSettings] = await Promise.all([
         Promise.all([...ids].map((id) => getAlertTypeConfig(id, d).catch(() => undefined))),
         orgOf(d).then(getOrgSettings).catch(() => undefined),
       ]);
       setTtsCfg(new Map(cfgs.filter((c): c is AlertTypeConfig => !!c).map((c) => [c.alertTypeId, c])));
       setWatchAll(!!orgSettings?.alertSettings?.enableNotifyWatch);
-      setTpls(m);
-      setDefs(sc);
+      setAlertTypes(aTypes);
       setScenes(current);
       const lay = layouts?.get(d.sn);
       setLayout(lay);
       setPropZones(zonesFromProps(props, lay));
+      setCustomPresets(loadCustomAlarms());
       if (!quiet) setDur({});
       setLoading(false);
       readDevice(current);
@@ -207,10 +225,11 @@ export default function AlarmTab({
     }
   }
 
-  /** 平台记录可能和设备不一致（在设备属性里改过、别处改过），在线时读设备上的紧急号码和呼叫方式 */
   async function readEmergency(options: MasterOption[], masterId?: string) {
     try {
-      const v = await awaitDeviceResponse<Record<string, unknown>>(d.sn, "get-property", () => readDeviceProperties(d.sn, ["talk_master_number", "talk_type_sel"]));
+      const v = await awaitDeviceResponse<Record<string, unknown>>(d.sn, "get-property", () =>
+        readDeviceProperties(d.sn, ["talk_master_number", "talk_type_sel"]),
+      );
       const number = String(v?.talk_master_number ?? "");
       const t = v?.talk_type_sel;
       setEmergency({ number, type: t === undefined || t === null || t === "" ? undefined : Number(t) });
@@ -220,7 +239,6 @@ export default function AlarmTab({
     }
   }
 
-  /** 平台记录不一定是设备上的（删了设备再添加时新 id 下没有记录），在线时再读一次设备，按场景名合并 */
   async function readDevice(platform: Scene[]) {
     if (!online || d.isDisabled) return setDeviceRead({ state: "skip" });
     setDeviceRead({ state: "reading" });
@@ -232,17 +250,15 @@ export default function AlarmTab({
       setDeviceRead({ state: "fail", text: errText(e) });
     }
   }
+
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d.id, callable]);
 
-  // 批量场景、房间诊断改了这台的配置或布置：告警开关和区域要按新的显示
   useRefreshOn(REFRESH_ON, () => load(true));
 
-  /** 系统设置里改了推送到护工手表：重新读机构总开关和这几类告警的配置 */
   useEffect(() => {
-    // 只用最后一次重读的结果
     let seq = 0;
     return onWatchPushChanged(async () => {
       const my = ++seq;
@@ -259,84 +275,179 @@ export default function AlarmTab({
   }, [d.id]);
 
   const active = useMemo(() => scenes.filter((s) => !s.isDisabled), [scenes]);
-  const rows: Row[] = ALARMS.map((def) => ({
-    def,
-    tpl: tpls.get(def.label),
-    current: active.find((s) => def.names.includes(s.sceneName)),
-  }));
-  const others = active.filter((s) => !ALARMS.some((a) => a.names.includes(s.sceneName))).length;
+  const alertTypeNames = useMemo(
+    () => Object.fromEntries(alertTypes.map((a) => [a.id, a.alertTypeName])),
+    [alertTypes],
+  );
+
+  // 快捷告警行（仅列当前型号支持的内置配方，零平台模板依赖）
+  const visibleRecipeIds = showMoreQuick ? [...CORE_RECIPE_IDS, ...EXTRA_RECIPE_IDS] : CORE_RECIPE_IDS;
+  const rows: QuickRow[] = useMemo(() => {
+    return visibleRecipeIds
+      .filter((id) => isRecipeSupported(id, d.deviceType))
+      .map((id) => getRecipe(id)!)
+      .map((recipe) => ({
+        recipe,
+        current: active.find((s) => s.sceneName === recipe.name || recipe.aliases.includes(s.sceneName)),
+      }));
+  }, [visibleRecipeIds, d.deviceType, active]);
+
+  const extraSupportedCount = useMemo(
+    () => EXTRA_RECIPE_IDS.filter((id) => isRecipeSupported(id, d.deviceType)).length,
+    [d.deviceType],
+  );
 
   // 区域以安装设置为准，没读到时用房间布置
   const ranges = propZones.length ? propZones : (layout?.ranges ?? []);
-  const bed = ranges.find((r) => r.type === 5);
-  // 能选的区域：干扰区不算
   const areaOptions = ranges.filter((r) => r.type !== 3).map((r) => ({ value: r.index, label: rangeText(r) }));
-  /** 区域编号显示成"区域 1 · 监护床"，区域划分里没有的只写编号 */
   const areaLabel = (i: number) => {
     const r = ranges.find((x) => x.index === i);
     return r ? rangeText(r) : `区域 ${i}`;
   };
-
-  /** 已开启场景里的区域编号 */
   const areaOf = (s?: Scene) => {
     const v = s ? templateAreaValues(s).find((x) => /^-?\d+$/.test(x)) : undefined;
     return v === undefined ? undefined : Number(v);
   };
 
-  /** 开启时用的区域；undefined 且需要区域 = 不能开启，附原因 */
-  function areaFor(r: Row): { area?: number; need: boolean; why?: string } {
-    const tpl = defs.get(r.def.label);
-    if (!tpl || !templateAreaValues(tpl).length) return { need: false };
-    if (!ranges.length) return { need: true, why: "安装设置里还没有区域划分" };
-    if (r.def.area === "bed") return bed ? { area: bed.index, need: true } : { need: true, why: "区域划分里没有监护床" };
-    if (r.def.area === "pick") {
-      const v = pick[r.def.label] ?? areaOf(r.current);
-      return v !== undefined ? { area: v, need: true } : { need: true, why: areaOptions.length ? "先选区域" : "区域划分里没有可选的区域" };
+  function areaFor(r: QuickRow): { area?: number; need: boolean; pickable: boolean; why?: string } {
+    const needsArea = !!r.recipe.area && d.deviceType !== 12 && d.deviceType !== 16 && d.deviceType !== 2;
+    if (!needsArea || !r.recipe.area) return { need: false, pickable: false };
+    const pickable = r.recipe.area.kind !== "bed";
+    if (!ranges.length) return { need: true, pickable, why: "安装设置里还没有区域划分" };
+    if (r.recipe.area.kind === "bed") {
+      const bed = ranges.find((x) => x.type === 5);
+      return bed ? { area: bed.index, need: true, pickable: false } : { need: true, pickable: false, why: "区域划分里没有监护床" };
     }
-    return { need: true, why: "模板涉及区域，但不知道该对应哪种区域" };
+    const cur = pick[r.recipe.id] ?? areaOf(r.current) ?? matchAreaForRecipe(r.recipe, ranges)?.index;
+    return cur !== undefined
+      ? { area: cur, need: true, pickable: true }
+      : { need: true, pickable: true, why: areaOptions.length ? "先选区域" : "区域划分里没有可选的区域" };
   }
 
-  /** 开启时用的持续时间：输入框里改的 > 设备上现在的 > 默认 */
-  // 13 型最多 10 分钟（每人 600 条记录），默认值也不能超过
-  const maxMin = maxMinutes(d.deviceType);
-  const defaultMinutes = (r: Row) => (r.def.duration === undefined ? undefined : Math.min(r.def.duration, maxMin));
-  /** 离开多久后告警：输入框清空 = 不延迟，所以不能用 ?? 往后退 */
-  const durationFor = (r: Row) =>
-    r.def.leaveDelay
-      ? r.def.label in dur
-        ? (dur[r.def.label] ?? undefined)
+  const maxMin = maxDurationMinutes(d.deviceType);
+  const delayOk = supportsLeaveDelay(d.deviceType);
+  const defaultMinutes = (r: QuickRow) =>
+    r.recipe.stayDuration ? Math.min(r.recipe.stayDuration.defaultMin, maxMin) : undefined;
+  const durationFor = (r: QuickRow) =>
+    r.recipe.leaveDelay
+      ? r.recipe.id in dur
+        ? (dur[r.recipe.id] ?? undefined)
         : r.current && durationOf(r.current)
-      : r.def.duration === undefined
-        ? undefined
-        : (dur[r.def.label] ?? (r.current && durationOf(r.current)) ?? defaultMinutes(r));
-  /** 13 型不收超时类型场景，离开多久表达不了，不显示这个输入框（久坐那种"待够"可以用加长记录数） */
-  const delayOk = leaveDelayOk(d.deviceType);
-  const showLeaveDelay = (r: Row) => !!r.def.leaveDelay && delayOk;
-  const hasMinutes = (r: Row) => r.def.duration !== undefined || showLeaveDelay(r);
-  const descOf = (r: Row) => (r.def.leaveDelay && !delayOk ? "离开监护床就告警（13 型不支持设离开多久）" : r.def.desc);
-  /** 13 型久坐时长靠加长记录数，最多 10 分钟 */
+      : r.recipe.stayDuration
+        ? (dur[r.recipe.id] ?? (r.current && durationOf(r.current)) ?? defaultMinutes(r))
+        : undefined;
+  const showLeaveDelay = (r: QuickRow) => !!r.recipe.leaveDelay && delayOk;
+  const hasMinutes = (r: QuickRow) => !!r.recipe.stayDuration || showLeaveDelay(r);
   const minutesHint = d.deviceType === 13 ? `13 型最多 ${maxMin} 分钟（设备每人只存 ${maxMin} 分钟的记录）` : undefined;
 
-  /**
-   * 开启时要不要拨紧急号码：勾选框里改的 > 设备上现在的。
-   * 场景动作叫"呼叫管理主机"（Service_call_master），实际是拨紧急号码，号码是手机号、主机或别的 SIP 号都行
-   */
-  const callFor = (r: Row) => pendingCall[r.def.label] ?? callsMaster(r.current);
-  /** 不能勾"拨紧急号码"的原因（取消勾选总是可以） */
-  function callBlock(r: Row) {
-    if (playsAudio(defs.get(r.def.label)) || playsAudio(r.current)) return "这个告警会播放提示音，平台规定播放音频和拨号只能二选一";
+  const callFor = (r: QuickRow) => pendingCall[r.recipe.id] ?? callsMaster(r.current);
+  function callBlock(r: QuickRow) {
+    if (playsAudio(r.current)) return "这个告警当前绑定了本地音频，平台规定播放音频和拨号只能二选一";
     if (!emergency.number) return "紧急号码是空的，先到“通话”页设置";
   }
   const isPhone = isMobileNumber(emergency.number);
-  /** 紧急号码是什么：所属主机 / 手机 / SIP 号 */
   const emergencyText =
-    master && master.sipUserName === emergency.number ? `主机 ${master.deviceName || master.sn}` : isPhone ? "手机" : emergency.type === 0 ? "局域网模式下号码基本不起作用" : "SIP 号";
+    master && master.sipUserName === emergency.number
+      ? `主机 ${master.deviceName || master.sn}`
+      : isPhone
+        ? "手机"
+        : emergency.type === 0
+          ? "局域网模式下号码基本不起作用"
+          : "SIP 号";
 
-  /** 告警触发的告警类型：设备上的场景优先，没开启时看模板 */
-  const alertTypeFor = (r: Row) => alertTypeOf(r.current) ?? alertTypeOf(defs.get(r.def.label));
+  const alertTypeFor = (r: QuickRow) => alertTypeOf(r.current) ?? r.recipe.defaultAlertTypeId;
   const ttsOn = (id?: string) => !!(id && ttsCfg.get(id)?.enableTtsVoiceMessage);
 
-  /** 保存语音留言开关 / 内容到告警类型的机构配置 */
+  // ---------- 下发公用方法 ----------
+
+  async function commitSceneList(label: string, nextList: Scene[], okMsg: string) {
+    setBusy(label);
+    setResult(undefined);
+    try {
+      const before = (await getSceneIssueStatus(d.id)).sceneIssueAt;
+      const filled = await fillVoiceIds(nextList, scenes, d.id);
+      const seq = await saveDeviceScenes(d.sn, filled);
+      const s = await waitIssued(d, before, seq);
+      setResult({ label, ok: s.status === "ok", text: s.text });
+      if (s.status === "ok") message.success(okMsg);
+      setScenes(await getDeviceScenes(d.id));
+      return s.status === "ok";
+    } catch (e) {
+      setResult({ label, ok: false, text: errText(e) });
+      message.error(`操作失败：${errText(e)}`);
+      return false;
+    } finally {
+      setBusy(undefined);
+    }
+  }
+
+  async function applyQuick(r: QuickRow, on: boolean, area?: number, duration = durationFor(r), call = callFor(r)) {
+    const names = [r.recipe.name, ...r.recipe.aliases];
+    let nextList: Scene[];
+    if (!on) {
+      nextList = removeScenes(scenes, names);
+    } else {
+      try {
+        const synthesized = synthesizeRecipe(r.recipe.id, d.deviceType, {
+          sceneName: r.current?.sceneName || r.recipe.name,
+          areaIndex: area,
+          minutes: duration ?? undefined,
+          timeRange: timeRangeOf(r.current),
+          callMaster: callable ? call && !playsAudio(r.current) : undefined,
+        });
+        nextList = upsertScene(scenes, synthesized, names);
+      } catch (e) {
+        setResult({ label: r.recipe.name, ok: false, text: errText(e) });
+        return;
+      }
+    }
+    const ok = await commitSceneList(r.recipe.name, nextList, `${r.recipe.name}已${on ? "开启" : "关闭"}`);
+    if (ok) {
+      setDur(({ [r.recipe.id]: _, ...rest }) => rest);
+      setPendingCall(({ [r.recipe.id]: _, ...rest }) => rest);
+    }
+  }
+
+  function commitDuration(r: QuickRow, area?: number) {
+    if (!(r.recipe.id in dur) || !r.current || busy) return;
+    const v = dur[r.recipe.id] ?? undefined;
+    if ((v === undefined && !r.recipe.leaveDelay) || v === durationOf(r.current)) return;
+    applyQuick(r, true, area, v);
+  }
+
+  async function applyCustomScene(scene: Scene) {
+    const replaceNames = builder.replaceName ? [builder.replaceName, scene.sceneName] : [scene.sceneName];
+    const nextList = upsertScene(scenes, scene, replaceNames);
+    const ok = await commitSceneList(scene.sceneName, nextList, `已保存并下发告警「${scene.sceneName}」`);
+    setCustomPresets(loadCustomAlarms());
+    if (ok) setBuilder({ open: false });
+  }
+
+  function deleteSingleScene(scene: Scene) {
+    modal.confirm({
+      title: `删除场景「${scene.sceneName}」？`,
+      content: "将从该设备移除此告警规则并立刻重新下发其余场景。",
+      okText: "删除并下发",
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const nextList = removeScenes(scenes, [scene.sceneName]);
+        await commitSceneList(scene.sceneName, nextList, `已删除「${scene.sceneName}」`);
+      },
+    });
+  }
+
+  async function applySavedPreset(p: CustomAlarmPreset) {
+    try {
+      const adapted = adaptSceneToDevice(p.scene, d.deviceType, { layout, areaRole: p.areaRole });
+      const nextList = upsertScene(scenes, adapted, [adapted.sceneName]);
+      await commitSceneList(adapted.sceneName, nextList, `已应用本机方案「${adapted.sceneName}」`);
+    } catch (e) {
+      message.error(`无法直接应用：${errText(e)}（可点击「自定义告警」手动调整）`);
+    }
+  }
+
+  // ---------- 语音留言与手表推送 ----------
+
   async function saveTts(label: string, alertTypeId: string, enable: boolean, content?: string) {
     setBusy(label);
     try {
@@ -353,19 +464,17 @@ export default function AlarmTab({
     }
   }
 
-  /** 勾选 = 先填留言内容再保存；取消 = 确认后关闭（机构里同类告警都不再打） */
-  function toggleTts(r: Row, alertTypeId: string, on: boolean) {
+  function toggleTts(r: QuickRow, alertTypeId: string, on: boolean) {
     const cur = ttsCfg.get(alertTypeId)?.ttsVoiceMessageContent;
-    if (on) return setTtsDraft({ label: r.def.label, alertTypeId, content: cur || `#DeviceName# 发生${r.def.label}，请及时处理。` });
+    if (on) return setTtsDraft({ label: r.recipe.name, alertTypeId, content: cur || `#DeviceName# 发生${r.recipe.name}，请及时处理。` });
     modal.confirm({
-      title: `关闭${r.def.label}的语音留言？`,
-      content: `语音留言按告警类型对整个机构生效，关闭后机构里所有设备的${r.def.label}都不再打语音留言电话。`,
+      title: `关闭${r.recipe.name}的语音留言？`,
+      content: `语音留言按告警类型对整个机构生效，关闭后机构里所有设备的${r.recipe.name}都不再打语音留言电话。`,
       okText: "关闭",
-      onOk: () => saveTts(r.def.label, alertTypeId, false),
+      onOk: () => saveTts(r.recipe.name, alertTypeId, false),
     });
   }
 
-  /** 单独给这类告警开 / 关推送到护工手表：按告警类型对整个机构生效 */
   async function toggleWatch(label: string, alertTypeId: string, on: boolean) {
     setBusy(label);
     try {
@@ -393,45 +502,15 @@ export default function AlarmTab({
     }
   }
 
-  async function apply(r: Row, on: boolean, area?: number, duration = durationFor(r), call = callFor(r)) {
-    const tpl = defs.get(r.def.label);
-    const t = tpls.get(r.def.label);
-    setBusy(r.def.label);
-    setResult(undefined);
-    try {
-      const list = toggleScene(
-        scenes,
-        r.def.names,
-        on && tpl && t
-          ? { name: t.name, scene: tpl, area, duration: duration ?? undefined, mode: r.def.leaveDelay ? "leave" : "stay", deviceType: d.deviceType, callMaster: callable ? call && !playsAudio(tpl) : undefined }
-          : undefined,
-      );
-      const before = (await getSceneIssueStatus(d.id)).sceneIssueAt;
-      const seq = await saveDeviceScenes(d.sn, list);
-      const s = await waitIssued(d, before, seq);
-      setResult({ label: r.def.label, ok: s.status === "ok", text: s.text });
-      if (s.status === "ok") message.success(`${r.def.label}已${on ? "开启" : "关闭"}`);
-      // 平台记录已保存，无论设备是否应答都重新读一次
-      setScenes(await getDeviceScenes(d.id));
-      setDur(({ [r.def.label]: _, ...rest }) => rest);
-      setPendingCall(({ [r.def.label]: _, ...rest }) => rest);
-    } catch (e) {
-      setResult({ label: r.def.label, ok: false, text: errText(e) });
-    } finally {
-      setBusy(undefined);
-    }
-  }
-
-  /** 已开启时改了持续时间：直接重新下发（离开多久清空 = 改回一离开就告警） */
-  function commitDuration(r: Row, area?: number) {
-    if (!(r.def.label in dur) || !r.current || busy) return;
-    const v = dur[r.def.label] ?? undefined;
-    if ((v === undefined && !r.def.leaveDelay) || v === durationOf(r.current)) return;
-    apply(r, true, area, v);
-  }
-
-  // 设备上的场景没读回来之前不让开关：保存是整体覆盖，会把只在设备上的场景删掉
-  const blocked = !canScene ? "当前账号无雷达场景设置权限" : d.isDisabled ? "设备已停用" : !online ? "设备离线，无法下发" : deviceRead.state === "reading" ? "正在读设备上的场景" : undefined;
+  const blocked = !canScene
+    ? "当前账号无雷达场景设置权限"
+    : d.isDisabled
+      ? "设备已停用"
+      : !online
+        ? "设备离线，无法下发"
+        : deviceRead.state === "reading"
+          ? "正在读设备上的场景"
+          : undefined;
 
   if (loading)
     return (
@@ -442,23 +521,34 @@ export default function AlarmTab({
 
   return (
     <div className="detail-body">
+      {/* 卡片 1：免模板常用快捷告警 */}
       <div className="ops-card" data-spot="alarm">
         <h2>
-          常用告警
+          快捷告警（免模板合成）
           <HelpTip
-            title="告警下发与场景说明"
+            title="无模板告警合成说明"
             content={
               <>
-                开启时按场景模板默认规则下发；久坐提醒按所选区域和时长下发，持续坐着超过设定时间才触发
+                所有告警均根据设备型号（{d.deviceType} 型）自动合成合规规则，不再依赖平台模板。
                 {delayOk
-                  ? "；离床告警填写「离开多久」时由设备独立计时，留空则一离开即告警"
-                  : `（13 型最多 ${maxMin} 分钟，离床告警一离开即触发，不支持延迟）`}
-                {others > 0 ? `；设备上另有 ${others} 个自定义场景，开关此处告警不会影响它们` : ""}
-                。如需修改复杂条件或跨设备批量下发，请使用「批量告警」。
+                  ? "支持离床延迟、停留滞留自动生成设备独立计时（timeout）；"
+                  : `13 型固件不支持延迟离床，停留类告警自动转为连续记录窗口（上限 ${maxMin} 分钟）；`}
+                如需设定生效时段、多条件组合或创建多条差异化规则，请直接点击下方「+ 自定义告警」自由编排。
               </>
             }
           />
-          <Button size="small" type="text" icon={<ReloadOutlined />} disabled={!!busy} onClick={() => load()} title="重新读取" style={{ marginLeft: "auto" }} />
+          <Space size={6} style={{ marginLeft: "auto" }}>
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlusOutlined />}
+              disabled={!!blocked || !!busy}
+              onClick={() => setBuilder({ open: true })}
+            >
+              自定义告警
+            </Button>
+            <Button size="small" type="text" icon={<ReloadOutlined />} disabled={!!busy} onClick={() => load()} title="重新读取" />
+          </Space>
         </h2>
         {error && <Alert type="error" showIcon style={{ marginBottom: 10 }} message={`读取失败：${error}`} />}
         {blocked && deviceRead.state !== "reading" && <Alert type="warning" showIcon style={{ marginBottom: 10 }} message={`${blocked}，开关暂不可用`} />}
@@ -477,27 +567,33 @@ export default function AlarmTab({
         )}
         {deviceRead.state === "ok" && !!deviceRead.extra && (
           <p className="muted small" style={{ marginBottom: 10 }}>
-            设备上有 {deviceRead.extra} 个场景平台没有记录（例如删掉设备后重新添加），已按设备读回的显示，开关时会一起保存到平台。
+            设备上有 {deviceRead.extra} 个场景平台没有记录（例如删掉设备后重新添加），已按设备读回的显示，修改时会一起保存到平台。
           </p>
         )}
+
         <ul className="alarm-list">
           {rows.map((r) => {
             const on = !!r.current;
             const a = areaFor(r);
             const curArea = areaOf(r.current);
-            const noTpl = !r.tpl ? `平台上还没有这个型号的"${r.def.label}"模板` : !defs.get(r.def.label) ? "读取模板失败" : undefined;
-            const why = blocked ?? (on ? undefined : noTpl ?? a.why);
-            const isBusy = busy === r.def.label;
+            const curTime = timeRangeOf(r.current);
+            const why = blocked ?? (on ? undefined : a.why);
+            const isBusy = busy === r.recipe.name;
             const alertType = alertTypeFor(r);
             const ttsAlert = tts ? alertType : undefined;
             return (
-              <li key={r.def.label} className={[noTpl && !on && "muted", hasMinutes(r) && "wide"].filter(Boolean).join(" ") || undefined}>
+              <li key={r.recipe.id} className={hasMinutes(r) ? "wide" : undefined}>
                 <div className="alarm-name">
-                  <b>{r.def.label}</b>
-                  {r.current && r.current.sceneName !== (r.tpl?.name ?? r.def.label) && (
-                    <Tag bordered={false}>{r.current.sceneName}</Tag>
+                  <b>{r.recipe.name}</b>
+                  {r.current && r.current.sceneName !== r.recipe.name && <Tag bordered={false}>{r.current.sceneName}</Tag>}
+                  {curTime && (
+                    <Tag color="geekblue" bordered={false}>
+                      时段 {curTime}
+                    </Tag>
                   )}
-                  <small>{noTpl && !on ? noTpl : descOf(r)}</small>
+                  <small>
+                    {r.recipe.leaveDelay && !delayOk ? "离开监护床即告警（13 型固件不支持延迟离床）" : r.recipe.desc}
+                  </small>
                 </div>
                 <div className="alarm-area">
                   {showLeaveDelay(r) && (
@@ -512,14 +608,14 @@ export default function AlarmTab({
                         suffix="分钟后"
                         placeholder="立即"
                         disabled={!!blocked || !!busy}
-                        value={r.def.label in dur ? dur[r.def.label] : ((r.current && durationOf(r.current)) ?? null)}
-                        onChange={(v) => setDur((m) => ({ ...m, [r.def.label]: v }))}
+                        value={r.recipe.id in dur ? dur[r.recipe.id] : ((r.current && durationOf(r.current)) ?? null)}
+                        onChange={(v) => setDur((m) => ({ ...m, [r.recipe.id]: v }))}
                         onBlur={() => commitDuration(r, a.area)}
                         onPressEnter={() => commitDuration(r, a.area)}
                       />
                     </Tooltip>
                   )}
-                  {r.def.duration !== undefined && (
+                  {r.recipe.stayDuration && (
                     <Tooltip title={minutesHint}>
                       <InputNumber
                         size="small"
@@ -531,26 +627,31 @@ export default function AlarmTab({
                         suffix="分钟"
                         placeholder={String(defaultMinutes(r))}
                         disabled={!!blocked || !!busy}
-                        value={dur[r.def.label] !== undefined ? dur[r.def.label] : on ? ((r.current && durationOf(r.current)) ?? null) : defaultMinutes(r)}
-                        onChange={(v) => setDur((m) => ({ ...m, [r.def.label]: v }))}
+                        value={
+                          dur[r.recipe.id] !== undefined
+                            ? dur[r.recipe.id]
+                            : on
+                              ? ((r.current && durationOf(r.current)) ?? null)
+                              : defaultMinutes(r)
+                        }
+                        onChange={(v) => setDur((m) => ({ ...m, [r.recipe.id]: v }))}
                         onBlur={() => commitDuration(r, a.area)}
                         onPressEnter={() => commitDuration(r, a.area)}
                       />
                     </Tooltip>
                   )}
-                  {r.def.duration !== undefined && minutesHint && <span className="small muted">最多 {maxMin} 分钟</span>}
-                  {r.def.area === "pick" && a.need && areaOptions.length > 0 ? (
+                  {r.recipe.stayDuration && minutesHint && <span className="small muted">最多 {maxMin} 分钟</span>}
+                  {a.pickable && a.need && areaOptions.length > 0 ? (
                     <Select
                       size="small"
                       style={{ width: 180 }}
                       placeholder="选区域"
                       disabled={!!blocked || !!busy}
-                      value={pick[r.def.label] ?? curArea}
+                      value={pick[r.recipe.id] ?? curArea ?? a.area}
                       options={areaOptions}
                       onChange={(v) => {
-                        setPick((p) => ({ ...p, [r.def.label]: v }));
-                        // 已开启时换区域直接重新下发
-                        if (on && v !== curArea) apply(r, true, v);
+                        setPick((p) => ({ ...p, [r.recipe.id]: v }));
+                        if (on && v !== curArea) applyQuick(r, true, v);
                       }}
                     />
                   ) : on && curArea !== undefined ? (
@@ -567,9 +668,8 @@ export default function AlarmTab({
                         disabled={!!blocked || !!busy || (!callFor(r) && !!callBlock(r))}
                         onChange={(e) => {
                           const v = e.target.checked;
-                          // 已开启时直接重新下发，未开启的记下来，开启时带上
-                          if (on) apply(r, true, a.area, undefined, v);
-                          else setPendingCall((p) => ({ ...p, [r.def.label]: v }));
+                          if (on) applyQuick(r, true, a.area, undefined, v);
+                          else setPendingCall((p) => ({ ...p, [r.recipe.id]: v }));
                         }}
                       >
                         <span className="small">拨紧急号码</span>
@@ -614,7 +714,7 @@ export default function AlarmTab({
                       <Checkbox
                         checked={watchAll || watchPushOn(ttsCfg.get(alertType))}
                         disabled={!canAlertType || watchAll || !!busy || !ttsCfg.has(alertType)}
-                        onChange={(e) => toggleWatch(r.def.label, alertType, e.target.checked)}
+                        onChange={(e) => toggleWatch(r.recipe.name, alertType, e.target.checked)}
                       >
                         <span className="small">推到手表</span>
                       </Checkbox>
@@ -627,29 +727,61 @@ export default function AlarmTab({
                       size="small"
                       disabled={!!busy}
                       style={{ padding: 0, height: "auto" }}
-                      onClick={() => setTtsDraft({ label: r.def.label, alertTypeId: ttsAlert, content: ttsCfg.get(ttsAlert)?.ttsVoiceMessageContent ?? "" })}
+                      onClick={() =>
+                        setTtsDraft({
+                          label: r.recipe.name,
+                          alertTypeId: ttsAlert,
+                          content: ttsCfg.get(ttsAlert)?.ttsVoiceMessageContent ?? "",
+                        })
+                      }
                     >
                       改留言
                     </PermButton>
                   )}
+                  <Tooltip title="打开自定义规则编排器微调时段、条件或动作">
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<SlidersOutlined />}
+                      disabled={!!blocked || !!busy}
+                      onClick={() =>
+                        setBuilder({
+                          open: true,
+                          initialScene: r.current,
+                          initialRecipeId: r.current ? undefined : r.recipe.id,
+                          replaceName: r.current?.sceneName,
+                        })
+                      }
+                    />
+                  </Tooltip>
                 </div>
                 <Tooltip title={why}>
                   <Switch
                     checked={on}
                     loading={isBusy}
                     disabled={!!why || (!!busy && !isBusy)}
-                    onChange={(v) => apply(r, v, a.area)}
+                    onChange={(v) => applyQuick(r, v, a.area)}
                   />
                 </Tooltip>
               </li>
             );
           })}
         </ul>
+
+        {extraSupportedCount > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setShowMoreQuick((v) => !v)}>
+              {showMoreQuick ? "收起扩展快捷告警" : `展开更多快捷告警（马桶/淋浴/夜间出没/体征异常等 +${extraSupportedCount} 项）`}
+            </Button>
+          </div>
+        )}
+
         {result && (
           <p className={`small ${result.ok ? "muted" : "err-text"}`} style={{ marginTop: 10 }}>
             {result.label}：{result.ok ? `设备已应答（${result.text}）` : `下发失败：${result.text}`}
           </p>
         )}
+
         {callable && (
           <p className="muted small" style={{ marginTop: 10 }}>
             {emergency.number ? (
@@ -674,6 +806,7 @@ export default function AlarmTab({
             </Button>
           </p>
         )}
+
         {tts && (
           <div className="muted small" style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <span>语音留言电话</span>
@@ -699,7 +832,13 @@ export default function AlarmTab({
             ) : (
               <>
                 {ttsPhone.value ? <span className="mono">{ttsPhone.value}</span> : "还没填"}
-                <PermButton perm={RES.radarConfig} type="link" size="small" onClick={() => setTtsPhone((p) => ({ ...p, editing: p.value }))} style={{ padding: "0 4px", height: "auto" }}>
+                <PermButton
+                  perm={RES.radarConfig}
+                  type="link"
+                  size="small"
+                  onClick={() => setTtsPhone((p) => ({ ...p, editing: p.value }))}
+                  style={{ padding: "0 4px", height: "auto" }}
+                >
                   {ttsPhone.value ? "修改" : "去填写"}
                 </PermButton>
               </>
@@ -711,39 +850,163 @@ export default function AlarmTab({
             />
           </div>
         )}
-        <Modal
-          open={!!ttsDraft}
-          title={`${ttsDraft?.label ?? ""}的语音留言内容`}
-          okText="保存并开启"
-          okButtonProps={{ disabled: !ttsDraft?.content.trim(), loading: !!ttsDraft && busy === ttsDraft.label }}
-          onCancel={() => setTtsDraft(undefined)}
-          onOk={async () => {
-            if (ttsDraft && (await saveTts(ttsDraft.label, ttsDraft.alertTypeId, true, ttsDraft.content.trim()))) setTtsDraft(undefined);
-          }}
-          destroyOnHidden
-        >
-          <Input.TextArea
-            rows={3}
-            maxLength={TTS_MAX_LENGTH}
-            showCount
-            value={ttsDraft?.content}
-            onChange={(e) => setTtsDraft((t) => t && { ...t, content: e.target.value })}
-          />
-          <p className="muted small" style={{ marginTop: 14 }}>
-            点下面的变量插到末尾，打电话时换成实际内容：
-          </p>
-          <div>
-            {TTS_VARIABLES.map((v) => (
-              <Tag key={v.token} style={{ cursor: "pointer" }} onClick={() => setTtsDraft((t) => t && { ...t, content: t.content + v.token })}>
-                {v.label}
-              </Tag>
-            ))}
-          </div>
-          <p className="muted small" style={{ marginTop: 10 }}>
-            保存到这个告警类型的机构配置，机构里所有设备的{ttsDraft?.label}都用这段留言。
-          </p>
-        </Modal>
       </div>
+
+      {/* 卡片 2：设备全部生效场景 & 自由编排管理 */}
+      <div className="ops-card" style={{ marginTop: 12 }}>
+        <h2>
+          设备全部生效告警（{active.length} 条）
+          <Space size={6} style={{ marginLeft: "auto" }}>
+            {customPresets.length > 0 && (
+              <Dropdown
+                disabled={!!blocked || !!busy}
+                menu={{
+                  items: customPresets.map((p) => ({
+                    key: p.id,
+                    label: (
+                      <div className="sb-preset-menu-item">
+                        <span onClick={() => applySavedPreset(p)}>
+                          <b>{p.name}</b>
+                          {p.desc && <small className="muted" style={{ display: "block" }}>{p.desc.slice(0, 48)}</small>}
+                        </span>
+                        <Button
+                          size="small"
+                          type="text"
+                          danger
+                          icon={<DeleteOutlined />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCustomPresets(deleteCustomAlarm(p.id));
+                          }}
+                        />
+                      </div>
+                    ),
+                  })),
+                }}
+              >
+                <Button size="small">从本机方案添加 ({customPresets.length})</Button>
+              </Dropdown>
+            )}
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              icon={<PlusOutlined />}
+              disabled={!!blocked || !!busy}
+              onClick={() => setBuilder({ open: true })}
+            >
+              新建自定义告警
+            </Button>
+          </Space>
+        </h2>
+
+        {!active.length ? (
+          <p className="muted small">当前设备上还没有启用任何告警场景。可在上方开启快捷告警，或点击「新建自定义告警」自由组合条件与动作。</p>
+        ) : (
+          <ul className="alarm-scene-list">
+            {active.map((s) => {
+              const mode = MODE_TAG[s.conditionType ?? "conditions"] ?? MODE_TAG.conditions!;
+              return (
+                <li key={s.id || s.sceneName}>
+                  <div className="alarm-scene-main">
+                    <div className="alarm-scene-title">
+                      <b>{s.sceneName}</b>
+                      <Tag color={mode.color} bordered={false}>{mode.label}</Tag>
+                    </div>
+                    <small className="muted">{describeScene(s, { deviceType: d.deviceType, zones: ranges, alertTypeNames })}</small>
+                  </div>
+                  <Space size={2}>
+                    <Tooltip title="编辑规则">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<EditOutlined />}
+                        disabled={!!blocked || !!busy}
+                        onClick={() => setBuilder({ open: true, initialScene: s, replaceName: s.sceneName })}
+                      />
+                    </Tooltip>
+                    <Tooltip title="复制出一条新告警（例如按白天/夜间分别设置）">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<CopyOutlined />}
+                        disabled={!!blocked || !!busy}
+                        onClick={() =>
+                          setBuilder({
+                            open: true,
+                            initialScene: { ...s, id: undefined, sceneName: `${s.sceneName}-2` },
+                            title: `基于「${s.sceneName}」复制自定义告警`,
+                          })
+                        }
+                      />
+                    </Tooltip>
+                    <Tooltip title="删除此场景">
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        disabled={!!blocked || !!busy}
+                        onClick={() => deleteSingleScene(s)}
+                      />
+                    </Tooltip>
+                  </Space>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {/* 自定义规则编排弹窗 */}
+      <SceneBuilderModal
+        open={builder.open}
+        title={builder.title}
+        deviceType={d.deviceType}
+        deviceId={d.id}
+        zones={ranges}
+        alertTypes={alertTypes}
+        initialScene={builder.initialScene}
+        initialRecipeId={builder.initialRecipeId}
+        existingNames={active.map((s) => s.sceneName)}
+        confirmLoading={!!busy}
+        onCancel={() => setBuilder({ open: false })}
+        onSubmit={applyCustomScene}
+      />
+
+      {/* 语音留言文案弹窗 */}
+      <Modal
+        open={!!ttsDraft}
+        title={`${ttsDraft?.label ?? ""}的语音留言内容`}
+        okText="保存并开启"
+        okButtonProps={{ disabled: !ttsDraft?.content.trim(), loading: !!ttsDraft && busy === ttsDraft.label }}
+        onCancel={() => setTtsDraft(undefined)}
+        onOk={async () => {
+          if (ttsDraft && (await saveTts(ttsDraft.label, ttsDraft.alertTypeId, true, ttsDraft.content.trim()))) setTtsDraft(undefined);
+        }}
+        destroyOnHidden
+      >
+        <Input.TextArea
+          rows={3}
+          maxLength={TTS_MAX_LENGTH}
+          showCount
+          value={ttsDraft?.content}
+          onChange={(e) => setTtsDraft((t) => t && { ...t, content: e.target.value })}
+        />
+        <p className="muted small" style={{ marginTop: 14 }}>
+          点下面的变量插到末尾，打电话时换成实际内容：
+        </p>
+        <div>
+          {TTS_VARIABLES.map((v) => (
+            <Tag key={v.token} style={{ cursor: "pointer" }} onClick={() => setTtsDraft((t) => t && { ...t, content: t.content + v.token })}>
+              {v.label}
+            </Tag>
+          ))}
+        </div>
+        <p className="muted small" style={{ marginTop: 10 }}>
+          保存到这个告警类型的机构配置，机构里所有设备的{ttsDraft?.label}都用这段留言。
+        </p>
+      </Modal>
     </div>
   );
 }

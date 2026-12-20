@@ -1,6 +1,6 @@
 import type { MasterOption } from "@radar/setup/api/master";
-import type { SceneTemplate } from "@radar/setup/api/scene";
-import { leaveDelayOk, maxMinutes, pickTemplates, tplKey } from "@radar/setup/scenes/plan";
+import { maxMinutes } from "@radar/setup/scenes/plan";
+import { isRecipeSupported, recipesForDeviceType, supportsLeaveDelay } from "@radar/setup/scenes/synthesizer";
 import type { AlarmSelection, CallSetupConfig, MemberSetupConfig } from "@radar/setup/setup/engine";
 import { SCENE_PRESETS, type ScenePresetKey } from "@radar/setup/setup/presets";
 import { SelectField } from "./OptionPickerSheet";
@@ -8,7 +8,6 @@ import { SelectField } from "./OptionPickerSheet";
 export function AdvancedOptionsContent({
   preset,
   activeType,
-  templates,
   alarms,
   onAlarmsChange,
   callable,
@@ -21,7 +20,6 @@ export function AdvancedOptionsContent({
 }: {
   preset: ScenePresetKey;
   activeType: number;
-  templates: SceneTemplate[];
   alarms: AlarmSelection[];
   onAlarmsChange: (next: AlarmSelection[]) => void;
   callable: boolean;
@@ -32,28 +30,29 @@ export function AdvancedOptionsContent({
   onMemberCfgChange: (next: MemberSetupConfig) => void;
   existingResident?: string;
 }) {
-  const tplMap = pickTemplates(templates);
   const is13 = activeType === 13;
+  const existingIds = new Set(alarms.map((a) => a.item.recipeId));
+  const extraRecipes = recipesForDeviceType(activeType).filter((r) => !existingIds.has(r.id));
 
   return (
     <div>
-      {/* 1. 告警套餐 */}
+      {/* 1. 告警套餐（免模板合成 + 可自由追加） */}
       <div className="m-label" style={{ marginBottom: 8 }}>
-        1. 告警套餐（按「{SCENE_PRESETS[preset].title}」推荐）
+        1. 告警规则（按「{SCENE_PRESETS[preset].title}」推荐 · 免模板）
       </div>
-      <div className="m-card" style={{ padding: "4px 12px", marginBottom: 16 }}>
+      <div className="m-card" style={{ padding: "4px 12px", marginBottom: 12 }}>
         {alarms.map((a, idx) => {
-          const hasTpl = a.item.names.some((n) => tplMap.has(tplKey(activeType, n)));
+          const supported = isRecipeSupported(a.item.recipeId, activeType);
           const isLeave = a.item.leaveDelay !== undefined;
           const isStay = a.item.duration !== undefined;
-          const delaySupported = isLeave ? leaveDelayOk(activeType) : true;
-          const enabled = a.enabled && hasTpl;
+          const delaySupported = isLeave ? supportsLeaveDelay(activeType) : true;
+          const enabled = a.enabled && supported;
           return (
             <div key={a.item.label} className="m-list-item" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
               <div className="m-row" style={{ justifyContent: "space-between" }}>
                 <div style={{ minWidth: 0 }}>
                   <b style={{ fontSize: 13 }}>
-                    {a.item.label} {!hasTpl && <span className="m-chip">此型号无模板</span>}
+                    {a.item.label} {!supported && <span className="m-chip">此型号不支持</span>}
                   </b>
                   <div className="small muted">
                     {a.item.desc}
@@ -62,9 +61,9 @@ export function AdvancedOptionsContent({
                 </div>
                 <button
                   type="button"
-                  disabled={!hasTpl}
+                  disabled={!supported}
                   className={`m-switch${enabled ? " on" : ""}`}
-                  style={{ opacity: hasTpl ? 1 : 0.4 }}
+                  style={{ opacity: supported ? 1 : 0.4 }}
                   onClick={() => onAlarmsChange(alarms.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x)))}
                   aria-label={a.item.label}
                 />
@@ -108,6 +107,44 @@ export function AdvancedOptionsContent({
           );
         })}
       </div>
+      {extraRecipes.length > 0 && (
+        <div style={{ marginBottom: 16 }}>
+          <SelectField
+            title="追加更多自定义告警"
+            zIndex={130}
+            value=""
+            placeholder="+ 追加更多告警（体征 / 夜间出没 / 滞留 / 语音等）"
+            options={extraRecipes.map((r) => ({
+              value: r.id,
+              label: `${r.name}（${r.category}）`,
+              sub: r.desc,
+            }))}
+            onChange={(id) => {
+              const r = extraRecipes.find((x) => x.id === id);
+              if (!r) return;
+              onAlarmsChange([
+                ...alarms,
+                {
+                  item: {
+                    recipeId: r.id,
+                    label: r.name,
+                    names: [r.name, ...r.aliases],
+                    desc: r.desc,
+                    area: r.area?.kind === "bed" ? { kind: "bed" } : r.area?.kind === "space" ? { kind: "space", spaceType: r.area.spaceType, label: r.area.label } : undefined,
+                    duration: r.stayDuration?.defaultMin,
+                    leaveDelay: r.leaveDelay?.defaultMin,
+                    timeRange: r.defaultTimeRange,
+                    defaultOn: true,
+                  },
+                  enabled: true,
+                  minutes: r.leaveDelay?.defaultMin ?? (r.stayDuration ? Math.min(r.stayDuration.defaultMin, maxMinutes(activeType)) : undefined),
+                  timeRange: r.defaultTimeRange,
+                },
+              ]);
+            }}
+          />
+        </div>
+      )}
 
       {/* 2. 紧急通话 / TTS 语音留言 */}
       <div className="m-label" style={{ marginBottom: 8 }}>

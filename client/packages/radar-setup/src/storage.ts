@@ -21,6 +21,7 @@ export const STORAGE_KEYS = {
   exprHistory: "ops:expr-history",
   propGroup: "ops:prop-group",
   replayOptions: "ops:replay-options",
+  customAlarms: "ops:custom-alarms",
   guidePos: "ops:guide:pos",
   guide: (orgId: string) => `ops:guide:${orgId}`,
   slimAngle: (sn: string) => `ops:slim-angle:v2:${sn}`,

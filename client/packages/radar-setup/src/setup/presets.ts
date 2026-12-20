@@ -26,9 +26,11 @@ import { newId } from "../rooms/radarSlot";
 export type ScenePresetKey = "bedroom" | "bathroom" | "living";
 
 export interface AlarmPresetItem {
+  /** 对应的内置无模板配方 ID（见 scenes/synthesizer.ts ALARM_RECIPES） */
+  recipeId: string;
   /** 界面展示名 */
   label: string;
-  /** 匹配的平台模板名（按顺序取第一个存在的） */
+  /** 兼容历史场景名（用于识别并替换设备上已有同名场景） */
   names: string[];
   /** 一句话说明 */
   desc: string;
@@ -36,8 +38,10 @@ export interface AlarmPresetItem {
   area?: { kind: "bed" } | { kind: "space"; spaceType: number; label: string };
   /** 持续时间默认值（分钟，久坐/滞留类） */
   duration?: number;
-  /** 离床延迟默认值（分钟，undefined 表示立即告警，6/15 型可调，13 型固定立即） */
+  /** 离床延迟默认值（分钟，undefined 表示不适用；0 表示立即告警；6/15/12 型可调，13 型固定立即） */
   leaveDelay?: number;
+  /** 默认生效时段（可选，如 "22:00-06:00"） */
+  timeRange?: string;
   /** 默认是否勾选 */
   defaultOn: boolean;
   /** 触发时默认是否联动呼叫（能通话型号开启紧急呼叫时） */
@@ -78,10 +82,11 @@ export const SCENE_PRESETS: Record<ScenePresetKey, ScenePreset> = {
     installHeight: 2.2,
     defaultCreateBed: true,
     alarms: [
-      { label: "跌倒告警", names: ["跌倒告警", "跌倒报警", "确认跌倒"], desc: "确认发生跌倒时立即告警", defaultOn: true, defaultCall: true },
-      { label: "疑似跌倒", names: ["疑似跌倒", "疑似跌倒告警"], desc: "检测到疑似跌倒动作时尽快提醒", defaultOn: true },
-      { label: "离床告警", names: ["离床告警", "离床报警"], desc: "离开监护床（6/15 型可设延迟分钟数）", area: { kind: "bed" }, leaveDelay: 10, defaultOn: true },
-      { label: "床上坐起告警", names: ["床上坐起告警", "床上坐起", "坐起告警"], desc: "在监护床上坐起时提醒防坠床", area: { kind: "bed" }, defaultOn: false },
+      { recipeId: "fall", label: "跌倒告警", names: ["跌倒告警", "跌倒报警", "确认跌倒"], desc: "确认发生跌倒时立即告警", defaultOn: true, defaultCall: true },
+      { recipeId: "suspected_fall", label: "疑似跌倒", names: ["疑似跌倒", "疑似跌倒告警"], desc: "检测到疑似跌倒动作时尽快提醒", defaultOn: true },
+      { recipeId: "leave_bed", label: "离床告警", names: ["离床告警", "离床报警"], desc: "离开监护床（6/15/12 型可设延迟分钟数）", area: { kind: "bed" }, leaveDelay: 10, defaultOn: true },
+      { recipeId: "sit_up", label: "床上坐起告警", names: ["床上坐起告警", "床上坐起", "坐起告警"], desc: "在监护床上坐起时提醒防坠床", area: { kind: "bed" }, defaultOn: false },
+      { recipeId: "floor_sit", label: "坐地告警", names: ["坐地告警", "坐地确认"], desc: "确认坐于地面时告警", defaultOn: false },
     ],
   },
   bathroom: {
@@ -96,10 +101,11 @@ export const SCENE_PRESETS: Record<ScenePresetKey, ScenePreset> = {
     installHeight: 2.5,
     defaultCreateBed: false,
     alarms: [
-      { label: "跌倒告警", names: ["跌倒告警", "跌倒报警", "确认跌倒"], desc: "卫生间内确认跌倒时立即告警", defaultOn: true, defaultCall: true },
-      { label: "疑似跌倒", names: ["疑似跌倒", "疑似跌倒告警"], desc: "检测到疑似滑倒时尽快提醒", defaultOn: true },
-      { label: "马桶久坐", names: ["马桶久坐"], desc: "在马桶区停留超过设定时间", area: { kind: "space", spaceType: 56, label: "马桶区" }, duration: 15, defaultOn: true },
-      { label: "房间滞留告警", names: ["房间滞留告警", "房间滞留"], desc: "在卫生间停留过久未离开", defaultOn: false },
+      { recipeId: "fall", label: "跌倒告警", names: ["跌倒告警", "跌倒报警", "确认跌倒"], desc: "卫生间内确认跌倒时立即告警", defaultOn: true, defaultCall: true },
+      { recipeId: "suspected_fall", label: "疑似跌倒", names: ["疑似跌倒", "疑似跌倒告警"], desc: "检测到疑似滑倒时尽快提醒", defaultOn: true },
+      { recipeId: "toilet_sit", label: "马桶久坐", names: ["马桶久坐"], desc: "在马桶区停留超过设定时间", area: { kind: "space", spaceType: 56, label: "马桶区" }, duration: 15, defaultOn: true },
+      { recipeId: "shower_long", label: "淋浴过久", names: ["淋浴过久"], desc: "在淋浴区停留超过设定时间", area: { kind: "space", spaceType: 57, label: "淋浴区" }, duration: 20, defaultOn: false },
+      { recipeId: "room_stay", label: "房间滞留告警", names: ["房间滞留告警", "房间滞留"], desc: "在卫生间停留过久未离开", duration: 30, defaultOn: false },
     ],
   },
   living: {
@@ -114,9 +120,10 @@ export const SCENE_PRESETS: Record<ScenePresetKey, ScenePreset> = {
     installHeight: 2.4,
     defaultCreateBed: false,
     alarms: [
-      { label: "跌倒告警", names: ["跌倒告警", "跌倒报警", "确认跌倒"], desc: "确认跌倒时立即告警", defaultOn: true, defaultCall: true },
-      { label: "疑似跌倒", names: ["疑似跌倒", "疑似跌倒告警"], desc: "检测到疑似跌倒时尽快提醒", defaultOn: true },
-      { label: "久坐提醒", names: ["久坐提醒"], desc: "在沙发区久坐超过设定时间", area: { kind: "space", spaceType: 52, label: "沙发区" }, duration: 30, defaultOn: false },
+      { recipeId: "fall", label: "跌倒告警", names: ["跌倒告警", "跌倒报警", "确认跌倒"], desc: "确认跌倒时立即告警", defaultOn: true, defaultCall: true },
+      { recipeId: "suspected_fall", label: "疑似跌倒", names: ["疑似跌倒", "疑似跌倒告警"], desc: "检测到疑似跌倒时尽快提醒", defaultOn: true },
+      { recipeId: "sedentary", label: "久坐提醒", names: ["久坐提醒", "久坐告警"], desc: "在沙发区久坐超过设定时间", area: { kind: "space", spaceType: 52, label: "沙发区" }, duration: 30, defaultOn: false },
+      { recipeId: "floor_sit", label: "坐地告警", names: ["坐地告警", "坐地确认"], desc: "确认坐于地面时告警", defaultOn: false },
     ],
   },
 };

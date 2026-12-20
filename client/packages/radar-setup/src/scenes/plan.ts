@@ -1,6 +1,17 @@
 import type { Radar } from "../api/device";
 import { BATHROOM, BEDROOM } from "../rooms/installArea";
 import { INSTALL_AREA, type LayoutRange, type RadarLayout, type Scene, type SceneTemplate } from "../api/scene";
+import {
+  adaptSceneToDevice,
+  getRecipe,
+  isRecipeSupported,
+  matchAreaForRecipe,
+  maxDurationMinutes,
+  supportsLeaveDelay,
+  synthesizeRecipe,
+  type CustomAlarmPreset,
+  type RecipeParams,
+} from "./synthesizer";
 
 /**
  * 批量场景：每台设备要怎么改。
@@ -293,12 +304,20 @@ function withMinutes(s: Scene, minutes: number, deviceType?: number, mode: Durat
   return toLongWindow(s, minutes);
 }
 
-/** 场景要待够几分钟才触发：超时类型看 timeout，13 型看区域条件的记录数（至少 1 分钟才算）；都不是时没有 */
+/** 场景要待够/离开几分钟才触发：超时类型看 timeout；12 型看 rs_outbed/inbed_duration；13 型看 COUNT 窗口记录数（至少 1 分钟） */
 export function durationOf(s: Scene) {
   if (s.conditionType === "timeout") return s.timeout ? Math.round(s.timeout / 60) : undefined;
-  const area = s.conditions?.find((c) => c.property && AREA_PROPS.has(c.property) && c.aggregation === "COUNT");
-  const n = Number(area?.range);
-  return area && area.operator === "==" && Number(area.target) === n && n >= RECORDS_PER_MINUTE ? Math.round(n / RECORDS_PER_MINUTE) : undefined;
+  const rsDur = s.conditions?.find((c) => c.property === "rs_outbed_duration" || c.property === "rs_inbed_duration");
+  if (rsDur && rsDur.target !== undefined) {
+    const m = Number(rsDur.target);
+    if (Number.isFinite(m) && m >= 1) return Math.round(m);
+  }
+  const longCond = s.conditions?.find((c) => {
+    if (c.aggregation !== "COUNT") return false;
+    const n = Number(c.range);
+    return c.operator === "==" && Number(c.target) === n && n >= RECORDS_PER_MINUTE;
+  });
+  return longCond ? Math.round(Number(longCond.range) / RECORDS_PER_MINUTE) : undefined;
 }
 
 /**
@@ -337,6 +356,200 @@ export function toggleScene(
     list.push(old ? { ...scene, id: old.id } : scene);
   }
   return list.map((s) => ({ ...s, isDisabled: false }));
+}
+
+/**
+ * 无模板更新 / 新增一条场景到设备完整列表：
+ * - 去掉已停用场景（与平台保存逻辑一致）；
+ * - 若 replaceNames（或同 sceneName）已存在则原地保留其 id 并替换为新规则；否则追加；
+ * - 仅替换指定场景，设备上其他场景原样带回。
+ */
+export function upsertScene(current: Scene[], next: Scene, replaceNames?: string[]): Scene[] {
+  const active = current.filter((s) => !s.isDisabled);
+  const targets = new Set([next.sceneName, ...(replaceNames ?? [])]);
+  const old = active.find((s) => targets.has(s.sceneName));
+  const rest = active.filter((s) => !targets.has(s.sceneName));
+  const merged: Scene = { ...next, ...(old?.id ? { id: old.id } : {}), isDisabled: false };
+  return [...rest, merged].map((s) => ({ ...s, isDisabled: false }));
+}
+
+/** 从设备场景列表中移除指定名称（或别名）的场景 */
+export function removeScenes(current: Scene[], names: string[]): Scene[] {
+  const drop = new Set(names);
+  return current
+    .filter((s) => !s.isDisabled && !drop.has(s.sceneName))
+    .map((s) => ({ ...s, isDisabled: false }));
+}
+
+export interface BatchRecipeChoice {
+  kind: "recipe";
+  recipeId: string;
+  choice: Choice;
+  params?: RecipeParams;
+}
+
+export interface BatchCustomChoice {
+  kind: "custom";
+  preset: CustomAlarmPreset;
+  choice: Choice;
+}
+
+export type BatchAlarmChoice = BatchRecipeChoice | BatchCustomChoice;
+
+/**
+ * 无模板批量场景规划：按每台设备的型号、区域布置自动合成配方或适配自定义场景，彻底不再查平台模板。
+ */
+export function planDeviceSynthesized(opts: {
+  device: Radar;
+  current: Scene[];
+  layout?: RadarLayout;
+  items: BatchAlarmChoice[];
+  overwrite: boolean;
+}): DevicePlan {
+  const { device, current, layout, items, overwrite } = opts;
+  const list = current.filter((s) => !s.isDisabled);
+  const dropped = current.length - list.length;
+  const ops: SceneOp[] = [];
+
+  for (const item of items) {
+    if (item.choice === "keep") continue;
+
+    if (item.kind === "recipe") {
+      const recipe = getRecipe(item.recipeId);
+      if (!recipe) continue;
+      const targetName = item.params?.sceneName?.trim() || recipe.name;
+      const matchNames = new Set([targetName, recipe.name, ...recipe.aliases]);
+      const at = list.findIndex((s) => matchNames.has(s.sceneName));
+
+      if (item.choice === "disable") {
+        if (at < 0) ops.push({ name: targetName, kind: "absent", note: "本来没有" });
+        else {
+          for (let i = list.length - 1; i >= 0; i--) {
+            if (matchNames.has(list[i]!.sceneName)) list.splice(i, 1);
+          }
+          ops.push({ name: targetName, kind: "remove" });
+        }
+        continue;
+      }
+
+      if (!isRecipeSupported(recipe.id, device.deviceType)) {
+        ops.push({ name: targetName, kind: "skip", note: "该型号不支持此告警规则" });
+        continue;
+      }
+
+      const rawMin = item.params?.minutes;
+      let effMin = rawMin;
+      const notes: string[] = [];
+
+      if (recipe.leaveDelay && rawMin && rawMin > 0) {
+        if (!supportsLeaveDelay(device.deviceType)) {
+          effMin = 0;
+          notes.push("13 型不收延迟场景，按一离开就告警");
+        } else {
+          notes.push(`离开 ${rawMin} 分钟未回告警`);
+        }
+      } else if (recipe.stayDuration) {
+        const want = rawMin ?? recipe.stayDuration.defaultMin;
+        const cap = maxDurationMinutes(device.deviceType);
+        effMin = Math.min(want, cap);
+        notes.push(effMin < want ? `超过 ${effMin} 分钟（13 型上限）` : `超过 ${effMin} 分钟`);
+      }
+
+      if (at >= 0 && !overwrite) {
+        ops.push({ name: targetName, kind: "same", note: "已启用，保持原设置" });
+        continue;
+      }
+
+      let areaIndex = item.params?.areaIndex;
+      if (recipe.area && areaIndex === undefined) {
+        const needsArea = device.deviceType !== 12 && device.deviceType !== 16 && device.deviceType !== 2;
+        if (needsArea) {
+          if (!layout) {
+            ops.push({ name: targetName, kind: "skip", note: device.roomId ? "房间布局里没有这台雷达" : "设备未绑定房间" });
+            continue;
+          }
+          const matched = matchAreaForRecipe(recipe, layout.ranges);
+          if (!matched) {
+            const needLabel =
+              recipe.area.kind === "bed" ? "监护床" : recipe.area.kind === "space" ? recipe.area.label : "可用区域";
+            ops.push({ name: targetName, kind: "skip", note: `户型里没有${needLabel}` });
+            continue;
+          }
+          areaIndex = matched.index;
+          notes.unshift(`区域 ${matched.index}${matched.text ? ` (${matched.text})` : ""}`);
+        }
+      }
+
+      if (item.params?.timeRange) notes.push(`时段 ${item.params.timeRange}`);
+
+      try {
+        const scene = synthesizeRecipe(recipe.id, device.deviceType, {
+          ...item.params,
+          areaIndex,
+          minutes: effMin,
+        });
+        if (at >= 0) {
+          const oldId = list[at]!.id;
+          for (let i = list.length - 1; i >= 0; i--) {
+            if (matchNames.has(list[i]!.sceneName)) list.splice(i, 1);
+          }
+          list.push(oldId ? { ...scene, id: oldId } : scene);
+          ops.push({ name: targetName, kind: "replace", note: notes.join(" · ") || undefined });
+        } else {
+          list.push(scene);
+          ops.push({ name: targetName, kind: "add", note: notes.join(" · ") || undefined });
+        }
+      } catch (e) {
+        ops.push({ name: targetName, kind: "skip", note: e instanceof Error ? e.message : String(e) });
+      }
+      continue;
+    }
+
+    // 自定义方案
+    const preset = item.preset;
+    const name = preset.scene.sceneName || preset.name;
+    const at = list.findIndex((s) => s.sceneName === name);
+
+    if (item.choice === "disable") {
+      if (at < 0) ops.push({ name, kind: "absent", note: "本来没有" });
+      else {
+        list.splice(at, 1);
+        ops.push({ name, kind: "remove" });
+      }
+      continue;
+    }
+
+    if (at >= 0 && !overwrite) {
+      ops.push({ name, kind: "same", note: "已启用，保持原设置" });
+      continue;
+    }
+
+    try {
+      const adapted = adaptSceneToDevice(preset.scene, device.deviceType, {
+        layout,
+        areaRole: preset.areaRole,
+      });
+      if (at >= 0) {
+        list[at] = list[at]!.id ? { ...adapted, id: list[at]!.id } : adapted;
+        ops.push({ name, kind: "replace", note: "自定义规则" });
+      } else {
+        list.push(adapted);
+        ops.push({ name, kind: "add", note: "自定义规则" });
+      }
+    } catch (e) {
+      ops.push({ name, kind: "skip", note: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  const changed = ops.some((o) => o.kind === "add" || o.kind === "replace" || o.kind === "remove");
+  const blocked = changed && !device.isOnline ? "设备离线" : changed && device.isDisabled ? "设备已停用" : undefined;
+  return {
+    device,
+    ops,
+    dropped,
+    blocked,
+    scenes: changed && !blocked ? list.map((s) => ({ ...s, isDisabled: false })) : undefined,
+  };
 }
 
 /** 并发执行，最多 n 个同时进行；传 signal 时中止后不再启动后续任务 */

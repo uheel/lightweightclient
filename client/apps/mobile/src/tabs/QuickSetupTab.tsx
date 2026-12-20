@@ -25,14 +25,14 @@ import {
 } from "@radar/setup/api/device";
 import { getMasters, type MasterOption } from "@radar/setup/api/master";
 import { getRoomDesign, radarElements, roomSize, type Room } from "@radar/setup/api/room";
-import { getSceneTemplates, type SceneTemplate } from "@radar/setup/api/scene";
 import { getSpaces, type BedRow, type Building, type Floor } from "@radar/setup/api/space";
 import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
 import type { ParsedRadarQr } from "@radar/setup/qr";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
 import { installAreaOf } from "@radar/setup/rooms/installArea";
 import { mountOf, validate, zonesOf, type QlConfig } from "@radar/setup/rooms/qinglan";
-import { maxMinutes, pickTemplates, tplKey } from "@radar/setup/scenes/plan";
+import { maxMinutes } from "@radar/setup/scenes/plan";
+import { isRecipeSupported } from "@radar/setup/scenes/synthesizer";
 import {
   initialTasks,
   runAutoSetup,
@@ -116,7 +116,6 @@ export function QuickSetupTab({
   const [rooms, setRooms] = useState<Room[]>([]);
   const [beds, setBeds] = useState<BedRow[]>([]);
   const [masters, setMasters] = useState<MasterOption[]>([]);
-  const [templates, setTemplates] = useState<SceneTemplate[]>([]);
   const [prefsVersion, setPrefsVersion] = useState(0);
 
   // 设备与房间状态
@@ -220,12 +219,11 @@ export function QuickSetupTab({
 
   // 加载机构基础数据
   async function loadOrgData() {
-    const [rTypes, rList, sp, mList, tList] = await Promise.all([
+    const [rTypes, rList, sp, mList] = await Promise.all([
       getRadarTypes().catch(() => []),
       getRadars().catch(() => []),
       getSpaces().catch(() => ({ buildings: [] as Building[], floors: [] as Floor[], rooms: [] as Room[], beds: [] as BedRow[] })),
       getMasters().catch(() => []),
-      getSceneTemplates().catch(() => []),
     ]);
     setRadarTypes(rTypes);
     setExistingRadars(rList.filter((d) => !d.isDisabled));
@@ -245,7 +243,6 @@ export function QuickSetupTab({
         covers: false,
       }));
     setMasters(ms);
-    setTemplates(tList);
 
     const prefs = loadInstallerPrefs();
     const hitB = sp.buildings.find((b) => b.id === prefs.buildingId) ?? sp.buildings[0];
@@ -669,9 +666,8 @@ export function QuickSetupTab({
   const rememberedBuilding = buildings.find((b) => b.id === (buildingId ?? prefs.buildingId))?.buildingName;
   const rememberedFloor = floors.find((f) => f.id === (floorId ?? prefs.floorId))?.floorName;
   const rememberedMaster = masters.find((m) => m.id === (callCfg.master?.id ?? prefs.callMasterId))?.deviceName;
-  const tplMap = useMemo(() => pickTemplates(templates), [templates]);
   const enabledAlarmCount = alarms.filter(
-    (a) => a.enabled && a.item.names.some((n) => tplMap.has(tplKey(activeType, n))),
+    (a) => a.enabled && isRecipeSupported(a.item.recipeId, activeType),
   ).length;
 
   const filteredDevs = existingRadars.filter((d) => {
@@ -1262,7 +1258,6 @@ export function QuickSetupTab({
         <AdvancedOptionsContent
           preset={preset}
           activeType={activeType}
-          templates={templates}
           alarms={alarms}
           onAlarmsChange={setAlarms}
           callable={callable}
