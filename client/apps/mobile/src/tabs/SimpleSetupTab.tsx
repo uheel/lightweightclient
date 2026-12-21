@@ -30,8 +30,14 @@ import {
   type DeviceReport,
   type Radar,
 } from "@radar/setup/api/device";
-import { getRoomDesign, radarElements, type Room } from "@radar/setup/api/room";
-import { getSpaces, type Building, type Floor } from "@radar/setup/api/space";
+import { radarElements, type Room } from "@radar/setup/api/room";
+import type { Building, Floor } from "@radar/setup/api/space";
+import {
+  fetchRadarsCached,
+  fetchRoomDesignCached,
+  fetchSpacesCached,
+  invalidateOrgData,
+} from "../cache/dataCache";
 import { evaluate } from "@radar/setup/devices/angle";
 import { useLiveAngle } from "@radar/setup/hooks/useLiveAngle";
 import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
@@ -256,6 +262,7 @@ export function SimpleSetupTab({
   const [onlineState, setOnlineState] = useState<{ online: boolean }>({ online: false });
   const [skipOffline, setSkipOffline] = useState(false);
   const [alarms, setAlarms] = useState<AlarmSelection[]>([]);
+  const [removeDisabledAlarms, setRemoveDisabledAlarms] = useState(false);
   const [callable, setCallable] = useState(false);
   const [emergencyPhone, setEmergencyPhone] = useState("");
 
@@ -294,8 +301,8 @@ export function SimpleSetupTab({
 
   async function loadOrgData() {
     const [rList, sp] = await Promise.all([
-      getRadars().catch(() => []),
-      getSpaces().catch(() => ({ buildings: [] as Building[], floors: [] as Floor[], rooms: [] as Room[], beds: [] })),
+      fetchRadarsCached(s.orgId).catch(() => []),
+      fetchSpacesCached(s.orgId).catch(() => ({ buildings: [] as Building[], floors: [] as Floor[], rooms: [] as Room[], beds: [] })),
     ]);
     setExistingRadars(rList.filter((d) => !d.isDisabled));
     setBuildings(sp.buildings);
@@ -438,7 +445,7 @@ export function SimpleSetupTab({
 
   async function hydrateRoom(rId: string, radarSn?: string, room?: Room) {
     try {
-      const design = await getRoomDesign(rId);
+      const design = await fetchRoomDesignCached(s.orgId, rId);
       const el = radarElements(design).find((e) => (radarSn && e.sn?.toLowerCase() === radarSn.toLowerCase()) || !!e.qingLanConfig);
       if (el?.qingLanConfig) {
         const p = inferPreset(el.qingLanConfig, installAreaOf(el)?.type);
@@ -500,7 +507,7 @@ export function SimpleSetupTab({
           deviceName: finalName,
           deviceType: activeType,
         });
-        const list = await getRadars().catch(() => []);
+        const list = await fetchRadarsCached(s.orgId, true).catch(() => []);
         const found = list.find((d) => d.sn.toLowerCase() === activeSn.toLowerCase());
         setActiveDevice(
           found ?? {
@@ -573,6 +580,7 @@ export function SimpleSetupTab({
       installArea: SCENE_PRESETS[preset].installArea,
       qlConfig: hasZones ? qlConfig : undefined,
       alarms,
+      removeDisabledAlarms: deviceMode === "existing" ? removeDisabledAlarms : false,
       call: callCfg,
       member: { enabled: false, realName: "", phoneNumber: "" },
     };
@@ -583,6 +591,7 @@ export function SimpleSetupTab({
     setTasks(initialTasks(plan));
     try {
       const res = await runAutoSetup(plan, (next) => setTasks(next));
+      invalidateOrgData(s.orgId, res.roomId);
       setResult(res);
       if (res.roomId) {
         setRoomMode("existing");
@@ -1016,6 +1025,20 @@ export function SimpleSetupTab({
                   />
                 </div>
               ))}
+              {deviceMode === "existing" && (
+                <div className="m-list-item">
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <b style={{ fontSize: 13 }}>同步移除已关闭的旧告警</b>
+                    <div className="small muted">开启后，上方关闭的规则会从设备上删除</div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`m-switch${removeDisabledAlarms ? " on" : ""}`}
+                    onClick={() => setRemoveDisabledAlarms((v) => !v)}
+                    aria-label="同步移除已关闭的旧告警"
+                  />
+                </div>
+              )}
             </div>
 
             {(callable || activeType === 13) && (

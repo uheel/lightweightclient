@@ -18,14 +18,21 @@ import {
   createRadar,
   getDeviceReport,
   getRadars,
-  getRadarTypes,
   supportsCall,
   type DeviceReport,
   type Radar,
 } from "@radar/setup/api/device";
-import { getMasters, type MasterOption } from "@radar/setup/api/master";
-import { getRoomDesign, radarElements, roomSize, type Room } from "@radar/setup/api/room";
-import { getSpaces, type BedRow, type Building, type Floor } from "@radar/setup/api/space";
+import type { MasterOption } from "@radar/setup/api/master";
+import { radarElements, roomSize, type Room } from "@radar/setup/api/room";
+import type { BedRow, Building, Floor } from "@radar/setup/api/space";
+import {
+  fetchMastersCached,
+  fetchRadarsCached,
+  fetchRadarTypesCached,
+  fetchRoomDesignCached,
+  fetchSpacesCached,
+  invalidateOrgData,
+} from "../cache/dataCache";
 import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
 import type { ParsedRadarQr } from "@radar/setup/qr";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
@@ -52,6 +59,9 @@ import {
 } from "@radar/setup/setup/presets";
 import { isNativeMobile, nativeScanBarcode, setBackButtonHandler } from "../native/bridge";
 import { cacheDeviceBtInfo, loadInstallerPrefs, saveInstallerPrefs } from "../storage/installerPrefs";
+import { getDeviceScenes } from "@radar/setup/api/scene";
+import { readExistingCallConfig, reconcileAlarmsFromScenes } from "../setup/readExistingConfig";
+import { checkOutRoomResident, replaceRoomResident } from "../setup/residentActions";
 import { AdvancedOptionsContent } from "../components/AdvancedOptionsSheet";
 import { BottomSheet } from "../components/BottomSheet";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
@@ -163,6 +173,12 @@ export function QuickSetupTab({
 
   // 告警、通话、长者
   const [alarms, setAlarms] = useState<AlarmSelection[]>([]);
+  const [removeDisabledAlarms, setRemoveDisabledAlarms] = useState(false);
+  const [configSyncStatus, setConfigSyncStatus] = useState<"idle" | "loading" | "synced">("idle");
+  const [otherSceneNames, setOtherSceneNames] = useState<string[]>([]);
+  const readSeqRef = useRef(0);
+  const syncedDeviceIdRef = useRef<string | null>(null);
+  const loadedScenesRef = useRef<Awaited<ReturnType<typeof getDeviceScenes>> | null>(null);
   const [callable, setCallable] = useState(false);
   const [callCfg, setCallCfg] = useState<CallSetupConfig>({ mode: "none" });
   const [memberCfg, setMemberCfg] = useState<MemberSetupConfig>({ enabled: false, realName: "", phoneNumber: "" });
@@ -217,13 +233,13 @@ export function QuickSetupTab({
     if (live) setOnlineState((cur) => ({ ...cur, online: true }));
   }, [live?.updatedAt]);
 
-  // 加载机构基础数据
-  async function loadOrgData() {
+  // 加载机构基础数据（走共享缓存与并发去重，切页秒开不重复请求）
+  async function loadOrgData(force = false) {
     const [rTypes, rList, sp, mList] = await Promise.all([
-      getRadarTypes().catch(() => []),
-      getRadars().catch(() => []),
-      getSpaces().catch(() => ({ buildings: [] as Building[], floors: [] as Floor[], rooms: [] as Room[], beds: [] as BedRow[] })),
-      getMasters().catch(() => []),
+      fetchRadarTypesCached(s.orgId, force).catch(() => []),
+      fetchRadarsCached(s.orgId, force).catch(() => []),
+      fetchSpacesCached(s.orgId, force).catch(() => ({ buildings: [] as Building[], floors: [] as Floor[], rooms: [] as Room[], beds: [] as BedRow[] })),
+      fetchMastersCached(s.orgId, force).catch(() => []),
     ]);
     setRadarTypes(rTypes);
     setExistingRadars(rList.filter((d) => !d.isDisabled));
@@ -313,6 +329,19 @@ export function QuickSetupTab({
   }, [activeType]);
 
   useEffect(() => {
+    // 已有设备已回显出平台当前告警时，随 preset 切换重新对齐真实场景而不是重置为预设默认
+    if (deviceMode === "existing" && activeDevice?.id && syncedDeviceIdRef.current === activeDevice.id) {
+      if (loadedScenesRef.current) {
+        const reconciled = reconcileAlarmsFromScenes({
+          scenes: loadedScenesRef.current,
+          preset,
+          activeType,
+        });
+        setAlarms(reconciled.alarms);
+        setOtherSceneNames(reconciled.otherSceneNames);
+      }
+      return;
+    }
     const p = SCENE_PRESETS[preset];
     setAlarms(
       p.alarms.map((item) => {
@@ -325,7 +354,50 @@ export function QuickSetupTab({
         };
       }),
     );
-  }, [preset, activeType, workingType]);
+  }, [preset, activeType, workingType, deviceMode, activeDevice?.id]);
+
+  // 进入已有设备页面时，自动回读设备上当前已配置的告警与通话/留言信息
+  useEffect(() => {
+    if (mode !== "form" || deviceMode !== "existing" || !activeDevice?.id) {
+      if (deviceMode !== "existing") {
+        setConfigSyncStatus("idle");
+        setOtherSceneNames([]);
+        syncedDeviceIdRef.current = null;
+    loadedScenesRef.current = null;
+      }
+      return;
+    }
+    const seq = ++readSeqRef.current;
+    const dev = activeDevice;
+    const devType = dev.deviceType ?? activeType;
+    setConfigSyncStatus("loading");
+    setOtherSceneNames([]);
+
+    void (async () => {
+      try {
+        const canCall = await supportsCall(devType).catch(() => false);
+        const [scenes, curCall] = await Promise.all([
+          getDeviceScenes(dev.id, { priority: "normal" }).catch(() => null),
+          readExistingCallConfig({ device: dev, callable: canCall, masters }).catch(() => null),
+        ]);
+        if (seq !== readSeqRef.current) return;
+        if (scenes) {
+          loadedScenesRef.current = scenes;
+          const reconciled = reconcileAlarmsFromScenes({ scenes, preset, activeType: devType });
+          syncedDeviceIdRef.current = dev.id;
+          setAlarms(reconciled.alarms);
+          setOtherSceneNames(reconciled.otherSceneNames);
+        }
+        if (curCall) {
+          setCallCfg(curCall);
+        }
+        setConfigSyncStatus("synced");
+      } catch {
+        if (seq === readSeqRef.current) setConfigSyncStatus("idle");
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, deviceMode, activeDevice?.id, masters.length]);
 
   // 表单页每 4 秒轮询设备在线状态
   useEffect(() => {
@@ -390,7 +462,7 @@ export function QuickSetupTab({
 
   async function hydrateFromRoom(rId: string, radarSn?: string, room?: Room) {
     try {
-      const design = await getRoomDesign(rId);
+      const design = await fetchRoomDesignCached(s.orgId, rId);
       const sz = roomSize(design, room);
       const wM = Math.max(1.5, Math.min(10, Number((sz.width / 100).toFixed(1))));
       const lM = Math.max(1.5, Math.min(10, Number((sz.height / 100).toFixed(1))));
@@ -447,6 +519,12 @@ export function QuickSetupTab({
     const dt = parsed.inferredDeviceType ?? prefs.deviceType ?? 6;
     setDeviceMode("new");
     setActiveDevice(undefined);
+    syncedDeviceIdRef.current = null;
+    loadedScenesRef.current = null;
+    setConfigSyncStatus("idle");
+    setOtherSceneNames([]);
+    setRemoveDisabledAlarms(false);
+    setActiveDevice(undefined);
     setSn(parsed.sn);
     setDeviceName("");
     setDeviceType(dt);
@@ -463,6 +541,11 @@ export function QuickSetupTab({
   }
 
   function openExistingDevice(d: Radar) {
+    syncedDeviceIdRef.current = null;
+    loadedScenesRef.current = null;
+    setConfigSyncStatus("loading");
+    setOtherSceneNames([]);
+    setRemoveDisabledAlarms(false);
     setDeviceMode("existing");
     setActiveDevice(d);
     setSn(d.sn);
@@ -509,10 +592,53 @@ export function QuickSetupTab({
 
   const visibleFloors = useMemo(() => floors.filter((f) => f.buildingId === buildingId), [floors, buildingId]);
   const selectedRoom = useMemo(() => (roomId ? rooms.find((r) => r.id === roomId) : undefined), [rooms, roomId]);
-  const existingResident = useMemo(
-    () => (roomMode === "existing" && roomId ? beds.find((b) => b.roomId === roomId && b.realName)?.realName : undefined),
+  const existingBed = useMemo(
+    () => (roomMode === "existing" && roomId ? beds.find((b) => b.roomId === roomId && b.realName) : undefined),
     [beds, roomMode, roomId],
   );
+  const existingResident = useMemo(
+    () => existingBed?.realName || (deviceMode === "existing" ? activeDevice?.realName || undefined : undefined),
+    [existingBed, deviceMode, activeDevice?.realName],
+  );
+
+  async function handleCheckOutResident(opts: { reason: number; description?: string }) {
+    if (!existingBed) throw new Error("未找到已入住的床位记录，请刷新后重试");
+    const res = await checkOutRoomResident({
+      bed: existingBed,
+      radars: existingRadars,
+      currentDevice: activeDevice,
+      reason: opts.reason,
+      description: opts.description,
+    });
+    setBeds((prev) => prev.map((b) => (b.id === existingBed.id ? { ...b, bedStatus: 1, realName: undefined } : b)));
+    setActiveDevice((prev) => (prev ? { ...prev, realName: undefined, memberId: undefined } : prev));
+    invalidateOrgData(s.orgId, existingBed.roomId);
+    onRefreshTrigger?.();
+    toast(`已办理「${res.realName}」退住并解绑本房雷达`, "ok");
+  }
+
+  async function handleReplaceResident(opts: {
+    reason: number;
+    description?: string;
+    newName: string;
+    newPhone: string;
+  }) {
+    if (!existingBed) throw new Error("未找到已入住的床位记录，请刷新后重试");
+    const res = await replaceRoomResident({
+      bed: existingBed,
+      radars: existingRadars,
+      currentDevice: activeDevice,
+      reason: opts.reason,
+      description: opts.description,
+      newName: opts.newName,
+      newPhone: opts.newPhone,
+    });
+    setBeds((prev) => prev.map((b) => (b.id === existingBed.id ? { ...b, bedStatus: 2, realName: res.newName } : b)));
+    setActiveDevice((prev) => (prev ? { ...prev, realName: res.newName, memberId: res.newMemberId } : prev));
+    invalidateOrgData(s.orgId, existingBed.roomId);
+    onRefreshTrigger?.();
+    toast(`已将「${res.oldName}」更换为「${res.newName}」`, "ok");
+  }
   const zoneErrors = useMemo(() => (hasZones ? validate(qlConfig).filter((i) => i.level === "error") : []), [hasZones, qlConfig]);
 
   async function handleExecute() {
@@ -556,7 +682,7 @@ export function QuickSetupTab({
           deviceType: activeType,
           ...(roomMode === "existing" && roomId ? { buildingId, floorId, roomId } : {}),
         });
-        const list = await getRadars().catch(() => []);
+        const list = await fetchRadarsCached(s.orgId, true).catch(() => []);
         dev = list.find((x) => x.sn.toLowerCase() === activeSn.toLowerCase()) ?? {
           id: typeof createdId === "string" ? createdId : "",
           sn: activeSn,
@@ -603,6 +729,7 @@ export function QuickSetupTab({
       installArea: SCENE_PRESETS[preset].installArea,
       qlConfig: hasZones ? qlConfig : undefined,
       alarms,
+      removeDisabledAlarms: deviceMode === "existing" ? removeDisabledAlarms : false,
       call: callCfg,
       member: memberCfg,
     };
@@ -635,8 +762,9 @@ export function QuickSetupTab({
           isDisabled: false,
         });
       }
+      invalidateOrgData(s.orgId, res.roomId);
       onRefreshTrigger?.();
-      void loadOrgData();
+      void loadOrgData(true);
     } catch (e) {
       setFatalError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -648,6 +776,12 @@ export function QuickSetupTab({
     const prefs = loadInstallerPrefs();
     setActiveDevice(undefined);
     setDeviceMode("new");
+    setActiveDevice(undefined);
+    syncedDeviceIdRef.current = null;
+    loadedScenesRef.current = null;
+    setConfigSyncStatus("idle");
+    setOtherSceneNames([]);
+    setRemoveDisabledAlarms(false);
     setSn("");
     setDeviceName("");
     setNewRoomName("");
@@ -1174,9 +1308,20 @@ export function QuickSetupTab({
                   <div className="m-acc-text">
                     <b>告警、通话与长者入住</b>
                     <small>
-                      {enabledAlarmCount} 项告警
-                      {callCfg.mode === "master" ? " · 呼叫主机" : callCfg.mode === "phone" ? " · 拨手机号" : callCfg.mode === "tts" ? " · 语音留言" : ""}
-                      {memberCfg.enabled ? " · 顺便入住" : ""}
+                      {configSyncStatus === "loading" ? "正在读取设备配置…" : `${enabledAlarmCount} 项告警`}
+                      {otherSceneNames.length > 0 ? `+${otherSceneNames.length}自定义` : ""}
+                      {callCfg.mode === "master"
+                        ? ` · 呼叫${callCfg.master?.deviceName ? `「${callCfg.master.deviceName}」` : "主机"}`
+                        : callCfg.mode === "phone" && callCfg.phone
+                          ? ` · 拨 …${callCfg.phone.slice(-4)}`
+                          : callCfg.mode === "tts" && callCfg.phone
+                            ? ` · 留言 …${callCfg.phone.slice(-4)}`
+                            : ""}
+                      {memberCfg.enabled && memberCfg.realName.trim()
+                        ? ` · 入住 ${memberCfg.realName.trim()}`
+                        : existingResident
+                          ? ` · 已住 ${existingResident}`
+                          : ""}
                     </small>
                   </div>
                 </div>
@@ -1260,6 +1405,10 @@ export function QuickSetupTab({
           activeType={activeType}
           alarms={alarms}
           onAlarmsChange={setAlarms}
+          removeDisabledAlarms={deviceMode === "existing" ? removeDisabledAlarms : undefined}
+          onRemoveDisabledAlarmsChange={deviceMode === "existing" ? setRemoveDisabledAlarms : undefined}
+          configSyncStatus={deviceMode === "existing" ? configSyncStatus : "idle"}
+          otherSceneNames={deviceMode === "existing" ? otherSceneNames : undefined}
           callable={callable}
           masters={masters}
           callCfg={callCfg}
@@ -1267,6 +1416,9 @@ export function QuickSetupTab({
           memberCfg={memberCfg}
           onMemberCfgChange={setMemberCfg}
           existingResident={existingResident}
+          existingBedName={existingBed?.bedName}
+          onCheckOutResident={existingBed ? handleCheckOutResident : undefined}
+          onReplaceResident={existingBed ? handleReplaceResident : undefined}
         />
         <button type="button" className="m-btn m-btn-primary m-btn-block" style={{ marginTop: 12 }} onClick={() => setAdvOpen(false)}>
           确定

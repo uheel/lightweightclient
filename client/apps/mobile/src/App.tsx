@@ -4,6 +4,7 @@ import { realtime, session, startRealtime, stopRealtime, type RealtimeState, typ
 import type { Radar } from "@radar/setup/api/device";
 import { alertLocationText, isUrgentAlert, type MobileAlert } from "./alerts/api";
 import { useMobileAlerts } from "./alerts/useMobileAlerts";
+import { clearMobileCache } from "./cache/dataCache";
 import { AlertSheet } from "./components/AlertSheet";
 import { BottomSheet } from "./components/BottomSheet";
 import { ToastProvider } from "./components/Toast";
@@ -26,6 +27,10 @@ export default function App({ initialSession }: { initialSession: Session | null
   const [cur, setCur] = useState<Session | null>(initialSession);
   const [expired, setExpired] = useState(false);
   const [tab, setTab] = useState<TabKey>(() => (loadInstallerPrefs().roleMode === "simple" ? "devices" : "setup"));
+  const [visited, setVisited] = useState<Record<TabKey, boolean>>(() => {
+    const first: TabKey = loadInstallerPrefs().roleMode === "simple" ? "devices" : "setup";
+    return { setup: first === "setup", devices: first === "devices" };
+  });
   const [rt, setRt] = useState<RealtimeState>(realtime.state);
   const [pendingDevice, setPendingDevice] = useState<Radar | null>(null);
   const [devicesRefresh, setDevicesRefresh] = useState(0);
@@ -72,9 +77,11 @@ export default function App({ initialSession }: { initialSession: Session | null
   }
 
   function handleSelectRole(mode: AppRoleMode) {
+    const first: TabKey = mode === "simple" ? "devices" : "setup";
     setRoleMode(mode);
     setRoleModeState(mode);
-    setTab(mode === "simple" ? "devices" : "setup");
+    setTab(first);
+    setVisited({ setup: first === "setup", devices: first === "devices" });
     setPendingDevice(null);
     setPendingScan(false);
     setProfileOpen(false);
@@ -91,6 +98,7 @@ export default function App({ initialSession }: { initialSession: Session | null
   }
 
   function switchTab(next: TabKey) {
+    setVisited((v) => (v[next] ? v : { ...v, [next]: true }));
     setTab(next);
     setPendingScan(false);
     setDockVisible(true);
@@ -149,76 +157,84 @@ export default function App({ initialSession }: { initialSession: Session | null
           </button>
         )}
 
-        {tab === "setup" &&
-          (isSimple ? (
-            <SimpleSetupTab
-              s={cur}
-              orgName={cur.orgName}
-              userInitial={userInitial}
-              rtState={rt}
-              onOpenProfile={() => setProfileOpen(true)}
-              onDockVisibleChange={setDockVisible}
-              externalDevice={pendingDevice}
-              onClearExternal={() => setPendingDevice(null)}
-              onGoRooms={() => {
-                setDevicesRefresh((n) => n + 1);
-                switchTab("devices");
-              }}
-            />
-          ) : (
-            <QuickSetupTab
-              s={cur}
-              orgName={cur.orgName}
-              userInitial={userInitial}
-              rtState={rt}
-              autoScan={pendingScan}
-              onAutoScanConsumed={() => setPendingScan(false)}
-              onOpenProfile={() => setProfileOpen(true)}
-              onDockVisibleChange={setDockVisible}
-              externalDevice={pendingDevice}
-              onClearExternal={() => setPendingDevice(null)}
-              onRefreshTrigger={() => setDevicesRefresh((n) => n + 1)}
-            />
-          ))}
+        {visited.setup && (
+          <div style={{ display: tab === "setup" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
+            {isSimple ? (
+              <SimpleSetupTab
+                s={cur}
+                orgName={cur.orgName}
+                userInitial={userInitial}
+                rtState={rt}
+                onOpenProfile={() => setProfileOpen(true)}
+                onDockVisibleChange={setDockVisible}
+                externalDevice={pendingDevice}
+                onClearExternal={() => setPendingDevice(null)}
+                onGoRooms={() => {
+                  setDevicesRefresh((n) => n + 1);
+                  switchTab("devices");
+                }}
+              />
+            ) : (
+              <QuickSetupTab
+                s={cur}
+                orgName={cur.orgName}
+                userInitial={userInitial}
+                rtState={rt}
+                autoScan={pendingScan}
+                onAutoScanConsumed={() => setPendingScan(false)}
+                onOpenProfile={() => setProfileOpen(true)}
+                onDockVisibleChange={setDockVisible}
+                externalDevice={pendingDevice}
+                onClearExternal={() => setPendingDevice(null)}
+                onRefreshTrigger={() => setDevicesRefresh((n) => n + 1)}
+              />
+            )}
+          </div>
+        )}
 
-        {tab === "devices" &&
-          (isSimple ? (
-            <SimpleRoomsTab
-              orgId={cur.orgId}
-              refreshKey={devicesRefresh}
-              orgName={cur.orgName}
-              userInitial={userInitial}
-              rtState={rt}
-              alerts={alerts}
-              onOpenAlerts={() => setAlertSheetOpen(true)}
-              jumpAlert={jumpAlert}
-              onJumpAlertConsumed={() => setJumpAlert(null)}
-              onOpenProfile={() => setProfileOpen(true)}
-              onGoSetup={() => switchTab("setup")}
-              onReconfigure={(d) => {
-                setPendingDevice(d);
-                switchTab("setup");
-              }}
-            />
-          ) : (
-            <DevicesTab
-              orgId={cur.orgId}
-              refreshKey={devicesRefresh}
-              orgName={cur.orgName}
-              userInitial={userInitial}
-              rtState={rt}
-              alertCount={alerts.pendingTotal}
-              urgentAlertCount={alerts.urgentCount}
-              onOpenAlerts={() => setAlertSheetOpen(true)}
-              jumpAlert={jumpAlert}
-              onJumpAlertConsumed={() => setJumpAlert(null)}
-              onOpenProfile={() => setProfileOpen(true)}
-              onConfigureDevice={(d) => {
-                setPendingDevice(d);
-                switchTab("setup");
-              }}
-            />
-          ))}
+        {visited.devices && (
+          <div style={{ display: tab === "devices" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
+            {isSimple ? (
+              <SimpleRoomsTab
+                orgId={cur.orgId}
+                refreshKey={devicesRefresh}
+                active={tab === "devices"}
+                orgName={cur.orgName}
+                userInitial={userInitial}
+                rtState={rt}
+                alerts={alerts}
+                onOpenAlerts={() => setAlertSheetOpen(true)}
+                jumpAlert={jumpAlert}
+                onJumpAlertConsumed={() => setJumpAlert(null)}
+                onOpenProfile={() => setProfileOpen(true)}
+                onGoSetup={() => switchTab("setup")}
+                onReconfigure={(d) => {
+                  setPendingDevice(d);
+                  switchTab("setup");
+                }}
+              />
+            ) : (
+              <DevicesTab
+                orgId={cur.orgId}
+                refreshKey={devicesRefresh}
+                active={tab === "devices"}
+                orgName={cur.orgName}
+                userInitial={userInitial}
+                rtState={rt}
+                alertCount={alerts.pendingTotal}
+                urgentAlertCount={alerts.urgentCount}
+                onOpenAlerts={() => setAlertSheetOpen(true)}
+                jumpAlert={jumpAlert}
+                onJumpAlertConsumed={() => setJumpAlert(null)}
+                onOpenProfile={() => setProfileOpen(true)}
+                onConfigureDevice={(d) => {
+                  setPendingDevice(d);
+                  switchTab("setup");
+                }}
+              />
+            )}
+          </div>
+        )}
 
         {/* 悬浮底部导航：家属端居中双胶囊，运维端双胶囊 + 独立圆快门扫码键 */}
         {dockVisible && isSimple && (
@@ -247,6 +263,7 @@ export default function App({ initialSession }: { initialSession: Session | null
               className="m-scan-shutter"
               aria-label="扫码快配雷达"
               onClick={() => {
+                setVisited((v) => (v.setup ? v : { ...v, setup: true }));
                 setTab("setup");
                 setDockVisible(true);
                 setPendingScan(true);
@@ -270,13 +287,14 @@ export default function App({ initialSession }: { initialSession: Session | null
             inSheet
             onChangeRoleMode={handleSelectRole}
             onSessionChange={(next) => {
-              setCur(next);
               if (!next) {
+                clearMobileCache();
                 setPendingScan(false);
                 setProfileOpen(false);
                 setAlertSheetOpen(false);
                 setJumpAlert(null);
               }
+              setCur(next);
             }}
           />
         </BottomSheet>

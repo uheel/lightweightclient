@@ -12,7 +12,8 @@ export interface MobileAlertsState {
   error: string;
   incoming: MobileAlert | null;
   dismissIncoming: () => void;
-  reload: () => Promise<void>;
+  reload: (opts?: { includeRecent?: boolean }) => Promise<void>;
+  loadRecent: () => Promise<void>;
 }
 
 /**
@@ -37,6 +38,8 @@ export function useMobileAlerts(
   const knownRef = useRef<Set<string> | null>(null);
   const watermarkRef = useRef("");
   const toastTimerRef = useRef<number | null>(null);
+  const recentLoadedRef = useRef(false);
+  const recentInflightRef = useRef<Promise<void> | null>(null);
   const onFreshRef = useRef(onFreshAlert);
   onFreshRef.current = onFreshAlert;
 
@@ -48,14 +51,29 @@ export function useMobileAlerts(
     setIncoming(null);
   }, []);
 
-  const reload = useCallback(async () => {
+  const loadRecent = useCallback(async () => {
+    if (!enabled) return;
+    if (recentInflightRef.current) return recentInflightRef.current;
+    const p = getRecentAlerts(20)
+      .then((rList) => {
+        recentLoadedRef.current = true;
+        setRecent(rList);
+      })
+      .catch(() => {
+        /* 静默保留现有历史列表 */
+      })
+      .finally(() => {
+        recentInflightRef.current = null;
+      });
+    recentInflightRef.current = p;
+    return p;
+  }, [enabled]);
+
+  const reload = useCallback(async (opts?: { includeRecent?: boolean }) => {
     if (!enabled) return;
     setLoading(true);
     try {
-      const [pRes, rList] = await Promise.all([
-        getPendingAlerts(30),
-        getRecentAlerts(20).catch(() => [] as MobileAlert[]),
-      ]);
+      const pRes = await getPendingAlerts(30);
       const ids = new Set(pRes.list.map((x) => x.id));
       if (knownRef.current) {
         const fresh = pRes.list.filter((x) => !knownRef.current!.has(x.id) && (x.createdAt || "") >= watermarkRef.current);
@@ -76,19 +94,23 @@ export function useMobileAlerts(
       knownRef.current = new Set([...(knownRef.current ?? []), ...ids]);
       setPending(pRes.list);
       setPendingTotal(pRes.total);
-      setRecent(rList);
       setError("");
       setLoaded(true);
+      // 仅在抽屉实际打开过时间线时才同步刷新近期历史，启动阶段少发 3 个请求
+      if (opts?.includeRecent || recentLoadedRef.current) {
+        void loadRecent();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载告警失败");
     } finally {
       setLoading(false);
     }
-  }, [enabled]);
+  }, [enabled, loadRecent]);
 
   useEffect(() => {
     knownRef.current = null;
     watermarkRef.current = "";
+    recentLoadedRef.current = false;
     setPending([]);
     setPendingTotal(0);
     setRecent([]);
@@ -97,7 +119,8 @@ export function useMobileAlerts(
     dismissIncoming();
     if (!enabled || !orgId) return;
 
-    void reload();
+    // 首屏优先让位给雷达与房间列表，延迟 250ms 再拉低优先级告警
+    const initTimer = window.setTimeout(() => void reload(), 250);
     let timer: number | undefined;
     const soon = () => {
       window.clearTimeout(timer);
@@ -110,6 +133,7 @@ export function useMobileAlerts(
     ];
     const poll = window.setInterval(() => void reload(), 60_000);
     return () => {
+      window.clearTimeout(initTimer);
       offs.forEach((off) => off());
       window.clearTimeout(timer);
       window.clearInterval(poll);
@@ -133,5 +157,6 @@ export function useMobileAlerts(
     incoming,
     dismissIncoming,
     reload,
+    loadRecent,
   };
 }

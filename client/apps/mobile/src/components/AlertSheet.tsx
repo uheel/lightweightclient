@@ -46,6 +46,9 @@ export function AlertSheet({
       setNote("");
       return;
     }
+    if (variant === "timeline") {
+      void alerts.loadRecent();
+    }
     if (!types) {
       getProcessTypes()
         .then((opts) => {
@@ -54,7 +57,8 @@ export function AlertSheet({
         })
         .catch((e) => setTypeErr(e instanceof Error ? e.message : "加载处理类型失败"));
     }
-  }, [open, types]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, types, variant]);
 
   function openProcess(a: MobileAlert) {
     if (activeId === a.id) {
@@ -190,7 +194,7 @@ export function AlertSheet({
           type="button"
           className="m-round-icon-btn"
           style={{ width: 32, height: 32, flexShrink: 0 }}
-          onClick={() => void alerts.reload()}
+          onClick={() => void alerts.reload({ includeRecent: variant === "timeline" })}
           aria-label="刷新告警"
         >
           <RefreshCw size={14} className={alerts.loading ? "spin" : undefined} />

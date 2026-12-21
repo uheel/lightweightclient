@@ -68,6 +68,7 @@ export async function getPendingAlerts(limit = 30): Promise<{ list: MobileAlert[
   const results = await Promise.all(
     ALERT_GROUPS.map((g) =>
       api.get<MobileAlert[]>("/api/alert/pages", {
+        priority: "low",
         params: { current: 1, pageSize: limit },
         filter: { alertTypeGroup: g, alertStatus: 1 },
       }),
@@ -86,6 +87,7 @@ export async function getRecentAlerts(limit = 20): Promise<MobileAlert[]> {
   const results = await Promise.all(
     ALERT_GROUPS.map((g) =>
       api.get<MobileAlert[]>("/api/alert/pages", {
+        priority: "normal",
         params: { current: 1, pageSize: Math.max(10, Math.ceil(limit / 2)) },
         filter: { alertTypeGroup: g },
       }),

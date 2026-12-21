@@ -34,6 +34,7 @@ import {
 } from "../scenes/catalog";
 import {
   ALARM_RECIPES,
+  MAX_SCENE_ACTIONS,
   describeScene,
   loadCustomAlarms,
   matchAreaForRecipe,
@@ -408,6 +409,7 @@ export default function SceneBuilderModal({
 
   function addAction() {
     const curActs = draft.actions ?? [];
+    if (curActs.length >= MAX_SCENE_ACTIONS) return;
     const pickName: SceneActionName = !curActs.some((a) => a.name === "Event_auto_trig")
       ? "Event_auto_trig"
       : profile.actions.find((a) => a !== "Event_auto_trig" && !curActs.some((x) => x.name === a)) ?? "Event_auto_trig";
@@ -709,10 +711,18 @@ export default function SceneBuilderModal({
                 <div className="sb-extra-actions">
                   <Space wrap size={16}>
                     {canCallMaster && (
-                      <Tooltip title={rVoiceId ? "播放本地语音和拨打紧急号码互斥，先清空语音" : undefined}>
+                      <Tooltip
+                        title={
+                          rVoiceId
+                            ? "播放本地语音和拨打紧急号码互斥，先清空语音"
+                            : rCallNumber && !rCallMaster
+                              ? `每条规则最多 ${MAX_SCENE_ACTIONS} 个执行动作，先清空备用号码`
+                              : undefined
+                        }
+                      >
                         <Checkbox
                           checked={rCallMaster}
-                          disabled={!!rVoiceId}
+                          disabled={!!rVoiceId || (!!rCallNumber && !rCallMaster)}
                           onChange={(e) => setRCallMaster(e.target.checked)}
                         >
                           同时拨打紧急号码 / 管理主机
@@ -722,36 +732,55 @@ export default function SceneBuilderModal({
                     {canCallNumber && (
                       <Space size={6}>
                         <span className="small muted">拨备用号：</span>
-                        <Select
-                          size="small"
-                          allowClear
-                          style={{ width: 130 }}
-                          placeholder="不拨打"
-                          value={rCallNumber || undefined}
-                          options={[
-                            { value: "1", label: "备用号码 1" },
-                            { value: "2", label: "备用号码 2" },
-                            { value: "3", label: "备用号码 3" },
-                          ]}
-                          onChange={(v) => setRCallNumber(v ?? "")}
-                        />
+                        <Tooltip
+                          title={
+                            !rCallNumber && (rCallMaster || rVoiceId)
+                              ? `每条规则最多 ${MAX_SCENE_ACTIONS} 个执行动作，先取消${rCallMaster ? "拨打紧急号码" : "本地语音"}`
+                              : undefined
+                          }
+                        >
+                          <Select
+                            size="small"
+                            allowClear
+                            style={{ width: 130 }}
+                            placeholder="不拨打"
+                            disabled={(rCallMaster || !!rVoiceId) && !rCallNumber}
+                            value={rCallNumber || undefined}
+                            options={[
+                              { value: "1", label: "备用号码 1" },
+                              { value: "2", label: "备用号码 2" },
+                              { value: "3", label: "备用号码 3" },
+                            ]}
+                            onChange={(v) => setRCallNumber(v ?? "")}
+                          />
+                        </Tooltip>
                       </Space>
                     )}
                     {canAudio && voices.length > 0 && (
                       <Space size={6}>
                         <span className="small muted">本地语音：</span>
-                        <Select
-                          size="small"
-                          allowClear
-                          showSearch
-                          optionFilterProp="label"
-                          style={{ width: 170 }}
-                          placeholder="不播报"
-                          disabled={rCallMaster}
-                          value={rVoiceId}
-                          options={voices.map((v) => ({ value: v.value, label: v.label }))}
-                          onChange={setRVoiceId}
-                        />
+                        <Tooltip
+                          title={
+                            !rVoiceId && (rCallMaster || rCallNumber)
+                              ? rCallMaster
+                                ? "播放本地语音和拨打紧急号码互斥，先取消拨打紧急号码"
+                                : `每条规则最多 ${MAX_SCENE_ACTIONS} 个执行动作，先清空备用号码`
+                              : undefined
+                          }
+                        >
+                          <Select
+                            size="small"
+                            allowClear
+                            showSearch
+                            optionFilterProp="label"
+                            style={{ width: 170 }}
+                            placeholder="不播报"
+                            disabled={(rCallMaster || !!rCallNumber) && !rVoiceId}
+                            value={rVoiceId}
+                            options={voices.map((v) => ({ value: v.value, label: v.label }))}
+                            onChange={setRVoiceId}
+                          />
+                        </Tooltip>
                         {rVoiceId && (
                           <InputNumber
                             size="small"
@@ -1217,10 +1246,26 @@ export default function SceneBuilderModal({
                 {/* 动作配置区 */}
                 <div className="sb-box" style={{ marginTop: 10 }}>
                   <div className="sb-box-head">
-                    <b>执行动作（{(draft.actions ?? []).length} 个）</b>
-                    <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={addAction}>
-                      添加动作
-                    </Button>
+                    <b>执行动作（{(draft.actions ?? []).length}/{MAX_SCENE_ACTIONS} 个）</b>
+                    <Tooltip
+                      title={
+                        (draft.actions ?? []).length >= MAX_SCENE_ACTIONS
+                          ? `每条规则最多配置 ${MAX_SCENE_ACTIONS} 个执行动作`
+                          : undefined
+                      }
+                    >
+                      <span>
+                        <Button
+                          size="small"
+                          type="dashed"
+                          icon={<PlusOutlined />}
+                          disabled={(draft.actions ?? []).length >= MAX_SCENE_ACTIONS}
+                          onClick={addAction}
+                        >
+                          添加动作
+                        </Button>
+                      </span>
+                    </Tooltip>
                   </div>
                   {(draft.actions ?? []).map((a, idx) => (
                     <div key={idx} className="sb-cond-row">

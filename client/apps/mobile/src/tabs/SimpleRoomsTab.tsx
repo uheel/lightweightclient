@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { BellRing, ChevronRight, Compass, Eye, Heart, RefreshCw, Settings2, Wind } from "lucide-react";
 import { ALARM_POSTURES, BED_POSTURES, freshVitals, POSTURE, type RealtimeState } from "@radar/core/runtime";
-import { getRadars, type Radar } from "@radar/setup/api/device";
-import { getRoomDesign, radarElements, roomSize, type Room } from "@radar/setup/api/room";
-import { getSpaces } from "@radar/setup/api/space";
+import type { Radar } from "@radar/setup/api/device";
+import { radarElements, roomSize, type Room } from "@radar/setup/api/room";
 import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
 import { mountOf, type QlConfig } from "@radar/setup/rooms/qinglan";
 import { alertLocationText, alertShortTime, isUrgentAlert, type MobileAlert } from "../alerts/api";
 import type { MobileAlertsState } from "../alerts/useMobileAlerts";
+import { fetchRadarsCached, fetchRoomDesignCached, fetchRoomsCached, peekRadars, peekRooms } from "../cache/dataCache";
 import { BottomSheet } from "../components/BottomSheet";
 import { LiveVerifyCanvas } from "../components/LiveVerifyCanvas";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
@@ -17,6 +17,7 @@ import { useToast } from "../components/Toast";
 export function SimpleRoomsTab({
   orgId,
   refreshKey,
+  active = true,
   orgName,
   userInitial,
   rtState,
@@ -30,6 +31,7 @@ export function SimpleRoomsTab({
 }: {
   orgId: string;
   refreshKey: number;
+  active?: boolean;
   orgName: string;
   userInitial: string;
   rtState: RealtimeState;
@@ -43,8 +45,8 @@ export function SimpleRoomsTab({
 }) {
   const toast = useToast();
   const [loading, setLoading] = useState(false);
-  const [radars, setRadars] = useState<Radar[]>([]);
-  const [rooms, setRooms] = useState<Room[]>([]);
+  const [radars, setRadars] = useState<Radar[]>(() => (peekRadars(orgId) ?? []).filter((d) => !d.isDisabled));
+  const [rooms, setRooms] = useState<Room[]>(() => peekRooms(orgId) ?? []);
   const [activeId, setActiveId] = useState<string>();
 
   const [selected, setSelected] = useState<Radar>();
@@ -53,23 +55,26 @@ export function SimpleRoomsTab({
   const [sheetMode, setSheetMode] = useState<"live" | "angle">("live");
 
   const sns = useMemo(() => radars.slice(0, 40).map((d) => d.sn), [radars]);
-  const liveMap = useLiveMap(sns);
+  const liveMap = useLiveMap(sns, !active);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
+    if (!active) return;
     const t = window.setInterval(() => setNow(Date.now()), 5000);
     return () => window.clearInterval(t);
-  }, []);
+  }, [active]);
 
-  async function load() {
+  async function load(force = false) {
     setLoading(true);
     try {
-      const [list, sp] = await Promise.all([
-        getRadars(),
-        getSpaces().catch(() => ({ buildings: [], floors: [], rooms: [] as Room[], beds: [] })),
-      ]);
-      setRadars(list.filter((d) => !d.isDisabled));
-      setRooms(sp.rooms);
+      // 仅按需并行拉取雷达与房间（跳过无用的楼栋/楼层/床位），且雷达先到先渲染不互相阻塞
+      const pRadars = fetchRadarsCached(orgId, force).then((list) => {
+        setRadars(list.filter((d) => !d.isDisabled));
+      });
+      const pRooms = fetchRoomsCached(orgId, force)
+        .then((rList) => setRooms(rList))
+        .catch(() => {});
+      await Promise.all([pRadars, pRooms]);
     } catch (e) {
       toast(`刷新失败：${e instanceof Error ? e.message : String(e)}`, "err");
     } finally {
@@ -78,7 +83,11 @@ export function SimpleRoomsTab({
   }
 
   useEffect(() => {
-    void load();
+    const cachedR = peekRadars(orgId);
+    if (cachedR) setRadars(cachedR.filter((d) => !d.isDisabled));
+    const cachedRm = peekRooms(orgId);
+    if (cachedRm) setRooms(cachedRm);
+    void load(refreshKey > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orgId, refreshKey]);
 
@@ -161,7 +170,7 @@ export function SimpleRoomsTab({
     setSelectedCfg(undefined);
     if (d.roomId) {
       try {
-        const design = await getRoomDesign(d.roomId);
+        const design = await fetchRoomDesignCached(orgId, d.roomId);
         const r = rooms.find((x) => x.id === d.roomId);
         const sz = roomSize(design, r);
         setSelectedSize({
@@ -198,7 +207,7 @@ export function SimpleRoomsTab({
           </span>
         </div>
         <div className="m-row" style={{ gap: 8 }}>
-          <button type="button" className="m-round-icon-btn" onClick={() => void load()} aria-label="刷新">
+          <button type="button" className="m-round-icon-btn" onClick={() => void load(true)} aria-label="刷新">
             <RefreshCw size={15} className={loading ? "spin" : undefined} />
           </button>
           <button type="button" className="m-avatar-btn" onClick={onOpenProfile} aria-label="个人与设置">

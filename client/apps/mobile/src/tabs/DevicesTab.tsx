@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { Bell, Compass, Eye, RefreshCw, Search, Send, SlidersHorizontal } from "lucide-react";
 import { ALARM_POSTURES, BED_POSTURES, freshVitals, POSTURE, type RealtimeState } from "@radar/core/runtime";
-import { getRadars, type Radar } from "@radar/setup/api/device";
-import { getRoomDesign, radarElements, roomSize, type Room } from "@radar/setup/api/room";
-import { getSpaces } from "@radar/setup/api/space";
+import type { Radar } from "@radar/setup/api/device";
+import { radarElements, roomSize, type Room } from "@radar/setup/api/room";
 import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
 import { mountOf, type QlConfig } from "@radar/setup/rooms/qinglan";
 import { reissueRadarConfig } from "@radar/setup/setup/engine";
 import { alertLocationText, type MobileAlert } from "../alerts/api";
+import { fetchRadarsCached, fetchRoomDesignCached, fetchRoomsCached, peekRadars, peekRooms } from "../cache/dataCache";
 import { BottomSheet } from "../components/BottomSheet";
 import { LiveVerifyCanvas } from "../components/LiveVerifyCanvas";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
@@ -21,10 +21,24 @@ interface RadarRow extends Radar {
   pendingReason?: string;
 }
 
+function buildRadarRows(list: Radar[], rooms: Room[]): RadarRow[] {
+  const roomMap = new Map(rooms.map((r) => [r.id, r]));
+  return list
+    .filter((d) => !d.isDisabled)
+    .map((d) => {
+      const roomObj = d.roomId ? roomMap.get(d.roomId) : undefined;
+      let pendingReason: string | undefined;
+      if (!d.roomId) pendingReason = "未绑定房间";
+      else if (!d.isOnline) pendingReason = "设备离线";
+      return { ...d, roomObj, pendingReason };
+    });
+}
+
 /** 运维端「非对称 Bento 空间网格」设备总览 */
 export function DevicesTab({
   orgId,
   refreshKey,
+  active = true,
   orgName,
   userInitial,
   rtState,
@@ -38,6 +52,7 @@ export function DevicesTab({
 }: {
   orgId: string;
   refreshKey: number;
+  active?: boolean;
   orgName: string;
   userInitial: string;
   rtState: RealtimeState;
@@ -51,7 +66,9 @@ export function DevicesTab({
 }) {
   const toast = useToast();
   const [loading, setLoading] = useState(false);
-  const [radars, setRadars] = useState<RadarRow[]>([]);
+  const [radars, setRadars] = useState<RadarRow[]>(() =>
+    buildRadarRows(peekRadars(orgId) ?? [], peekRooms(orgId) ?? []),
+  );
   const [filter, setFilter] = useState<FilterKey>("all");
   const [keyword, setKeyword] = useState("");
   const [busySn, setBusySn] = useState<string>();
@@ -63,32 +80,32 @@ export function DevicesTab({
   const [sheetMode, setSheetMode] = useState<"menu" | "angle" | "live">("menu");
 
   const sns = useMemo(() => radars.slice(0, 40).map((d) => d.sn), [radars]);
-  const liveMap = useLiveMap(sns);
+  const liveMap = useLiveMap(sns, !active);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
+    if (!active) return;
     const t = window.setInterval(() => setNow(Date.now()), 5000);
     return () => window.clearInterval(t);
-  }, []);
+  }, [active]);
 
-  async function load() {
+  async function load(force = false) {
     setLoading(true);
     try {
-      const [list, sp] = await Promise.all([
-        getRadars(),
-        getSpaces().catch(() => ({ buildings: [], floors: [], rooms: [] as Room[], beds: [] })),
-      ]);
-      const roomMap = new Map(sp.rooms.map((r) => [r.id, r]));
-      const rows: RadarRow[] = list
-        .filter((d) => !d.isDisabled)
-        .map((d) => {
-          const roomObj = d.roomId ? roomMap.get(d.roomId) : undefined;
-          let pendingReason: string | undefined;
-          if (!d.roomId) pendingReason = "未绑定房间";
-          else if (!d.isOnline) pendingReason = "设备离线";
-          return { ...d, roomObj, pendingReason };
-        });
-      setRadars(rows);
+      let latestRadars = peekRadars(orgId) ?? [];
+      let latestRooms = peekRooms(orgId) ?? [];
+      // 雷达列表先到先渲染，不等待房间列表完成；跳过无用的楼栋/楼层/床位查询
+      const pRadars = fetchRadarsCached(orgId, force).then((list) => {
+        latestRadars = list;
+        setRadars(buildRadarRows(latestRadars, latestRooms));
+      });
+      const pRooms = fetchRoomsCached(orgId, force)
+        .then((rList) => {
+          latestRooms = rList;
+          if (latestRadars.length) setRadars(buildRadarRows(latestRadars, latestRooms));
+        })
+        .catch(() => {});
+      await Promise.all([pRadars, pRooms]);
     } catch (e) {
       toast(`加载设备失败：${e instanceof Error ? e.message : String(e)}`, "err");
     } finally {
@@ -97,7 +114,9 @@ export function DevicesTab({
   }
 
   useEffect(() => {
-    void load();
+    const cachedR = peekRadars(orgId);
+    if (cachedR) setRadars(buildRadarRows(cachedR, peekRooms(orgId) ?? []));
+    void load(refreshKey > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orgId, refreshKey]);
 
@@ -194,7 +213,7 @@ export function DevicesTab({
     setSelectedCfg(undefined);
     if (d.roomId) {
       try {
-        const design = await getRoomDesign(d.roomId);
+        const design = await fetchRoomDesignCached(orgId, d.roomId);
         const sz = roomSize(design, d.roomObj);
         setSelectedSize({ w: Math.max(1.5, Number((sz.width / 100).toFixed(1))), l: Math.max(1.5, Number((sz.height / 100).toFixed(1))) });
         const el = radarElements(design).find((e) => e.sn?.toLowerCase() === d.sn.toLowerCase());
@@ -212,7 +231,7 @@ export function DevicesTab({
     try {
       let cfg = cfgOverride;
       if (!cfg) {
-        const design = await getRoomDesign(d.roomId);
+        const design = await fetchRoomDesignCached(orgId, d.roomId);
         cfg = radarElements(design).find((e) => e.sn?.toLowerCase() === d.sn.toLowerCase())?.qingLanConfig;
       }
       if (!cfg) throw new Error("房间布置中尚未找到该雷达的区域配置，请先快配保存");
@@ -233,7 +252,7 @@ export function DevicesTab({
     let fail = 0;
     for (const d of targets) {
       try {
-        const design = await getRoomDesign(d.roomId!);
+        const design = await fetchRoomDesignCached(orgId, d.roomId!);
         const cfg = radarElements(design).find((e) => e.sn?.toLowerCase() === d.sn.toLowerCase())?.qingLanConfig;
         if (!cfg) continue;
         await reissueRadarConfig(d.sn, cfg);
@@ -272,7 +291,7 @@ export function DevicesTab({
               <span className="m-bell-badge">{alertCount > 99 ? "99+" : alertCount}</span>
             )}
           </button>
-          <button type="button" className="m-round-icon-btn" onClick={() => void load()} aria-label="刷新">
+          <button type="button" className="m-round-icon-btn" onClick={() => void load(true)} aria-label="刷新">
             <RefreshCw size={15} className={loading ? "spin" : undefined} />
           </button>
           <button type="button" className="m-avatar-btn" onClick={onOpenProfile} aria-label="工作台设置">

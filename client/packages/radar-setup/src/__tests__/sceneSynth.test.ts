@@ -5,6 +5,7 @@ import { ALERT_TYPE_IDS, getDeviceSceneProfile, isSceneSupported } from "../scen
 import { durationOf, planDeviceSynthesized, removeScenes, upsertScene } from "../scenes/plan";
 import {
   ALARM_RECIPES,
+  MAX_SCENE_ACTIONS,
   adaptSceneToDevice,
   describeScene,
   isRecipeSupported,
@@ -127,6 +128,24 @@ describe("template-free alert synthesizer", () => {
     const errs = validateScene(bad6, 6).filter((i) => i.level === "error").map((i) => i.text);
     expect(errs.some((t) => t.includes("duration"))).toBe(true);
     expect(errs.some((t) => t.includes("互斥"))).toBe(true);
+    expect(errs.some((t) => t.includes(`最多配置 ${MAX_SCENE_ACTIONS} 个执行动作`))).toBe(true);
+
+    // 13-type also rejects > 2 actions (e.g. 3 Event_auto_trig actions)
+    const tooMany13: Scene = {
+      sceneName: "动作超限测试",
+      conditionType: "conditions",
+      relation: "&",
+      maskTime: 1,
+      conditions: [{ property: "QL_target_posture", aggregation: "COUNT", range: "5", countOperator: "==", countTarget: "1", operator: ">=", target: "1" }],
+      actions: [
+        { type: "trigger", name: "Event_auto_trig", alertTypeId: ALERT_TYPE_IDS.fall },
+        { type: "trigger", name: "Event_auto_trig", alertTypeId: ALERT_TYPE_IDS.fall },
+        { type: "trigger", name: "Event_auto_trig", alertTypeId: ALERT_TYPE_IDS.fall },
+      ],
+    };
+    const errs13 = validateScene(tooMany13, 13).filter((i) => i.level === "error").map((i) => i.text);
+    expect(errs13).toContain(`每条规则最多配置 ${MAX_SCENE_ACTIONS} 个执行动作（当前 3 个），请删除多余动作`);
+    expect(validateScene({ ...tooMany13, actions: tooMany13.actions?.slice(0, MAX_SCENE_ACTIONS) }, 13).filter((i) => i.level === "error")).toEqual([]);
 
     // 15-type profile does not allow local audio
     expect(getDeviceSceneProfile(15).actions).not.toContain("Service_play_audiofile");

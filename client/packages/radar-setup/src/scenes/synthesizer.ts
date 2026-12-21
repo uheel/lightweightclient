@@ -110,6 +110,9 @@ export const ULTRA13_RECORDS_PER_MINUTE = 60;
 export const ULTRA13_MAX_RECORDS = 600;
 export const ULTRA13_MAX_MINUTES = ULTRA13_MAX_RECORDS / ULTRA13_RECORDS_PER_MINUTE;
 
+/** 单条告警规则允许配置的最大执行动作数 */
+export const MAX_SCENE_ACTIONS = 2;
+
 /** 支持超时延迟（离床 N 分钟未回）的设备型号 */
 export function supportsLeaveDelay(deviceType?: number): boolean {
   const p = getDeviceSceneProfile(deviceType);
@@ -1187,6 +1190,8 @@ export function validateScene(scene: Scene, deviceType?: number): ValidationIssu
   const actions = scene.actions ?? [];
   if (!actions.length) {
     issues.push({ level: "error", text: "至少需要配置 1 个执行动作" });
+  } else if (actions.length > MAX_SCENE_ACTIONS) {
+    issues.push({ level: "error", text: `每条规则最多配置 ${MAX_SCENE_ACTIONS} 个执行动作（当前 ${actions.length} 个），请删除多余动作` });
   }
   const allowedActions = new Set<string>(profile.actions);
   let hasCallMaster = false;

@@ -40,7 +40,7 @@ import { ZONE_TYPES } from "../rooms/check";
 import { type InstallArea, withArea } from "../rooms/installArea";
 import { radarInRoom, toDeviceArrays, zonesOf, type QlConfig } from "../rooms/qinglan";
 import { findRadar, mapRadars, newId } from "../rooms/radarSlot";
-import { leaveDelayOk, maxMinutes, upsertScene } from "../scenes/plan";
+import { leaveDelayOk, maxMinutes, removeScenes, upsertScene } from "../scenes/plan";
 import { adaptSceneToDevice, isRecipeSupported, synthesizeRecipe } from "../scenes/synthesizer";
 import { enforceFixedSupervision, type AlarmPresetItem, type ScenePresetKey } from "./presets";
 
@@ -120,6 +120,9 @@ export interface SetupPlanInput {
 
   /** 告警套餐 */
   alarms: AlarmSelection[];
+
+  /** 重配时是否从设备上移除本次关闭/未勾选的同名告警（默认 false，保留设备原有告警） */
+  removeDisabledAlarms?: boolean;
 
   /** 额外附加的自定义告警场景（无需模板，直接随向导一起下发） */
   customScenes?: Scene[];
@@ -672,13 +675,19 @@ export async function runAutoSetup(
 
   // 5. 自动合成并下发告警场景（不依赖平台模板）
   const enabledAlarms = input.alarms.filter((a) => a.enabled);
+  const disabledAlarms = input.removeDisabledAlarms ? input.alarms.filter((a) => !a.enabled) : [];
   const extraCustom = input.customScenes ?? [];
   const totalAlarms = enabledAlarms.length + extraCustom.length;
   const enabledScenesForTts: Scene[] = [];
-  if (!totalAlarms) {
+  if (!totalAlarms && !disabledAlarms.length) {
     update("scenes", { status: "skip", detail: "未选择需要启用的告警" });
   } else if (!input.online) {
-    update("scenes", { status: "warn", detail: `已选 ${totalAlarms} 项告警，设备当前离线无法下发，上线后可点重试或在「告警配置」启用` });
+    update("scenes", {
+      status: "warn",
+      detail: totalAlarms
+        ? `已选 ${totalAlarms} 项告警，设备当前离线无法下发，上线后可点重试或在「告警配置」启用`
+        : "设备当前离线，无法同步移除已关闭的旧告警",
+    });
   } else {
     update("scenes", { status: "running", detail: "正在按设备型号自动合成告警规则…" });
     try {
@@ -761,17 +770,49 @@ export async function runAutoSetup(
         }
       }
 
-      if (!applied.length) {
-        update("scenes", { status: "warn", detail: skipped.length ? `未下发：${skipped.join("；")}` : "没有可应用的告警规则" });
+      const removedNames: string[] = [];
+      if (disabledAlarms.length > 0) {
+        const dropSet = new Set(disabledAlarms.flatMap((sel) => [sel.item.label, ...(sel.item.names ?? [])]));
+        for (const s of list) {
+          if (!s.isDisabled && dropSet.has(s.sceneName)) removedNames.push(s.sceneName);
+        }
+        if (removedNames.length > 0) {
+          list = removeScenes(list, Array.from(dropSet));
+        }
+      }
+
+      if (!applied.length && !removedNames.length) {
+        update("scenes", {
+          status: disabledAlarms.length && !totalAlarms ? "skip" : "warn",
+          detail: skipped.length
+            ? `未下发：${skipped.join("；")}`
+            : disabledAlarms.length && !totalAlarms
+              ? "设备上没有需要移除的旧告警"
+              : "没有可应用的告警规则",
+        });
       } else {
-        update("scenes", { status: "running", detail: `正在下发 ${applied.length} 项告警场景并等待设备确认…` });
+        const runMsg = applied.length
+          ? `正在下发 ${applied.length} 项告警场景${removedNames.length ? `并移除 ${removedNames.length} 项旧告警` : ""}…`
+          : `正在从设备移除 ${removedNames.length} 项已关闭的告警…`;
+        update("scenes", { status: "running", detail: runMsg });
         list = await fillVoiceIds(list, platformScenes, deviceId);
         const res = await issueScenesWithRetry({ id: deviceId, sn }, list, (msg) => update("scenes", { status: "running", detail: msg }));
+        const parts: string[] = [];
+        if (applied.length) parts.push(`${applied.join("、")}`);
+        const removeNote = removedNames.length ? `；已移除：${removedNames.join("、")}` : "";
         const skipNote = skipped.length ? `；已跳过：${skipped.join("、")}` : "";
         if (res.ok) {
-          update("scenes", { status: "ok", detail: `已启用并确认：${applied.join("、")}${skipNote}` });
+          const prefix = applied.length ? `已启用并确认：${parts.join("、")}` : `已同步移除：${removedNames.join("、")}`;
+          update("scenes", {
+            status: "ok",
+            detail: applied.length ? `${prefix}${removeNote}${skipNote}` : `${prefix}${skipNote}`,
+          });
         } else {
-          update("scenes", { status: "warn", detail: `已下发（${applied.join("、")}），设备暂未确认：${res.error ?? "超时"}${skipNote}` });
+          const prefix = applied.length ? `已下发（${parts.join("、")}）` : `已请求移除（${removedNames.join("、")}）`;
+          update("scenes", {
+            status: "warn",
+            detail: `${prefix}，设备暂未确认：${res.error ?? "超时"}${applied.length ? removeNote : ""}${skipNote}`,
+          });
         }
       }
     } catch (e) {

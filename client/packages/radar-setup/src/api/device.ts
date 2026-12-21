@@ -961,6 +961,15 @@ async function getRawValues(sn: string, opts?: CallOptions): Promise<Record<stri
   return out;
 }
 
+/** 按 deviceId 读取单个平台记录的原始属性值（用于回显 tts-phone 等单字段配置） */
+export async function getDeviceRawValue(deviceId: string, propertyName: string, opts?: CallOptions): Promise<unknown> {
+  const list = (await api.get<RawValue[]>("/api/device-property/raw-values", { ...opts, params: { deviceId } })).data ?? [];
+  const row = list.find((r) => r.propertyName === propertyName);
+  if (!row) return undefined;
+  const key = Object.keys(row).find((k) => k.endsWith("Value"));
+  return key ? row[key] : undefined;
+}
+
 /** schema-values 的值（字段全，但去掉了隐藏的属性）盖在 raw-values（全部属性）上 */
 function mergeValues(raw: Record<string, StoredProperty>, schema: Record<string, StoredProperty> | undefined) {
   return { ...raw, ...schema };
