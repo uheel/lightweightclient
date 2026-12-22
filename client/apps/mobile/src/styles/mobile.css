@@ -141,6 +141,10 @@ textarea {
   padding-bottom: calc(92px + env(safe-area-inset-bottom));
 }
 
+.m-exec-scroll {
+  padding-top: calc(14px + env(safe-area-inset-top));
+}
+
 /* ==================== 底部导航 ==================== */
 .m-tabbar {
   display: flex;

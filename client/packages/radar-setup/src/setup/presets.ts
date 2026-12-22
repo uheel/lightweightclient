@@ -85,7 +85,7 @@ export const SCENE_PRESETS: Record<ScenePresetKey, ScenePreset> = {
     alarms: [
       { recipeId: "fall", label: "跌倒告警", names: ["跌倒告警", "跌倒报警", "确认跌倒"], desc: "确认发生跌倒时立即告警", defaultOn: true, defaultCall: true },
       { recipeId: "suspected_fall", label: "疑似跌倒", names: ["疑似跌倒", "疑似跌倒告警"], desc: "检测到疑似跌倒动作时尽快提醒", defaultOn: true },
-      { recipeId: "leave_bed", label: "离床告警", names: ["离床告警", "离床报警"], desc: "离开监护床（6/15/12 型可设延迟分钟数）", area: { kind: "bed" }, leaveDelay: 10, defaultOn: true },
+      { recipeId: "leave_bed", label: "离床告警", names: ["离床告警", "离床报警", "延迟离床报警", "离床延迟报警"], desc: "离开监护床（6/15/12 型可设延迟分钟数）", area: { kind: "bed" }, leaveDelay: 10, defaultOn: true },
       { recipeId: "sit_up", label: "床上坐起告警", names: ["床上坐起告警", "床上坐起", "坐起告警"], desc: "在监护床上坐起时提醒防坠床", area: { kind: "bed" }, defaultOn: false },
       { recipeId: "floor_sit", label: "坐地告警", names: ["坐地告警", "坐地确认"], desc: "确认坐于地面时告警", defaultOn: false },
     ],

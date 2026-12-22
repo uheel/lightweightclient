@@ -1,4 +1,6 @@
+import { WORKING_TYPE, type StoredProperty } from "../api/device";
 import type { LayoutRange, RadarLayout, Scene, SceneAction, SceneCondition } from "../api/scene";
+import { parseArray } from "../rooms/qinglan";
 import { readJson, STORAGE_KEYS, writeJson } from "../storage";
 import {
   ACTION_META,
@@ -77,6 +79,16 @@ export interface AlarmRecipe {
   families: DeviceSceneFamily[];
   /** 涉及区域时的默认区域角色 */
   area?: AreaRole;
+  /**
+   * 仅对区域型雷达（6/13/14/15 型）生效：允许的设备工作模式列表
+   * （3 人员跟踪，7 跌倒监测，11 呼吸睡眠，15 床位监护）；未设置表示不限模式。
+   */
+  allowedModes?: readonly number[];
+  /**
+   * 仅对区域型雷达（6/13/14/15 型）生效：即使条件中不显式带区域 ID（如床上坐起、心率/呼吸体征），
+   * 固件也必须先划分监护床区域（type === 5）才能正常识别。
+   */
+  requiresBedZone?: boolean;
   /** 停留类时长配置（分钟） */
   stayDuration?: { defaultMin: number; min: number; label: string };
   /** 离床延迟类配置（分钟，0=立即） */
@@ -276,6 +288,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "确认发生跌倒时立即告警",
     defaultAlertTypeId: ALERT_TYPE_IDS.fall,
     families: ["ql_aio", "ql_ultra", "legacy_fall"],
+    allowedModes: [7, 15],
     supportsTimeRange: true,
     defaultMaskTime: 1,
   },
@@ -287,6 +300,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "检测到疑似跌倒动作时尽快提醒",
     defaultAlertTypeId: ALERT_TYPE_IDS.suspectedFall,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [7, 15],
     supportsTimeRange: true,
     defaultMaskTime: 1,
   },
@@ -298,6 +312,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "确认坐在地面时触发告警",
     defaultAlertTypeId: ALERT_TYPE_IDS.floorSit,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [7, 15],
     supportsTimeRange: true,
     defaultMaskTime: 1,
   },
@@ -309,6 +324,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "检测到疑似坐地姿态时提前提醒",
     defaultAlertTypeId: ALERT_TYPE_IDS.suspectedFloorSit,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [7, 15],
     supportsTimeRange: true,
     defaultMaskTime: 1,
   },
@@ -322,6 +338,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "离开监护床；6/15/12 型可设离开多久未回才告警，立即模式支持限定时段",
     defaultAlertTypeId: ALERT_TYPE_IDS.leaveBed,
     families: ["ql_aio", "ql_ultra", "rs_ultra", "legacy_hr"],
+    allowedModes: [11, 15],
     area: { kind: "bed" },
     leaveDelay: { defaultMin: 0, label: "离开多久未回（0=立即）" },
     supportsTimeRange: true,
@@ -335,6 +352,8 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "在监护床上坐起时提醒防坠床，可选择敏感度或限定夜间时段",
     defaultAlertTypeId: ALERT_TYPE_IDS.sitUp,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [15],
+    requiresBedZone: true,
     threshold: {
       label: "判定姿态",
       defaultVal: 9,
@@ -355,6 +374,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "进入监护床区域时触发通知",
     defaultAlertTypeId: ALERT_TYPE_IDS.bedIn,
     families: ["ql_aio", "ql_ultra", "rs_ultra"],
+    allowedModes: [11, 15],
     area: { kind: "bed" },
     supportsTimeRange: true,
     defaultMaskTime: 5,
@@ -367,6 +387,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "在监护床上持续卧床/在床超过设定时长时告警",
     defaultAlertTypeId: ALERT_TYPE_IDS.overSleep,
     families: ["ql_aio", "ql_ultra", "rs_ultra"],
+    allowedModes: [11, 15],
     area: { kind: "bed" },
     stayDuration: { defaultMin: 540, min: 10, label: "持续在床超过" },
     defaultMaskTime: 30,
@@ -381,6 +402,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "在房间内（如卫生间）停留超过设定时间未离开",
     defaultAlertTypeId: ALERT_TYPE_IDS.overstay,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [3, 7, 15],
     stayDuration: { defaultMin: 30, min: 1, label: "房间停留超过" },
     defaultMaskTime: 5,
   },
@@ -392,6 +414,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "在任意选定区域内停留超过设定时间未离开",
     defaultAlertTypeId: ALERT_TYPE_IDS.overstay,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [3, 7, 15],
     area: { kind: "any", label: "目标区域" },
     stayDuration: { defaultMin: 20, min: 1, label: "区域停留超过" },
     defaultMaskTime: 5,
@@ -404,6 +427,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "在选定区域持续保持坐姿超过设定时间",
     defaultAlertTypeId: ALERT_TYPE_IDS.sedentary,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [7, 15],
     area: { kind: "space", spaceType: 52, label: "沙发区域" },
     stayDuration: { defaultMin: 30, min: 1, label: "持续坐着超过" },
     defaultMaskTime: 10,
@@ -416,6 +440,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "在马桶区停留超过设定时间，防范如厕晕厥或便秘风险",
     defaultAlertTypeId: ALERT_TYPE_IDS.toiletSit,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [3, 7, 15],
     area: { kind: "space", spaceType: 56, label: "马桶区域" },
     stayDuration: { defaultMin: 15, min: 1, label: "如厕超过" },
     defaultMaskTime: 5,
@@ -428,6 +453,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "在淋浴区停留超过设定时间未离开",
     defaultAlertTypeId: ALERT_TYPE_IDS.showerLong,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [3, 7, 15],
     area: { kind: "space", spaceType: 57, label: "淋浴区域" },
     stayDuration: { defaultMin: 20, min: 1, label: "淋浴超过" },
     defaultMaskTime: 5,
@@ -454,6 +480,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "检测到人员离开房间，可搭配夜间时段防认知症走失",
     defaultAlertTypeId: ALERT_TYPE_IDS.roomExit,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [3, 7, 15],
     supportsTimeRange: true,
     defaultMaskTime: 1,
   },
@@ -465,6 +492,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "检测到人员进入房间时通知或联动播报",
     defaultAlertTypeId: ALERT_TYPE_IDS.roomEnter,
     families: ["ql_aio", "ql_ultra"],
+    allowedModes: [3, 7, 15],
     supportsTimeRange: true,
     defaultMaskTime: 1,
   },
@@ -476,6 +504,7 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "房间内同时人数达到或超过设定上限时告警",
     defaultAlertTypeId: ALERT_TYPE_IDS.crowd,
     families: ["ql_aio", "ql_ultra", "legacy_exist"],
+    allowedModes: [3, 7, 15],
     threshold: { label: "人数上限", unit: "人", defaultVal: 3, min: 2, max: 8 },
     supportsTimeRange: true,
     defaultMaskTime: 5,
@@ -501,6 +530,8 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "心率超出上限阈值（6/13/15 型按设备体征参数，12 型可自定义次数）",
     defaultAlertTypeId: ALERT_TYPE_IDS.heartHigh,
     families: ["ql_aio", "ql_ultra", "rs_ultra"],
+    allowedModes: [11, 15],
+    requiresBedZone: true,
     threshold: { label: "心率上限", unit: "次/分", defaultVal: 100, min: 60, max: 180, onlyFamilies: ["rs_ultra"] },
     supportsTimeRange: true,
     defaultMaskTime: 1,
@@ -513,6 +544,8 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "心率低于下限阈值（6/13/15 型按设备体征参数，12 型可自定义次数）",
     defaultAlertTypeId: ALERT_TYPE_IDS.heartLow,
     families: ["ql_aio", "ql_ultra", "rs_ultra"],
+    allowedModes: [11, 15],
+    requiresBedZone: true,
     threshold: { label: "心率下限", unit: "次/分", defaultVal: 50, min: 30, max: 90, onlyFamilies: ["rs_ultra"] },
     supportsTimeRange: true,
     defaultMaskTime: 1,
@@ -525,6 +558,8 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "呼吸频率超出上限阈值",
     defaultAlertTypeId: ALERT_TYPE_IDS.breathHigh,
     families: ["ql_aio", "ql_ultra", "rs_ultra"],
+    allowedModes: [11, 15],
+    requiresBedZone: true,
     threshold: { label: "呼吸上限", unit: "次/分", defaultVal: 24, min: 15, max: 40, onlyFamilies: ["rs_ultra"] },
     supportsTimeRange: true,
     defaultMaskTime: 1,
@@ -537,6 +572,8 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "呼吸频率低于下限阈值",
     defaultAlertTypeId: ALERT_TYPE_IDS.breathLow,
     families: ["ql_aio", "ql_ultra", "rs_ultra"],
+    allowedModes: [11, 15],
+    requiresBedZone: true,
     threshold: { label: "呼吸下限", unit: "次/分", defaultVal: 8, min: 2, max: 15, onlyFamilies: ["rs_ultra"] },
     supportsTimeRange: true,
     defaultMaskTime: 1,
@@ -549,6 +586,8 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "检测到呼吸暂停事件或长时间无呼吸信号",
     defaultAlertTypeId: ALERT_TYPE_IDS.apnea,
     families: ["ql_aio", "ql_ultra", "rs_ultra"],
+    allowedModes: [11, 15],
+    requiresBedZone: true,
     supportsTimeRange: true,
     defaultMaskTime: 1,
   },
@@ -560,6 +599,8 @@ export const ALARM_RECIPES: AlarmRecipe[] = [
     desc: "持续检测不到稳定生命体征或疑似异常静默",
     defaultAlertTypeId: ALERT_TYPE_IDS.vitalWeak,
     families: ["ql_aio", "ql_ultra", "rs_ultra"],
+    allowedModes: [11, 15],
+    requiresBedZone: true,
     supportsTimeRange: true,
     defaultMaskTime: 1,
   },
@@ -655,6 +696,163 @@ export function matchAreaForRecipe(recipe: AlarmRecipe, ranges: LayoutRange[]): 
   if (area.kind === "space") return ranges.find((r) => r.spaceType === area.spaceType);
   // kind === "any"：优先选感应区，否则第一个非干扰区
   return ranges.find((r) => r.type === 6) ?? ranges.find((r) => r.type !== 3);
+}
+
+/** 从平台存储属性（优先 QL_radar_config[10]，再看 QL_radar_working_type / QL_radar_design）或房间布置中解析工作模式 */
+export function workingTypeFromStored(
+  props?: Record<string, StoredProperty>,
+  fallback?: number,
+): number | undefined {
+  if (props) {
+    const cfgArr = parseArray(props.QL_radar_config?.value);
+    if (cfgArr && cfgArr.length >= 11) {
+      const m = Number(cfgArr[10]);
+      if (Number.isFinite(m) && m > 0) return m;
+    }
+    const wtRaw = props.QL_radar_working_type?.value;
+    if (wtRaw !== undefined && wtRaw !== null && wtRaw !== "") {
+      const m = Number(wtRaw);
+      if (Number.isFinite(m) && m > 0) return m;
+    }
+    const designRaw = props.QL_radar_design?.value;
+    if (designRaw) {
+      try {
+        const obj = typeof designRaw === "string" ? (JSON.parse(designRaw) as { workingType?: unknown }) : (designRaw as { workingType?: unknown });
+        const m = Number(obj?.workingType);
+        if (Number.isFinite(m) && m > 0) return m;
+      } catch {
+        /* 忽略非法 JSON */
+      }
+    }
+  }
+  return typeof fallback === "number" && Number.isFinite(fallback) && fallback > 0 ? fallback : undefined;
+}
+
+export interface RecipeCompatibilityContext {
+  deviceType?: number;
+  /** 设备工作模式（3 人员跟踪，7 跌倒监测，11 呼吸睡眠，15 床位监护）；仅区域型雷达生效 */
+  workingType?: number;
+  /**
+   * 设备的区域列表；
+   * 传 undefined 表示当前无具体设备布局上下文（例如批量编排阶段），跳过区域校验；
+   * 传数组（含空数组 []）表示已知该设备的区域列表，严格校验区域前提。
+   */
+  zones?: LayoutRange[];
+  /**
+   * 区域校验模式：
+   * - "auto"（默认，向导/移动端/批量）：按配方要求严格匹配（监护床 type===5、马桶/淋浴/沙发对应 spaceType、any 匹配任意非干扰区）
+   * - "pickable"（运维端单设备页/自定义弹窗）：监护床仍严格要求 type===5；其余区域类只要有任意非干扰区即可手动选择
+   */
+  areaMode?: "auto" | "pickable";
+}
+
+export interface RecipeCompatibility {
+  ok: boolean;
+  /** 不可用完整提示（用于 Tooltip / 提示条） */
+  reason?: string;
+  /** 不可用简短标签（用于 Tag / Chip） */
+  shortTag?: string;
+  /** 不兼容原因归类 */
+  kind?: "device" | "mode" | "zone";
+  /** 若需自动绑定区域，返回匹配到的区域编号 */
+  matchedArea?: number;
+}
+
+const modeLabel = (m: number) => WORKING_TYPE[m] ?? `模式 ${m}`;
+const formatAllowedModes = (modes: readonly number[]) => modes.map(modeLabel).join("或");
+
+/**
+ * 统一校验某条告警配方在当前设备型号、工作模式与区域划分下是否可用（ops 与 mobile 共用）。
+ */
+export function checkRecipeCompatibility(
+  recipeOrId: AlarmRecipe | string,
+  ctx: RecipeCompatibilityContext,
+): RecipeCompatibility {
+  const recipe = typeof recipeOrId === "string" ? getRecipe(recipeOrId) : recipeOrId;
+  if (!recipe) {
+    return { ok: false, kind: "device", shortTag: "未知规则", reason: "未知的告警配方" };
+  }
+  if (!isRecipeSupported(recipe.id, ctx.deviceType)) {
+    return { ok: false, kind: "device", shortTag: "该型号不支持", reason: "当前雷达型号不支持此告警" };
+  }
+
+  const profile = getDeviceSceneProfile(ctx.deviceType);
+  if (!profile.supportsArea) {
+    return { ok: true };
+  }
+
+  // 1. 校验设备工作模式
+  if (ctx.workingType !== undefined && recipe.allowedModes?.length && !recipe.allowedModes.includes(ctx.workingType)) {
+    const cur = modeLabel(ctx.workingType);
+    const need = formatAllowedModes(recipe.allowedModes);
+    return {
+      ok: false,
+      kind: "mode",
+      shortTag: `需${need}模式`,
+      reason: `当前设备为「${cur}」模式，不支持「${recipe.name}」（需切为「${need}」模式）`,
+    };
+  }
+
+  // 2. 校验区域前提（仅当传入 zones 数组时）
+  if (ctx.zones !== undefined) {
+    const needsBed = recipe.area?.kind === "bed" || !!recipe.requiresBedZone;
+    if (needsBed) {
+      const bed = ctx.zones.find((z) => z.type === 5);
+      if (!bed) {
+        return {
+          ok: false,
+          kind: "zone",
+          shortTag: "缺监护床区域",
+          reason: ctx.zones.length
+            ? `区域划分里没有监护床，「${recipe.name}」无法生效`
+            : `安装设置里还没有区域划分（需添加监护床区域）`,
+        };
+      }
+      return { ok: true, matchedArea: recipe.area?.kind === "bed" ? bed.index : undefined };
+    }
+
+    if (recipe.area) {
+      if (!ctx.zones.length) {
+        return { ok: false, kind: "zone", shortTag: "未划分区域", reason: "安装设置里还没有区域划分" };
+      }
+      if (ctx.areaMode === "pickable") {
+        const anyPickable = ctx.zones.some((z) => z.type !== 3);
+        if (!anyPickable) {
+          return { ok: false, kind: "zone", shortTag: "无可选区域", reason: "区域划分里没有可选的非干扰区域" };
+        }
+        return { ok: true, matchedArea: matchAreaForRecipe(recipe, ctx.zones)?.index };
+      }
+      const matched = matchAreaForRecipe(recipe, ctx.zones);
+      if (!matched) {
+        const needLabel = recipe.area.kind === "space" ? recipe.area.label : "感应区域";
+        return {
+          ok: false,
+          kind: "zone",
+          shortTag: `缺${needLabel}`,
+          reason: `区域划分里没有${needLabel}，「${recipe.name}」无法生效`,
+        };
+      }
+      return { ok: true, matchedArea: matched.index };
+    }
+  }
+
+  return { ok: true };
+}
+
+/** 生成配方的模式/区域前置要求简短描述（用于批量场景列表展示） */
+export function describeRecipeRequirements(recipe: AlarmRecipe): string | undefined {
+  const parts: string[] = [];
+  if (recipe.allowedModes?.length && recipe.allowedModes.length <= 2) {
+    parts.push(recipe.allowedModes.map(modeLabel).join("/"));
+  }
+  if (recipe.area?.kind === "bed" || recipe.requiresBedZone) {
+    parts.push("监护床");
+  } else if (recipe.area?.kind === "space") {
+    parts.push(recipe.area.label);
+  } else if (recipe.area?.kind === "any") {
+    parts.push("感应区");
+  }
+  return parts.length ? parts.join(" · ") : undefined;
 }
 
 /**
@@ -1109,7 +1307,151 @@ export interface ValidationIssue {
   text: string;
 }
 
-export function validateScene(scene: Scene, deviceType?: number): ValidationIssue[] {
+export interface SceneValidationContext {
+  /** 设备当前工作模式（3 人员跟踪，7 跌倒监测，11 呼吸睡眠，15 床位监护） */
+  workingType?: number;
+  /** 设备当前区域划分；传 undefined 表示不校验区域 */
+  zones?: LayoutRange[];
+}
+
+const POSTURE_PROPS = new Set(["QL_fall_state", "QL_target_posture"]);
+const EVENT_PROPS = new Set(["QL_event_type", "QL_target_event"]);
+const VITAL_PROPS = new Set([
+  "QL_heart_event",
+  "QL_respiratory_event",
+  "QL_breath_event",
+  "QL_heart_rate",
+  "QL_respiratory_rate",
+  "QL_breath_rate",
+  "QL_vital_signs",
+  "QL_vital_event",
+  "QL_sleep_event",
+  "QL_sleep_state",
+]);
+
+function collectSceneSignals(scene: Scene) {
+  const postures = new Set<number>();
+  const events = new Set<number>();
+  const areaIds = new Set<number>();
+  let usesVitals = false;
+  let usesSupervisionState = false;
+
+  const inspectExpr = (expr?: string) => {
+    if (!expr) return;
+    for (const m of expr.matchAll(/(?:QL_fall_state|QL_target_posture)_data\s*,\s*"=="\s*,\s*(\d+)/g)) {
+      postures.add(Number(m[1]));
+    }
+    for (const m of expr.matchAll(/(?:QL_event_type|QL_target_event)_data\s*,\s*"=="\s*,\s*(\d+)/g)) {
+      events.add(Number(m[1]));
+    }
+    for (const m of expr.matchAll(/QL_event_area(?:_ID)?_data\s*,\s*"=="\s*,\s*(-?\d+)/g)) {
+      areaIds.add(Number(m[1]));
+    }
+    for (const vp of VITAL_PROPS) {
+      if (expr.includes(`${vp}_data`)) usesVitals = true;
+    }
+    if (/QL_target_state_data\s*,\s*"=="\s*,\s*1\b/.test(expr)) usesSupervisionState = true;
+  };
+
+  for (const c of scene.conditions ?? []) {
+    const prop = c.property;
+    if (!prop) continue;
+    const rawVal = c.aggregation === "COUNT" ? c.countTarget : c.target;
+    const numVal = typeof rawVal === "string" || typeof rawVal === "number" ? Number(rawVal) : NaN;
+    if (POSTURE_PROPS.has(prop) && Number.isFinite(numVal)) postures.add(numVal);
+    if (EVENT_PROPS.has(prop) && Number.isFinite(numVal)) events.add(numVal);
+    if (AREA_PROPS.has(prop) && Number.isFinite(numVal)) areaIds.add(numVal);
+    if (VITAL_PROPS.has(prop)) usesVitals = true;
+    if (prop === "QL_target_state" && numVal === 1) usesSupervisionState = true;
+  }
+
+  inspectExpr(scene.normalExpression as string | undefined);
+  inspectExpr(scene.interExpression);
+  inspectExpr(scene.exitExpression);
+
+  return { postures, events, areaIds, usesVitals, usesSupervisionState };
+}
+
+/**
+ * 校验任意场景在当前设备工作模式与区域划分下是否可正常触发（用于自定义规则、设备生效告警核查、批量下发与向导）。
+ */
+export function validateSceneContext(
+  scene: Scene,
+  deviceType?: number,
+  ctx?: SceneValidationContext,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  if (!ctx) return issues;
+  const profile = getDeviceSceneProfile(deviceType);
+  if (!profile.supportsArea) return issues;
+
+  const { postures, events, areaIds, usesVitals, usesSupervisionState } = collectSceneSignals(scene);
+  const wt = ctx.workingType;
+  const zones = ctx.zones;
+  const hasBed = zones ? zones.some((z) => z.type === 5) : true;
+  const curMode = wt !== undefined ? modeLabel(wt) : undefined;
+
+  const needsSitUp = postures.has(9) || postures.has(10) || postures.has(11);
+  const needsFallPosture = postures.has(2) || postures.has(3) || postures.has(5) || postures.has(7) || postures.has(8);
+  const needsBedCare = postures.has(6) || events.has(5) || events.has(6) || usesSupervisionState;
+
+  if (needsSitUp) {
+    if (wt !== undefined && wt !== 15) {
+      issues.push({ level: "error", text: `规则包含「床上坐起」姿态，当前为「${curMode}」模式（需切为「床位监护」模式）` });
+    } else if (zones !== undefined && !hasBed) {
+      issues.push({ level: "error", text: "规则包含「床上坐起」姿态，但区域划分里没有监护床" });
+    }
+  }
+
+  if (needsFallPosture && wt !== undefined && wt !== 7 && wt !== 15) {
+    issues.push({ level: "error", text: `规则依赖跌倒/坐姿检测，当前为「${curMode}」模式（需切为「跌倒监测」或「床位监护」模式）` });
+  }
+
+  if (needsBedCare) {
+    if (wt !== undefined && wt !== 11 && wt !== 15) {
+      issues.push({ level: "error", text: `规则依赖床位监护状态，当前为「${curMode}」模式（需切为「床位监护」或「呼吸睡眠」模式）` });
+    } else if (zones !== undefined && !hasBed) {
+      issues.push({ level: "error", text: "规则依赖床位监护状态，但区域划分里没有监护床" });
+    }
+  }
+
+  if (usesVitals) {
+    if (wt !== undefined && wt !== 11 && wt !== 15) {
+      issues.push({ level: "error", text: `规则包含呼吸/心率/睡眠体征，当前为「${curMode}」模式（需切为「床位监护」或「呼吸睡眠」模式）` });
+    } else if (zones !== undefined && !hasBed) {
+      issues.push({ level: "error", text: "规则包含呼吸/心率/睡眠体征，但区域划分里没有监护床" });
+    }
+  }
+
+  if (zones !== undefined && areaIds.size > 0) {
+    for (const id of areaIds) {
+      const z = zones.find((x) => x.index === id);
+      if (!z) {
+        issues.push({ level: "error", text: `规则引用的区域 ${id} 在当前区域划分中不存在` });
+      } else if (z.type === 5 && wt !== undefined && wt !== 11 && wt !== 15) {
+        issues.push({ level: "error", text: `规则引用了监护床（区域 ${id}），但当前为「${curMode}」模式` });
+      }
+    }
+  }
+
+  // 若规则名本身能对应内置配方（例如离床告警、入床提醒、过度睡眠），补充核查其模式与监护床要求
+  const matchedRecipe = getRecipe(scene.sceneName);
+  if (matchedRecipe && !issues.length) {
+    const compat = checkRecipeCompatibility(matchedRecipe, {
+      deviceType,
+      workingType: wt,
+      zones,
+      areaMode: "pickable",
+    });
+    if (!compat.ok && compat.reason && (compat.kind === "mode" || compat.kind === "zone")) {
+      issues.push({ level: "error", text: compat.reason });
+    }
+  }
+
+  return issues;
+}
+
+export function validateScene(scene: Scene, deviceType?: number, ctx?: SceneValidationContext): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const profile = getDeviceSceneProfile(deviceType);
   const cType = scene.conditionType ?? "conditions";
@@ -1221,6 +1563,10 @@ export function validateScene(scene: Scene, deviceType?: number): ValidationIssu
   });
   if (hasCallMaster && hasPlayAudio) {
     issues.push({ level: "error", text: "平台规定「呼叫管理主机」与「播放本地音频」互斥，同一场景只能二选一" });
+  }
+
+  if (ctx) {
+    issues.push(...validateSceneContext(scene, deviceType, ctx));
   }
 
   return issues;

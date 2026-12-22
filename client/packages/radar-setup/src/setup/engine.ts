@@ -38,10 +38,15 @@ import { BUSY, BUSY_RETRY_MS } from "../devices/busy";
 import { toDialNumber } from "../devices/dialNumber";
 import { ZONE_TYPES } from "../rooms/check";
 import { type InstallArea, withArea } from "../rooms/installArea";
-import { radarInRoom, toDeviceArrays, zonesOf, type QlConfig } from "../rooms/qinglan";
+import { modeOf, radarInRoom, toDeviceArrays, zonesOf, type QlConfig } from "../rooms/qinglan";
 import { findRadar, mapRadars, newId } from "../rooms/radarSlot";
 import { leaveDelayOk, maxMinutes, removeScenes, upsertScene } from "../scenes/plan";
-import { adaptSceneToDevice, isRecipeSupported, synthesizeRecipe } from "../scenes/synthesizer";
+import {
+  adaptSceneToDevice,
+  checkRecipeCompatibility,
+  synthesizeRecipe,
+  validateSceneContext,
+} from "../scenes/synthesizer";
 import { enforceFixedSupervision, type AlarmPresetItem, type ScenePresetKey } from "./presets";
 
 /**
@@ -154,6 +159,35 @@ export interface SetupRunResult {
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const sameSn = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * 根据手动输入的楼层名称推导楼层号（平台要求范围 -5～99、非 0 且楼栋内唯一）。
+ * 识别常见格式如 "3楼"、"10层"、"2F"、"F3"、"B1"、"负2层"、"地下1楼"、"-1"；
+ * 若无法解析或楼层号已被占用，则自动回退到最小未占用的正整数。
+ */
+export function inferFloorNumber(floorName: string, usedNums: Iterable<number | undefined>): number {
+  const used = new Set<number>();
+  for (const n of usedNums) {
+    if (typeof n === "number" && Number.isFinite(n)) used.add(n);
+  }
+  const s = floorName.trim();
+  let parsed: number | undefined;
+  const negMatch = s.match(/^(?:[Bb]|负|地下|-)\s*(\d{1,2})\s*(?:[Ff层楼])?$/);
+  if (negMatch) {
+    parsed = -Number(negMatch[1]);
+  } else {
+    const posMatch = s.match(/^(?:第\s*|[FfLl]\s*)?(\d{1,2})\s*(?:[Ff层楼])?$/);
+    if (posMatch) {
+      parsed = Number(posMatch[1]);
+    }
+  }
+  if (parsed !== undefined && parsed !== 0 && parsed >= -5 && parsed <= 99 && !used.has(parsed)) {
+    return parsed;
+  }
+  let num = 1;
+  while (used.has(num)) num++;
+  return num;
+}
 
 interface IssueOutcome {
   ok: boolean;
@@ -456,10 +490,17 @@ export async function runAutoSetup(
   try {
     const spaces = await getSpaces();
     if (input.roomMode === "new") {
+      let createdBuildingName: string | undefined;
+      let createdFloorName: string | undefined;
       if (!buildingId) {
         const bName = input.newBuildingName?.trim() || "1号楼";
         const hitB = spaces.buildings.find((b) => b.buildingName === bName);
-        buildingId = hitB ? hitB.id : await createBuilding(bName);
+        if (hitB) {
+          buildingId = hitB.id;
+        } else {
+          buildingId = await createBuilding(bName);
+          createdBuildingName = bName;
+        }
       }
       if (!floorId) {
         const fName = input.newFloorName?.trim() || "1楼";
@@ -467,10 +508,12 @@ export async function runAutoSetup(
         if (hitF) {
           floorId = hitF.id;
         } else {
-          const usedNums = new Set(spaces.floors.filter((f) => f.buildingId === buildingId).map((f) => f.floorNumber));
-          let num = 1;
-          while (usedNums.has(num)) num++;
+          const num = inferFloorNumber(
+            fName,
+            spaces.floors.filter((f) => f.buildingId === buildingId).map((f) => f.floorNumber),
+          );
           floorId = await createFloor(buildingId, fName, num);
+          createdFloorName = fName;
         }
       }
       roomName = roomName || `${input.sn.slice(-4)}房间`;
@@ -497,7 +540,12 @@ export async function runAutoSetup(
           const refreshed = await getSpaces();
           bedId = refreshed.beds.find((b) => b.roomId === roomId)?.id;
         }
-        update("space", { status: "ok", detail: `已创建房间「${roomName}」（${input.roomWidthM}×${input.roomLongM} m）${bedId ? "及 1 号床" : ""}` });
+        const createdParts = [
+          createdBuildingName ? `楼栋「${createdBuildingName}」` : undefined,
+          createdFloorName ? `楼层「${createdFloorName}」` : undefined,
+          `房间「${roomName}」（${input.roomWidthM}×${input.roomLongM} m）${bedId ? "及 1 号床" : ""}`,
+        ].filter(Boolean);
+        update("space", { status: "ok", detail: `已创建${createdParts.join("、")}` });
       }
     } else {
       const r = spaces.rooms.find((x) => x.id === roomId);
@@ -707,6 +755,7 @@ export async function runAutoSetup(
       }
 
       const zones = normalizedQl ? zonesOf(normalizedQl) : [];
+      const workingType = normalizedQl ? modeOf(normalizedQl) : undefined;
       const callable = await supportsCall(input.deviceType).catch(() => false);
       const canDial = callable && (input.call.mode === "master" || input.call.mode === "phone");
 
@@ -715,13 +764,19 @@ export async function runAutoSetup(
 
       for (const sel of enabledAlarms) {
         const recipeId = sel.item.recipeId || sel.item.label;
-        if (!isRecipeSupported(recipeId, input.deviceType)) {
-          skipped.push(`${sel.item.label}（该型号不支持）`);
+        const compat = checkRecipeCompatibility(recipeId, {
+          deviceType: input.deviceType,
+          workingType: hasZones ? workingType : undefined,
+          zones: hasZones ? zones : undefined,
+          areaMode: "auto",
+        });
+        if (!compat.ok) {
+          skipped.push(`${sel.item.label}（${compat.shortTag || compat.reason || "当前模式或区域不支持"}）`);
           continue;
         }
-        let areaIdx: number | undefined;
+        let areaIdx = compat.matchedArea;
         const needsArea = sel.item.area && input.deviceType !== 12 && input.deviceType !== 16 && input.deviceType !== 2;
-        if (needsArea && sel.item.area) {
+        if (needsArea && sel.item.area && areaIdx === undefined) {
           if (sel.item.area.kind === "bed") {
             areaIdx = zones.find((z) => z.type === 5)?.index;
           } else {
@@ -762,6 +817,14 @@ export async function runAutoSetup(
       for (const custom of extraCustom) {
         try {
           const adapted = adaptSceneToDevice(custom, input.deviceType);
+          const ctxErrors = validateSceneContext(adapted, input.deviceType, {
+            workingType: hasZones ? workingType : undefined,
+            zones: hasZones ? zones : undefined,
+          }).filter((x) => x.level === "error");
+          if (ctxErrors.length) {
+            skipped.push(`${custom.sceneName}（${ctxErrors[0]!.text}）`);
+            continue;
+          }
           list = upsertScene(list, adapted);
           applied.push(adapted.sceneName);
           enabledScenesForTts.push(adapted);

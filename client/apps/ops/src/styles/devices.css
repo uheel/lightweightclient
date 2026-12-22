@@ -363,6 +363,7 @@
 .alarm-list { list-style: none; margin: 0; padding: 0; }
 .alarm-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--rc-divider); }
 .alarm-list li:last-child { border-bottom: 0; }
+.alarm-list li.muted { opacity: 0.65; }
 .alarm-list li.muted b { color: var(--rc-text-muted); }
 .alarm-name { flex: 1 1 160px; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .alarm-name b { font-weight: 600; }
@@ -457,6 +458,8 @@
 .sb-recipe-card { text-align: left; padding: 8px 10px; border: 1px solid var(--rc-border); border-radius: 6px; background: var(--rc-surface); cursor: pointer; display: flex; flex-direction: column; gap: 2px; transition: border-color 0.15s, background 0.15s; }
 .sb-recipe-card:hover { border-color: var(--rc-primary); background: var(--rc-subtle-bg); }
 .sb-recipe-card.active { border-color: var(--rc-primary); background: #EDF3FF; box-shadow: 0 0 0 1px var(--rc-primary) inset; }
+.sb-recipe-card.disabled { opacity: 0.58; background: var(--rc-canvas-bg); }
+.sb-recipe-card.disabled b { color: var(--rc-text-muted); }
 .sb-recipe-card b { font-size: 13px; color: var(--rc-text); }
 .sb-recipe-card small { font-size: 11.5px; color: var(--rc-text-muted); line-height: 1.35; }
 .sb-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }

@@ -27,10 +27,12 @@ import {
   getDeviceReport,
   getRadars,
   supportsCall,
+  WORKING_TYPE,
   type DeviceReport,
   type Radar,
 } from "@radar/setup/api/device";
 import { radarElements, type Room } from "@radar/setup/api/room";
+import type { LayoutRange } from "@radar/setup/api/scene";
 import type { Building, Floor } from "@radar/setup/api/space";
 import {
   fetchRadarsCached,
@@ -44,8 +46,9 @@ import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
 import { parseRadarQr, type ParsedRadarQr } from "@radar/setup/qr";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
 import { installAreaOf } from "@radar/setup/rooms/installArea";
-import { mountOf, type QlConfig } from "@radar/setup/rooms/qinglan";
+import { modeOf, mountOf, zonesOf, type QlConfig } from "@radar/setup/rooms/qinglan";
 import { maxMinutes } from "@radar/setup/scenes/plan";
+import { checkRecipeCompatibility } from "@radar/setup/scenes/synthesizer";
 import {
   initialTasks,
   runAutoSetup,
@@ -109,20 +112,26 @@ const FRIENDLY_TASK_TITLES: Record<TaskKey, string> = {
 function SimpleAngleTarget({
   sn,
   deviceType,
+  deviceId,
+  roomId,
   installType,
   online,
 }: {
   sn: string;
   deviceType: number;
+  deviceId?: string;
+  roomId?: string;
   installType: 0 | 1;
   online: boolean;
 }) {
   const toast = useToast();
   const prevOkRef = useRef(false);
 
-  const { hb, loading, slim, continuousLeft, starting, liveCount, ackNote, startContinuous } = useLiveAngle({
+  const { hb, loading, canContinuous, continuousDurationSec, continuousLeft, starting, liveCount, ackNote, startContinuous } = useLiveAngle({
     sn,
     deviceType,
+    deviceId,
+    roomId,
     active: !!sn,
     onNewSample: (sample) => {
       const ok = evaluate(sample, installType).grade === "ok";
@@ -189,7 +198,7 @@ function SimpleAngleTarget({
         {simpleTip}
       </div>
 
-      {slim && (
+      {canContinuous && (
         <button
           type="button"
           className={`m-btn m-btn-block ${continuousLeft ? "m-btn-soft" : "m-btn-primary"}`}
@@ -204,7 +213,7 @@ function SimpleAngleTarget({
             ? "正在开启…"
             : continuousLeft
               ? `实时调角中 ${continuousLeft}秒${liveCount > 0 ? `（已更新 ${liveCount} 次）` : ""}`
-              : "开始实时调角度（70秒）"}
+              : `开始实时调角度（${continuousDurationSec}秒）`}
         </button>
       )}
       {ackNote && !isOk && <div className="small muted" style={{ marginTop: 6 }}>{ackNote}</div>}
@@ -286,6 +295,10 @@ export function SimpleSetupTab({
   const [roomW, roomL] = SIZE_MAP[preset][sizeTier];
   const workingType: 7 | 15 = preset === "bedroom" ? 15 : 7;
   const installHeight = installType === 1 ? (preset === "living" ? 2.4 : 2.2) : 2.6;
+  const simpleZones: LayoutRange[] | undefined = hasZones
+    ? zonesOf(qlConfig).map((z) => ({ index: z.index, type: z.type, text: z.text, spaceType: z.spaceType }))
+    : undefined;
+  const simpleWorkingType = hasZones ? modeOf(qlConfig) : undefined;
 
   const liveMap = useLiveMap(step === 2 && activeSn ? [activeSn] : []);
   const live = activeSn ? liveMap[activeSn] : undefined;
@@ -351,14 +364,21 @@ export function SimpleSetupTab({
   useEffect(() => {
     const p = SCENE_PRESETS[preset];
     setAlarms(
-      p.alarms.map((item) => ({
-        item,
-        enabled: item.defaultOn,
-        minutes: item.leaveDelay ?? (item.duration ? Math.min(item.duration, maxMinutes(activeType)) : undefined),
-        callMaster: item.defaultCall,
-      })),
+      p.alarms.map((item) => {
+        const compat = checkRecipeCompatibility(item.recipeId, {
+          deviceType: activeType,
+          workingType: hasZones ? workingType : undefined,
+          areaMode: "auto",
+        });
+        return {
+          item,
+          enabled: compat.ok ? item.defaultOn : false,
+          minutes: item.leaveDelay ?? (item.duration ? Math.min(item.duration, maxMinutes(activeType)) : undefined),
+          callMaster: item.defaultCall,
+        };
+      }),
     );
-  }, [preset, activeType]);
+  }, [preset, activeType, hasZones, workingType]);
 
   // Step 2 每 4 秒自动检测联网上线
   useEffect(() => {
@@ -965,7 +985,14 @@ export function SimpleSetupTab({
               )}
             </div>
 
-            <SimpleAngleTarget sn={activeSn} deviceType={activeType} installType={installType} online={onlineState.online} />
+            <SimpleAngleTarget
+              sn={activeSn}
+              deviceType={activeType}
+              deviceId={activeDevice?.id}
+              roomId={roomId ?? activeDevice?.roomId}
+              installType={installType}
+              online={onlineState.online}
+            />
           </div>
 
           <div className="m-stack-footer">
@@ -1005,26 +1032,57 @@ export function SimpleSetupTab({
               <span>房间：<b>{roomName}</b></span>
               <span>场景：<b>{SCENE_PRESETS[preset].title}</b></span>
               <span>装法：<b>{installType === 1 ? "挂墙" : "吸顶"}</b></span>
+              {hasZones && simpleWorkingType !== undefined && (
+                <span>模式：<b>{WORKING_TYPE[simpleWorkingType] ?? simpleWorkingType}</b></span>
+              )}
             </div>
 
             <div className="m-stack-section">
               <div className="m-stack-sec-head" style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <ShieldCheck size={17} color="var(--md-primary)" /> 为您开启以下安全守护
               </div>
-              {alarms.map((a, idx) => (
-                <div key={a.item.label} className="m-list-item">
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <b style={{ fontSize: 14 }}>{a.item.label}</b>
-                    <div className="small muted">{a.item.desc}</div>
+              {alarms.map((a, idx) => {
+                const compat = checkRecipeCompatibility(a.item.recipeId, {
+                  deviceType: activeType,
+                  workingType: simpleWorkingType,
+                  zones: simpleZones,
+                  areaMode: "auto",
+                });
+                const supported = compat.ok;
+                const rowDisabled = !a.enabled && !supported;
+                const incompatWhileOn = a.enabled && !supported;
+                return (
+                  <div key={a.item.label} className="m-list-item" style={{ opacity: rowDisabled ? 0.56 : 1 }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="m-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <b style={{ fontSize: 14 }}>{a.item.label}</b>
+                        {!supported && (
+                          <span className={`m-chip ${incompatWhileOn ? "warn" : ""}`}>
+                            {compat.shortTag ?? "暂不可用"}
+                          </span>
+                        )}
+                      </div>
+                      <div className="small muted" style={incompatWhileOn ? { color: "var(--md-warn-fg)" } : undefined}>
+                        {!supported ? compat.reason : a.item.desc}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={rowDisabled}
+                      className={`m-switch${a.enabled && supported ? " on" : ""}`}
+                      style={{ opacity: rowDisabled ? 0.4 : 1, flexShrink: 0 }}
+                      onClick={() => {
+                        if (!a.enabled && !supported) {
+                          toast(compat.reason || "当前模式或区域不支持此告警", "warn");
+                          return;
+                        }
+                        setAlarms((list) => list.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x)));
+                      }}
+                      aria-label={a.item.label}
+                    />
                   </div>
-                  <button
-                    type="button"
-                    className={`m-switch${a.enabled ? " on" : ""}`}
-                    onClick={() => setAlarms((list) => list.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x)))}
-                    aria-label={a.item.label}
-                  />
-                </div>
-              ))}
+                );
+              })}
               {deviceMode === "existing" && (
                 <div className="m-list-item">
                   <div style={{ flex: 1, minWidth: 0 }}>

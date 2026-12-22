@@ -49,20 +49,26 @@ function azDev(ev: ReturnType<typeof evaluate>) {
 export default function AngleCalibrator({
   sn,
   deviceType,
+  deviceId,
+  roomId,
   installType,
   online,
   onGrade,
 }: {
   sn?: string;
   deviceType?: number;
+  deviceId?: string;
+  roomId?: string;
   installType: 0 | 1;
   online: boolean;
   onGrade?: (grade: "ok" | "warn" | "bad" | "none") => void;
 }) {
   const { message } = App.useApp();
-  const { hb, loading, error, slim, continuousLeft, starting, ackNote, liveCount, startContinuous } = useLiveAngle({
+  const { hb, loading, error, slim, canContinuous, continuousLeft, starting, ackNote, liveCount, startContinuous } = useLiveAngle({
     sn,
     deviceType,
+    deviceId,
+    roomId,
     active: !!sn,
   });
 
@@ -114,7 +120,7 @@ export default function AngleCalibrator({
           )}
         </span>
         <span className="setup-angle-btns">
-          {slim && (
+          {canContinuous && (
             <Button
               size="small"
               type={continuousLeft ? "default" : "primary"}

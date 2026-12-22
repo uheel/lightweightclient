@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Checkbox, Dropdown, Input, InputNumber, Modal, Select, Space, Spin, Switch, Tag, Tooltip } from "antd";
 import { CopyOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SlidersOutlined } from "@ant-design/icons";
 import { RES } from "@radar/core";
-import { awaitDeviceResponse, getStoredProperties, readDeviceProperties, writeDeviceProperties, type Radar, type StoredProperty } from "../api/device";
+import { awaitDeviceResponse, getStoredProperties, readDeviceProperties, WORKING_TYPE, writeDeviceProperties, type Radar, type StoredProperty } from "../api/device";
 import {
   alertTypeOf,
   getAlertTypeConfig,
@@ -37,6 +37,7 @@ import {
 import { callsMaster, durationOf, playsAudio, removeScenes, templateAreaValues, upsertScene } from "../scenes/plan";
 import {
   adaptSceneToDevice,
+  checkRecipeCompatibility,
   deleteCustomAlarm,
   describeScene,
   getRecipe,
@@ -47,9 +48,12 @@ import {
   supportsLeaveDelay,
   synthesizeRecipe,
   timeRangeOf,
+  validateSceneContext,
+  workingTypeFromStored,
   type AlarmRecipe,
   type CustomAlarmPreset,
 } from "../scenes/synthesizer";
+import { getDeviceSceneProfile } from "../scenes/catalog";
 import { parseArray } from "../rooms/qinglan";
 import { useRefreshOn, type Topic } from "../workspace/dataChange";
 import { HelpTip, ScopeBadge } from "../workspace/ScopeBadge";
@@ -150,6 +154,7 @@ export default function AlarmTab({
   const [alertTypes, setAlertTypes] = useState<AlertType[]>([]);
   const [layout, setLayout] = useState<RadarLayout>();
   const [propZones, setPropZones] = useState<LayoutRange[]>([]);
+  const [workingType, setWorkingType] = useState<number>();
   const [pick, setPick] = useState<Record<string, number>>({});
   const [dur, setDur] = useState<Record<string, number | null>>({});
   const [showMoreQuick, setShowMoreQuick] = useState(false);
@@ -215,6 +220,7 @@ export default function AlarmTab({
       const lay = layouts?.get(d.sn);
       setLayout(lay);
       setPropZones(zonesFromProps(props, lay));
+      setWorkingType(workingTypeFromStored(props, lay?.workingType));
       setCustomPresets(loadCustomAlarms());
       if (!quiet) setDur({});
       setLoading(false);
@@ -298,7 +304,9 @@ export default function AlarmTab({
   );
 
   // 区域以安装设置为准，没读到时用房间布置
+  const supportsArea = getDeviceSceneProfile(d.deviceType).supportsArea;
   const ranges = propZones.length ? propZones : (layout?.ranges ?? []);
+  const hasBedZone = ranges.some((r) => r.type === 5);
   const areaOptions = ranges.filter((r) => r.type !== 3).map((r) => ({ value: r.index, label: rangeText(r) }));
   const areaLabel = (i: number) => {
     const r = ranges.find((x) => x.index === i);
@@ -309,19 +317,26 @@ export default function AlarmTab({
     return v === undefined ? undefined : Number(v);
   };
 
-  function areaFor(r: QuickRow): { area?: number; need: boolean; pickable: boolean; why?: string } {
-    const needsArea = !!r.recipe.area && d.deviceType !== 12 && d.deviceType !== 16 && d.deviceType !== 2;
-    if (!needsArea || !r.recipe.area) return { need: false, pickable: false };
-    const pickable = r.recipe.area.kind !== "bed";
-    if (!ranges.length) return { need: true, pickable, why: "安装设置里还没有区域划分" };
-    if (r.recipe.area.kind === "bed") {
-      const bed = ranges.find((x) => x.type === 5);
-      return bed ? { area: bed.index, need: true, pickable: false } : { need: true, pickable: false, why: "区域划分里没有监护床" };
+  function areaFor(r: QuickRow): { area?: number; need: boolean; pickable: boolean; why?: string; shortTag?: string } {
+    const compat = checkRecipeCompatibility(r.recipe, {
+      deviceType: d.deviceType,
+      workingType,
+      zones: supportsArea ? ranges : undefined,
+      areaMode: "pickable",
+    });
+    const needsArea = !!r.recipe.area && supportsArea;
+    const pickable = needsArea && r.recipe.area?.kind !== "bed";
+    if (!compat.ok) {
+      return { need: needsArea, pickable, why: compat.reason, shortTag: compat.shortTag };
     }
-    const cur = pick[r.recipe.id] ?? areaOf(r.current) ?? matchAreaForRecipe(r.recipe, ranges)?.index;
+    if (!needsArea || !r.recipe.area) return { need: false, pickable: false };
+    if (r.recipe.area.kind === "bed") {
+      return { area: compat.matchedArea, need: true, pickable: false };
+    }
+    const cur = pick[r.recipe.id] ?? areaOf(r.current) ?? compat.matchedArea ?? matchAreaForRecipe(r.recipe, ranges)?.index;
     return cur !== undefined
       ? { area: cur, need: true, pickable: true }
-      : { need: true, pickable: true, why: areaOptions.length ? "先选区域" : "区域划分里没有可选的区域" };
+      : { need: true, pickable: true, why: areaOptions.length ? "先选区域" : "区域划分里没有可选的区域", shortTag: "请选区域" };
   }
 
   const maxMin = maxDurationMinutes(d.deviceType);
@@ -439,6 +454,14 @@ export default function AlarmTab({
   async function applySavedPreset(p: CustomAlarmPreset) {
     try {
       const adapted = adaptSceneToDevice(p.scene, d.deviceType, { layout, areaRole: p.areaRole });
+      const ctxErrs = validateSceneContext(adapted, d.deviceType, {
+        workingType,
+        zones: supportsArea ? ranges : undefined,
+      }).filter((x) => x.level === "error");
+      if (ctxErrs.length) {
+        message.error(`无法应用：${ctxErrs[0]!.text}`);
+        return;
+      }
       const nextList = upsertScene(scenes, adapted, [adapted.sceneName]);
       await commitSceneList(adapted.sceneName, nextList, `已应用本机方案「${adapted.sceneName}」`);
     } catch (e) {
@@ -525,6 +548,16 @@ export default function AlarmTab({
       <div className="ops-card" data-spot="alarm">
         <h2>
           快捷告警（免模板合成）
+          {supportsArea && workingType !== undefined && (
+            <Tag color={workingType === 15 ? "blue" : "default"} bordered={false} style={{ marginLeft: 4 }}>
+              模式：{WORKING_TYPE[workingType] ?? workingType}
+            </Tag>
+          )}
+          {supportsArea && (
+            <Tag color={hasBedZone ? "green" : "default"} bordered={false}>
+              {hasBedZone ? "已有监护床" : "无监护床"}
+            </Tag>
+          )}
           <HelpTip
             title="无模板告警合成说明"
             content={
@@ -577,12 +610,15 @@ export default function AlarmTab({
             const a = areaFor(r);
             const curArea = areaOf(r.current);
             const curTime = timeRangeOf(r.current);
+            const incompat = !!a.why;
+            const rowDisabled = !on && incompat;
             const why = blocked ?? (on ? undefined : a.why);
             const isBusy = busy === r.recipe.name;
             const alertType = alertTypeFor(r);
             const ttsAlert = tts ? alertType : undefined;
+            const rowClass = [hasMinutes(r) ? "wide" : "", rowDisabled ? "muted" : ""].filter(Boolean).join(" ") || undefined;
             return (
-              <li key={r.recipe.id} className={hasMinutes(r) ? "wide" : undefined}>
+              <li key={r.recipe.id} className={rowClass}>
                 <div className="alarm-name">
                   <b>{r.recipe.name}</b>
                   {r.current && r.current.sceneName !== r.recipe.name && <Tag bordered={false}>{r.current.sceneName}</Tag>}
@@ -591,13 +627,24 @@ export default function AlarmTab({
                       时段 {curTime}
                     </Tag>
                   )}
+                  {incompat && (
+                    <Tooltip title={a.why}>
+                      <Tag color={on ? "warning" : "default"} bordered={false}>
+                        {on ? `当前不生效 · ${a.shortTag ?? "模式/区域不符"}` : (a.shortTag ?? "暂不可用")}
+                      </Tag>
+                    </Tooltip>
+                  )}
                   <small>
-                    {r.recipe.leaveDelay && !delayOk ? "离开监护床即告警（13 型固件不支持延迟离床）" : r.recipe.desc}
+                    {incompat
+                      ? a.why
+                      : r.recipe.leaveDelay && !delayOk
+                        ? "离开监护床即告警（13 型固件不支持延迟离床）"
+                        : r.recipe.desc}
                   </small>
                 </div>
                 <div className="alarm-area">
                   {showLeaveDelay(r) && (
-                    <Tooltip title="不填 = 一离开就告警；填了 = 离开后这么久还没回到监护床才告警，中途回来就不告警">
+                    <Tooltip title={rowDisabled ? a.why : "不填 = 一离开就告警；填了 = 离开后这么久还没回到监护床才告警，中途回来就不告警"}>
                       <InputNumber
                         size="small"
                         style={{ width: 170 }}
@@ -607,7 +654,7 @@ export default function AlarmTab({
                         prefix="离开"
                         suffix="分钟后"
                         placeholder="立即"
-                        disabled={!!blocked || !!busy}
+                        disabled={!!blocked || !!busy || rowDisabled}
                         value={r.recipe.id in dur ? dur[r.recipe.id] : ((r.current && durationOf(r.current)) ?? null)}
                         onChange={(v) => setDur((m) => ({ ...m, [r.recipe.id]: v }))}
                         onBlur={() => commitDuration(r, a.area)}
@@ -616,7 +663,7 @@ export default function AlarmTab({
                     </Tooltip>
                   )}
                   {r.recipe.stayDuration && (
-                    <Tooltip title={minutesHint}>
+                    <Tooltip title={rowDisabled ? a.why : minutesHint}>
                       <InputNumber
                         size="small"
                         style={{ width: 150 }}
@@ -626,7 +673,7 @@ export default function AlarmTab({
                         prefix="超过"
                         suffix="分钟"
                         placeholder={String(defaultMinutes(r))}
-                        disabled={!!blocked || !!busy}
+                        disabled={!!blocked || !!busy || rowDisabled}
                         value={
                           dur[r.recipe.id] !== undefined
                             ? dur[r.recipe.id]
@@ -646,7 +693,7 @@ export default function AlarmTab({
                       size="small"
                       style={{ width: 180 }}
                       placeholder="选区域"
-                      disabled={!!blocked || !!busy}
+                      disabled={!!blocked || !!busy || rowDisabled}
                       value={pick[r.recipe.id] ?? curArea ?? a.area}
                       options={areaOptions}
                       onChange={(v) => {
@@ -662,10 +709,10 @@ export default function AlarmTab({
                 </div>
                 <div className="alarm-call">
                   {callable && (
-                    <Tooltip title={callFor(r) ? undefined : callBlock(r)}>
+                    <Tooltip title={rowDisabled ? a.why : callFor(r) ? undefined : callBlock(r)}>
                       <Checkbox
                         checked={callFor(r)}
-                        disabled={!!blocked || !!busy || (!callFor(r) && !!callBlock(r))}
+                        disabled={!!blocked || !!busy || rowDisabled || (!callFor(r) && !!callBlock(r))}
                         onChange={(e) => {
                           const v = e.target.checked;
                           if (on) applyQuick(r, true, a.area, undefined, v);
@@ -738,12 +785,12 @@ export default function AlarmTab({
                       改留言
                     </PermButton>
                   )}
-                  <Tooltip title="打开自定义规则编排器微调时段、条件或动作">
+                  <Tooltip title={rowDisabled ? a.why : "打开自定义规则编排器微调时段、条件或动作"}>
                     <Button
                       size="small"
                       type="text"
                       icon={<SlidersOutlined />}
-                      disabled={!!blocked || !!busy}
+                      disabled={!!blocked || !!busy || rowDisabled}
                       onClick={() =>
                         setBuilder({
                           open: true,
@@ -906,14 +953,26 @@ export default function AlarmTab({
           <ul className="alarm-scene-list">
             {active.map((s) => {
               const mode = MODE_TAG[s.conditionType ?? "conditions"] ?? MODE_TAG.conditions!;
+              const ctxErr = validateSceneContext(s, d.deviceType, {
+                workingType,
+                zones: supportsArea ? ranges : undefined,
+              }).find((x) => x.level === "error");
               return (
                 <li key={s.id || s.sceneName}>
                   <div className="alarm-scene-main">
                     <div className="alarm-scene-title">
                       <b>{s.sceneName}</b>
                       <Tag color={mode.color} bordered={false}>{mode.label}</Tag>
+                      {ctxErr && (
+                        <Tooltip title={ctxErr.text}>
+                          <Tag color="warning" bordered={false}>当前模式/区域不匹配</Tag>
+                        </Tooltip>
+                      )}
                     </div>
-                    <small className="muted">{describeScene(s, { deviceType: d.deviceType, zones: ranges, alertTypeNames })}</small>
+                    <small className="muted">
+                      {describeScene(s, { deviceType: d.deviceType, zones: ranges, alertTypeNames })}
+                      {ctxErr ? ` · 注意：${ctxErr.text}` : ""}
+                    </small>
                   </div>
                   <Space size={2}>
                     <Tooltip title="编辑规则">
@@ -964,7 +1023,8 @@ export default function AlarmTab({
         title={builder.title}
         deviceType={d.deviceType}
         deviceId={d.id}
-        zones={ranges}
+        workingType={workingType}
+        zones={supportsArea ? ranges : undefined}
         alertTypes={alertTypes}
         initialScene={builder.initialScene}
         initialRecipeId={builder.initialRecipeId}

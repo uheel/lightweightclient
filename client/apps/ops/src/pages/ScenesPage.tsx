@@ -19,6 +19,7 @@ import { planDeviceSynthesized, pool, type BatchAlarmChoice, type Choice, type D
 import {
   ALARM_RECIPES,
   deleteCustomAlarm,
+  describeRecipeRequirements,
   describeScene,
   isRecipeSupported,
   loadCustomAlarms,
@@ -279,10 +280,14 @@ export default function ScenesPage() {
       ),
     },
     {
-      title: "区域要求",
-      width: 120,
+      title: "模式 / 区域要求",
+      width: 155,
       render: (_, r) => {
-        const area = r.kind === "recipe" ? r.recipe.area : r.preset.areaRole;
+        if (r.kind === "recipe") {
+          const req = describeRecipeRequirements(r.recipe);
+          return req ? <span className="small">{req}</span> : <span className="muted">—</span>;
+        }
+        const area = r.preset.areaRole;
         if (!area) return <span className="muted">—</span>;
         return (
           <span className="small">
@@ -399,7 +404,7 @@ export default function ScenesPage() {
         const recipeId = key.slice("recipe:".length);
         const recipe = ALARM_RECIPES.find((r) => r.id === recipeId);
         if (!recipe) continue;
-        if (choice === "enable" && recipe.area) needLayout = true;
+        if (choice === "enable") needLayout = true;
         const mins = minutesMap[key];
         const tr = timeRangeMap[key] ?? recipe.defaultTimeRange;
         items.push({
@@ -416,7 +421,7 @@ export default function ScenesPage() {
         const id = key.slice("custom:".length);
         const preset = customPresets.find((p) => p.id === id);
         if (!preset) continue;
-        if (choice === "enable" && preset.areaRole) needLayout = true;
+        if (choice === "enable") needLayout = true;
         items.push({ kind: "custom", preset, choice });
       }
     }
@@ -702,7 +707,7 @@ export default function ScenesPage() {
               showIcon
               style={{ marginBottom: 10 }}
               message="有场景被跳过"
-              description="跳过的场景不会改动设备（已有的保持原样，没有的不会加上）。常见原因是户型未画对应区域，或 13 型不接受超时/表达式自定义规则。"
+              description="跳过的场景不会改动设备（已有的保持原样，没有的不会加上）。常见原因是设备工作模式不匹配、户型未画监护床/对应区域，或 13 型不接受超时/表达式自定义规则。"
             />
           )}
           <Table<DevicePlan>

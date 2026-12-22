@@ -37,9 +37,9 @@ import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
 import type { ParsedRadarQr } from "@radar/setup/qr";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
 import { installAreaOf } from "@radar/setup/rooms/installArea";
-import { mountOf, validate, zonesOf, type QlConfig } from "@radar/setup/rooms/qinglan";
+import { modeOf, mountOf, validate, zonesOf, type QlConfig } from "@radar/setup/rooms/qinglan";
 import { maxMinutes } from "@radar/setup/scenes/plan";
-import { isRecipeSupported } from "@radar/setup/scenes/synthesizer";
+import { checkRecipeCompatibility } from "@radar/setup/scenes/synthesizer";
 import {
   initialTasks,
   runAutoSetup,
@@ -59,7 +59,7 @@ import {
 } from "@radar/setup/setup/presets";
 import { isNativeMobile, nativeScanBarcode, setBackButtonHandler } from "../native/bridge";
 import { cacheDeviceBtInfo, loadInstallerPrefs, saveInstallerPrefs } from "../storage/installerPrefs";
-import { getDeviceScenes } from "@radar/setup/api/scene";
+import { getDeviceScenes, type LayoutRange } from "@radar/setup/api/scene";
 import { readExistingCallConfig, reconcileAlarmsFromScenes } from "../setup/readExistingConfig";
 import { checkOutRoomResident, replaceRoomResident } from "../setup/residentActions";
 import { AdvancedOptionsContent } from "../components/AdvancedOptionsSheet";
@@ -345,16 +345,20 @@ export function QuickSetupTab({
     const p = SCENE_PRESETS[preset];
     setAlarms(
       p.alarms.map((item) => {
-        const bedOnly = item.area?.kind === "bed";
+        const compat = checkRecipeCompatibility(item.recipeId, {
+          deviceType: activeType,
+          workingType: hasZones ? workingType : undefined,
+          areaMode: "auto",
+        });
         return {
           item,
-          enabled: workingType === 7 && bedOnly ? false : item.defaultOn,
+          enabled: compat.ok ? item.defaultOn : false,
           minutes: item.leaveDelay ?? (item.duration ? Math.min(item.duration, maxMinutes(activeType)) : undefined),
           callMaster: item.defaultCall,
         };
       }),
     );
-  }, [preset, activeType, workingType, deviceMode, activeDevice?.id]);
+  }, [preset, activeType, workingType, hasZones, deviceMode, activeDevice?.id]);
 
   // 进入已有设备页面时，自动回读设备上当前已配置的告警与通话/留言信息
   useEffect(() => {
@@ -800,8 +804,30 @@ export function QuickSetupTab({
   const rememberedBuilding = buildings.find((b) => b.id === (buildingId ?? prefs.buildingId))?.buildingName;
   const rememberedFloor = floors.find((f) => f.id === (floorId ?? prefs.floorId))?.floorName;
   const rememberedMaster = masters.find((m) => m.id === (callCfg.master?.id ?? prefs.callMasterId))?.deviceName;
+  const wizardZones = useMemo<LayoutRange[] | undefined>(
+    () => (hasZones ? zonesOf(qlConfig).map((z) => ({ index: z.index, type: z.type, text: z.text, spaceType: z.spaceType })) : undefined),
+    [hasZones, qlConfig],
+  );
+  const effectiveWorkingType = hasZones ? modeOf(qlConfig) : undefined;
   const enabledAlarmCount = alarms.filter(
-    (a) => a.enabled && isRecipeSupported(a.item.recipeId, activeType),
+    (a) =>
+      a.enabled &&
+      checkRecipeCompatibility(a.item.recipeId, {
+        deviceType: activeType,
+        workingType: effectiveWorkingType,
+        zones: wizardZones,
+        areaMode: "auto",
+      }).ok,
+  ).length;
+  const incompatEnabledCount = alarms.filter(
+    (a) =>
+      a.enabled &&
+      !checkRecipeCompatibility(a.item.recipeId, {
+        deviceType: activeType,
+        workingType: effectiveWorkingType,
+        zones: wizardZones,
+        areaMode: "auto",
+      }).ok,
   ).length;
 
   const filteredDevs = existingRadars.filter((d) => {
@@ -977,6 +1003,8 @@ export function QuickSetupTab({
       <ProStageCanvas
         sn={activeSn}
         deviceType={activeType}
+        deviceId={activeDevice?.id}
+        roomId={roomId ?? activeDevice?.roomId}
         online={onlineState.online}
         skipOffline={skipOffline}
         roomWidthM={roomWidthM}
@@ -1309,6 +1337,7 @@ export function QuickSetupTab({
                     <b>告警、通话与长者入住</b>
                     <small>
                       {configSyncStatus === "loading" ? "正在读取设备配置…" : `${enabledAlarmCount} 项告警`}
+                      {incompatEnabledCount > 0 ? ` · ${incompatEnabledCount}项不兼容` : ""}
                       {otherSceneNames.length > 0 ? `+${otherSceneNames.length}自定义` : ""}
                       {callCfg.mode === "master"
                         ? ` · 呼叫${callCfg.master?.deviceName ? `「${callCfg.master.deviceName}」` : "主机"}`
@@ -1393,6 +1422,8 @@ export function QuickSetupTab({
         <MobileAngleCalibrator
           sn={activeSn}
           deviceType={activeType}
+          deviceId={activeDevice?.id}
+          roomId={roomId ?? activeDevice?.roomId}
           installType={installType}
           online={onlineState.online}
           onGrade={setAngleGrade}
@@ -1403,6 +1434,8 @@ export function QuickSetupTab({
         <AdvancedOptionsContent
           preset={preset}
           activeType={activeType}
+          workingType={effectiveWorkingType}
+          zones={wizardZones}
           alarms={alarms}
           onAlarmsChange={setAlarms}
           removeDisabledAlarms={deviceMode === "existing" ? removeDisabledAlarms : undefined}

@@ -2,8 +2,9 @@ import type { Radar, StoredProperty } from "../api/device";
 import { radarElements, type PlanElement, type Room, type RoomDesign } from "../api/room";
 import type { Scene } from "../api/scene";
 import { AREA_NEED, templateAreaValues } from "../scenes/plan";
+import { validateSceneContext } from "../scenes/synthesizer";
 import { installAreaOf, type InstallArea } from "./installArea";
-import { describeDiff, sameArray, toDeviceArrays, validate, ZONE_TYPE, zonesOf, type DeviceArrays, type Issue, type QlConfig } from "./qinglan";
+import { describeDiff, modeOf, sameArray, toDeviceArrays, validate, ZONE_TYPE, zonesOf, type DeviceArrays, type Issue, type QlConfig } from "./qinglan";
 
 /**
  * 房间诊断：只用已经取回的数据在本地判断，不再请求平台。
@@ -68,37 +69,48 @@ function recordState(expected: DeviceArrays, values?: Record<string, StoredPrope
   return { state: same ? "match" : "differs", config, area };
 }
 
-/** 场景里引用的区域对不对：离床这类按"该用哪种区域"判断，其他的至少要是存在的区域 */
+/** 场景里引用的区域和工作模式对不对：离床、坐起、体征、跌倒按模式与区域判断，其他的至少要是存在的区域 */
 export function sceneIssues(scenes: Scene[], config?: QlConfig): Issue[] {
   const zones = config ? zonesOf(config) : [];
+  const workingType = config ? modeOf(config) : undefined;
   const out: Issue[] = [];
   for (const s of scenes) {
     if (s.isDisabled) continue;
     const values = templateAreaValues(s);
-    if (!values.length) continue;
     const name = `场景"${s.sceneName}"`;
-    if (values.includes("{{area}}")) {
-      out.push({ level: "error", text: `${name}的区域还是占位符 {{area}}，没有换成区域 ID`, spot: "alarm" });
-      continue;
+    if (values.length) {
+      if (values.includes("{{area}}")) {
+        out.push({ level: "error", text: `${name}的区域还是占位符 {{area}}，没有换成区域 ID`, spot: "alarm" });
+        continue;
+      }
+      if (!config) {
+        out.push({ level: "error", text: `${name}用到了区域，但房间布置里没有这台雷达的区域` });
+        continue;
+      }
+      const need = AREA_NEED[s.sceneName];
+      const label = (v: string) => {
+        const z = zones.find((x) => String(x.index) === v);
+        return z ? `区域 ${v}（${z.text || ZONE_TYPE[z.type] || "未知类型"}）` : `区域 ${v}（不存在）`;
+      };
+      if (need) {
+        const z = zones.find(need.match);
+        if (!z) out.push({ level: "error", text: `${name}需要${need.label}，但布置里没有` });
+        else if (values.some((v) => v !== String(z.index)))
+          out.push({ level: "error", text: `${name}看的是${values.map(label).join("、")}，应该是${need.label}（区域 ${z.index}）`, zone: z.index, spot: "alarm" });
+      } else {
+        const missing = values.filter((v) => !zones.some((z) => String(z.index) === v));
+        if (missing.length) out.push({ level: "error", text: `${name}引用的${missing.map(label).join("、")}在布置里找不到`, spot: "alarm" });
+      }
     }
-    if (!config) {
-      out.push({ level: "error", text: `${name}用到了区域，但房间布置里没有这台雷达的区域` });
-      continue;
+    if (config) {
+      const ctxErrs = validateSceneContext(s, 6, { workingType, zones }).filter((x) => x.level === "error");
+      for (const e of ctxErrs) {
+        // 避免与上方已报的相同缺失区域重复
+        if (!out.some((x) => x.text.startsWith(name) && x.text.includes("监护床") && e.text.includes("监护床"))) {
+          out.push({ level: "error", text: `${name}：${e.text}`, spot: "alarm" });
+        }
+      }
     }
-    const need = AREA_NEED[s.sceneName];
-    const label = (v: string) => {
-      const z = zones.find((x) => String(x.index) === v);
-      return z ? `区域 ${v}（${z.text || ZONE_TYPE[z.type] || "未知类型"}）` : `区域 ${v}（不存在）`;
-    };
-    if (need) {
-      const z = zones.find(need.match);
-      if (!z) out.push({ level: "error", text: `${name}需要${need.label}，但布置里没有` });
-      else if (values.some((v) => v !== String(z.index)))
-        out.push({ level: "error", text: `${name}看的是${values.map(label).join("、")}，应该是${need.label}（区域 ${z.index}）`, zone: z.index, spot: "alarm" });
-      continue;
-    }
-    const missing = values.filter((v) => !zones.some((z) => String(z.index) === v));
-    if (missing.length) out.push({ level: "error", text: `${name}引用的${missing.map(label).join("、")}在布置里找不到`, spot: "alarm" });
   }
   return out;
 }

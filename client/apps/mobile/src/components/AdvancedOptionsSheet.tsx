@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
+import { WORKING_TYPE } from "@radar/setup/api/device";
 import type { MasterOption } from "@radar/setup/api/master";
 import { CHECKOUT_REASONS } from "@radar/setup/api/member";
+import type { LayoutRange } from "@radar/setup/api/scene";
+import { getDeviceSceneProfile } from "@radar/setup/scenes/catalog";
 import { maxMinutes } from "@radar/setup/scenes/plan";
-import { isRecipeSupported, recipesForDeviceType, supportsLeaveDelay } from "@radar/setup/scenes/synthesizer";
+import { checkRecipeCompatibility, recipesForDeviceType, supportsLeaveDelay } from "@radar/setup/scenes/synthesizer";
 import type { AlarmSelection, CallSetupConfig, MemberSetupConfig } from "@radar/setup/setup/engine";
 import { SCENE_PRESETS, type ScenePresetKey } from "@radar/setup/setup/presets";
 import { SelectField } from "./OptionPickerSheet";
@@ -12,6 +15,8 @@ import { useToast } from "./Toast";
 export function AdvancedOptionsContent({
   preset,
   activeType,
+  workingType,
+  zones,
   alarms,
   onAlarmsChange,
   removeDisabledAlarms,
@@ -31,6 +36,8 @@ export function AdvancedOptionsContent({
 }: {
   preset: ScenePresetKey;
   activeType: number;
+  workingType?: number;
+  zones?: LayoutRange[];
   alarms: AlarmSelection[];
   onAlarmsChange: (next: AlarmSelection[]) => void;
   removeDisabledAlarms?: boolean;
@@ -96,17 +103,44 @@ export function AdvancedOptionsContent({
   }
 
   const is13 = activeType === 13;
+  const supportsArea = getDeviceSceneProfile(activeType).supportsArea;
+  const hasBedZone = !!zones?.some((z) => z.type === 5);
   const existingIds = new Set(alarms.map((a) => a.item.recipeId));
-  const extraRecipes = recipesForDeviceType(activeType).filter((r) => !existingIds.has(r.id));
+  const extraRecipes = recipesForDeviceType(activeType)
+    .filter((r) => !existingIds.has(r.id))
+    .map((r) => ({
+      recipe: r,
+      compat: checkRecipeCompatibility(r, {
+        deviceType: activeType,
+        workingType: supportsArea ? workingType : undefined,
+        zones: supportsArea ? zones : undefined,
+        areaMode: "auto",
+      }),
+    }))
+    .sort((a, b) => Number(b.compat.ok) - Number(a.compat.ok));
 
   return (
     <div>
       {/* 1. 告警套餐（免模板合成 + 可自由追加） */}
-      <div className="m-label" style={{ marginBottom: 8 }}>
+      <div className="m-label" style={{ marginBottom: 6 }}>
         <span>1. 告警规则（按「{SCENE_PRESETS[preset].title}」推荐）</span>
         {configSyncStatus === "loading" && <span className="small muted">正在读取设备配置…</span>}
         {configSyncStatus === "synced" && <span className="small" style={{ color: "var(--md-ok-fg)" }}>已同步设备当前配置</span>}
       </div>
+      {supportsArea && (workingType !== undefined || zones !== undefined) && (
+        <div className="m-row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+          {workingType !== undefined && (
+            <span className={`m-chip ${workingType === 15 ? "primary" : ""}`}>
+              模式：{WORKING_TYPE[workingType] ?? workingType}
+            </span>
+          )}
+          {zones !== undefined && (
+            <span className={`m-chip ${hasBedZone ? "ok" : ""}`}>
+              {hasBedZone ? "已有监护床" : "无监护床"}
+            </span>
+          )}
+        </div>
+      )}
       {otherSceneNames && otherSceneNames.length > 0 && (
         <div className="m-info-banner" style={{ marginBottom: 8 }}>
           设备上另有 {otherSceneNames.length} 条自定义告警：{otherSceneNames.join("、")}（下发时自动保留）
@@ -114,29 +148,53 @@ export function AdvancedOptionsContent({
       )}
       <div className="m-card" style={{ padding: "4px 12px", marginBottom: 12 }}>
         {alarms.map((a, idx) => {
-          const supported = isRecipeSupported(a.item.recipeId, activeType);
+          const compat = checkRecipeCompatibility(a.item.recipeId, {
+            deviceType: activeType,
+            workingType: supportsArea ? workingType : undefined,
+            zones: supportsArea ? zones : undefined,
+            areaMode: "auto",
+          });
+          const supported = compat.ok;
+          const rowDisabled = !a.enabled && !supported;
+          const incompatWhileOn = a.enabled && !supported;
           const isLeave = a.item.leaveDelay !== undefined;
           const isStay = a.item.duration !== undefined;
           const delaySupported = isLeave ? supportsLeaveDelay(activeType) : true;
           const enabled = a.enabled && supported;
           return (
-            <div key={a.item.label} className="m-list-item" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
-              <div className="m-row" style={{ justifyContent: "space-between" }}>
-                <div style={{ minWidth: 0 }}>
-                  <b style={{ fontSize: 13 }}>
-                    {a.item.label} {!supported && <span className="m-chip">此型号不支持</span>}
-                  </b>
-                  <div className="small muted">
-                    {a.item.desc}
-                    {isLeave && !delaySupported ? "（13 型固定立即告警）" : ""}
+            <div
+              key={a.item.label}
+              className="m-list-item"
+              style={{ flexDirection: "column", alignItems: "stretch", gap: 6, opacity: rowDisabled ? 0.56 : 1 }}
+            >
+              <div className="m-row" style={{ justifyContent: "space-between", gap: 8 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="m-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    <b style={{ fontSize: 13 }}>{a.item.label}</b>
+                    {!supported && (
+                      <span className={`m-chip ${incompatWhileOn ? "warn" : ""}`}>
+                        {incompatWhileOn ? `不生效 · ${compat.shortTag ?? "模式/区域不符"}` : (compat.shortTag ?? "暂不可用")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="small muted" style={incompatWhileOn ? { color: "var(--md-warn-fg)" } : undefined}>
+                    {!supported
+                      ? compat.reason
+                      : `${a.item.desc}${isLeave && !delaySupported ? "（13 型固定立即告警）" : ""}`}
                   </div>
                 </div>
                 <button
                   type="button"
-                  disabled={!supported}
-                  className={`m-switch${enabled ? " on" : ""}`}
-                  style={{ opacity: supported ? 1 : 0.4 }}
-                  onClick={() => onAlarmsChange(alarms.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x)))}
+                  disabled={rowDisabled}
+                  className={`m-switch${a.enabled ? " on" : ""}`}
+                  style={{ opacity: rowDisabled ? 0.4 : 1, flexShrink: 0 }}
+                  onClick={() => {
+                    if (!a.enabled && !supported) {
+                      toast(compat.reason || "当前模式或区域不支持此告警", "warn");
+                      return;
+                    }
+                    onAlarmsChange(alarms.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x)));
+                  }}
                   aria-label={a.item.label}
                 />
               </div>
@@ -200,14 +258,16 @@ export function AdvancedOptionsContent({
             zIndex={130}
             value=""
             placeholder="+ 追加更多告警（体征 / 夜间出没 / 滞留 / 语音等）"
-            options={extraRecipes.map((r) => ({
+            options={extraRecipes.map(({ recipe: r, compat }) => ({
               value: r.id,
-              label: `${r.name}（${r.category}）`,
-              sub: r.desc,
+              label: compat.ok ? `${r.name}（${r.category}）` : `${r.name}（${compat.shortTag ?? "不可用"}）`,
+              sub: compat.ok ? r.desc : compat.reason,
+              disabled: !compat.ok,
             }))}
             onChange={(id) => {
-              const r = extraRecipes.find((x) => x.id === id);
-              if (!r) return;
+              const hit = extraRecipes.find((x) => x.recipe.id === id);
+              if (!hit || !hit.compat.ok) return;
+              const r = hit.recipe;
               onAlarmsChange([
                 ...alarms,
                 {

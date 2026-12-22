@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { freshVitals, scopeOrgTree, VITALS_STALE_MS, type OrgNode } from "@radar/core/runtime";
 import { normalizeBtMac, parseRadarQr, SAMPLE_RADAR_QRS } from "../qr";
+import { inferFloorNumber } from "../setup/engine";
 import {
   ADD_ZONE_TEMPLATES,
   buildPresetConfig,
@@ -8,7 +9,7 @@ import {
   tryCreateZoneForConfig,
   type ScenePresetKey,
 } from "../setup/presets";
-import { normalizeSlimTimestamp } from "../api/device";
+import { normalizeSlimTimestamp, parseInstallationSample, supportsContinuousAngle } from "../api/device";
 import {
   boundRect,
   containerRect,
@@ -435,5 +436,55 @@ describe("freshVitals", () => {
     expect(
       freshVitals({ online: true, presence: 0, heartRate: 62, respiratoryRate: 17, vitalsAt: t0 - 16_000, updatedAt: t0 }, t0),
     ).toEqual({ active: false });
+  });
+});
+
+describe("installation angle helpers", () => {
+  it("supports continuous angle reporting for AIO(6) and Ultra(13/15)", () => {
+    expect(supportsContinuousAngle(6)).toBe(true);
+    expect(supportsContinuousAngle(13)).toBe(true);
+    expect(supportsContinuousAngle(15)).toBe(true);
+    expect(supportsContinuousAngle(12)).toBe(false);
+    expect(supportsContinuousAngle(undefined)).toBe(false);
+  });
+
+  it("parses platform radar-installation samples with valid ISO timestamps", () => {
+    const parsed = parseInstallationSample({
+      x: -1.65,
+      y: 65.13,
+      z: 24.81,
+      deviceTime: "2026-12-21T05:47:37+00:00",
+      receivedAt: "2026-12-21T05:47:38.1206463+00:00",
+    });
+    expect(parsed).toEqual({
+      t: Date.parse("2026-12-21T05:47:38.1206463+00:00"),
+      x: -1.65,
+      y: 65.13,
+      z: 24.81,
+    });
+    expect(parseInstallationSample(null)).toBeUndefined();
+    expect(parseInstallationSample({ x: "bad", y: 65, z: 24 })).toBeUndefined();
+  });
+});
+
+describe("inferFloorNumber", () => {
+  it("parses common positive and basement floor names", () => {
+    expect(inferFloorNumber("3楼", [])).toBe(3);
+    expect(inferFloorNumber("10层", [1, 2])).toBe(10);
+    expect(inferFloorNumber("2F", [])).toBe(2);
+    expect(inferFloorNumber("F5", [])).toBe(5);
+    expect(inferFloorNumber("第8层", [])).toBe(8);
+    expect(inferFloorNumber("B1", [1, 2])).toBe(-1);
+    expect(inferFloorNumber("负2层", [1])).toBe(-2);
+    expect(inferFloorNumber("地下1楼", [])).toBe(-1);
+    expect(inferFloorNumber("-3", [])).toBe(-3);
+  });
+
+  it("falls back to the lowest unused positive integer when occupied, invalid, or non-numeric", () => {
+    expect(inferFloorNumber("3楼", [1, 3])).toBe(2);
+    expect(inferFloorNumber("B6", [1])).toBe(2);
+    expect(inferFloorNumber("0层", [1, 2])).toBe(3);
+    expect(inferFloorNumber("100层", [])).toBe(1);
+    expect(inferFloorNumber("夹层", [1, 2])).toBe(3);
   });
 });

@@ -36,12 +36,16 @@ function tipsFor(hb: Heartbeat, installType: 0 | 1): string[] {
 export function MobileAngleCalibrator({
   sn,
   deviceType,
+  deviceId,
+  roomId,
   installType,
   online,
   onGrade,
 }: {
   sn?: string;
   deviceType?: number;
+  deviceId?: string;
+  roomId?: string;
   installType: 0 | 1;
   online: boolean;
   onGrade?: (g: "ok" | "warn" | "bad" | "none") => void;
@@ -49,9 +53,11 @@ export function MobileAngleCalibrator({
   const toast = useToast();
   const prevGradeRef = useRef<"ok" | "warn" | "bad" | "none">("none");
 
-  const { hb, loading, error, slim, continuousLeft, starting, ackNote, liveCount, startContinuous, refreshNow } = useLiveAngle({
+  const { hb, loading, error, canContinuous, continuousDurationSec, continuousLeft, starting, ackNote, liveCount, startContinuous, refreshNow } = useLiveAngle({
     sn,
     deviceType,
+    deviceId,
+    roomId,
     active: !!sn,
     onNewSample: (sample) => {
       const g = evaluate(sample, installType).grade;
@@ -133,7 +139,7 @@ export function MobileAngleCalibrator({
         </div>
       )}
 
-      {slim && (
+      {canContinuous && (
         <button
           type="button"
           className={`m-btn m-btn-block ${continuousLeft ? "m-btn-soft" : "m-btn-primary"}`}
@@ -146,7 +152,7 @@ export function MobileAngleCalibrator({
             ? "正在下发实时上报指令…"
             : continuousLeft
               ? `实时上报中 ${continuousLeft}s${liveCount > 0 ? ` · 已收 ${liveCount} 帧` : " · 等待首帧…"}`
-              : "开启 70 秒实时调角度"}
+              : `开启 ${continuousDurationSec} 秒实时调角度`}
         </button>
       )}
 
@@ -176,7 +182,7 @@ export function MobileAngleCalibrator({
 
             {/* 侧装俯角指示 */}
             {installType === 1 && ay && (
-              <svg width={120} height={120} viewBox="-10 -10 120 120">
+              <svg width={140} height={120} viewBox="-10 -10 140 120">
                 <line x1={12} y1={18} x2={12} y2={102} stroke="#1B1D2E" strokeWidth={3} strokeLinecap="round" />
                 <line x1={12} y1={52} x2={98} y2={52} stroke="#CBD0E0" strokeWidth={1.5} strokeDasharray="4 4" />
                 <path d="M12,52 L92,81 A85,85 0 0,1 89,89 Z" fill="rgba(31,157,85,0.22)" />
@@ -223,8 +229,8 @@ export function MobileAngleCalibrator({
         </>
       ) : (
         <div className="m-info-banner">
-          {slim
-            ? "暂未收到角度上报，点击上方「开启 70 秒实时调角度」或轻晃设备即可立刻上报。"
+          {canContinuous
+            ? `暂未收到角度上报，点击上方「开启 ${continuousDurationSec} 秒实时调角度」或等待设备主动上报。`
             : "正在等待雷达心跳上报安装角度（通常每分钟上报一次）…"}
         </div>
       )}

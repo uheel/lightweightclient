@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, App, Button, Checkbox, Image, Input, InputNumber, Modal, Progress, Radio, Segmented, Select, Space, Steps, Switch, Tag } from "antd";
+import { Alert, App, Button, Checkbox, Image, Input, InputNumber, Modal, Progress, Radio, Segmented, Select, Space, Steps, Switch, Tag, Tooltip } from "antd";
 import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
@@ -24,6 +24,7 @@ import {
   getRadars,
   getRadarTypes,
   supportsCall,
+  WORKING_TYPE,
   type DeviceReport,
   type Radar,
 } from "../api/device";
@@ -36,9 +37,9 @@ import SceneBuilderModal from "../devices/SceneBuilderModal";
 import { useLiveMap } from "../devices/useLiveMap";
 import { ZONE_TYPES } from "../rooms/check";
 import { installAreaOf } from "../rooms/installArea";
-import { mountOf, validate, zonesOf, type QlConfig } from "../rooms/qinglan";
+import { modeOf, mountOf, validate, zonesOf, type QlConfig } from "../rooms/qinglan";
 import { maxMinutes } from "../scenes/plan";
-import { describeScene, isRecipeSupported, supportsLeaveDelay } from "../scenes/synthesizer";
+import { checkRecipeCompatibility, describeScene, supportsLeaveDelay, validateSceneContext } from "../scenes/synthesizer";
 import AngleCalibrator from "./AngleCalibrator";
 import {
   initialTasks,
@@ -142,6 +143,8 @@ export default function RadarSetupWizard({
   const [newBuildingName, setNewBuildingName] = useState("1号楼");
   const [newFloorName, setNewFloorName] = useState("1楼");
   const [newRoomName, setNewRoomName] = useState("");
+  const [buildingSearch, setBuildingSearch] = useState("");
+  const [floorSearch, setFloorSearch] = useState("");
 
   // Step 2: 在线检测
   const [onlineState, setOnlineState] = useState<{ online: boolean; rssi?: number; fw?: string; ip?: string; lastAt?: number }>({ online: false });
@@ -285,6 +288,9 @@ export default function RadarSetupWizard({
             setBuildingId(r?.buildingId);
             setFloorId(r?.floorId);
             setRoomId(initialDevice.roomId);
+            setNewBuildingName("");
+            setNewFloorName("");
+            setNewRoomName("");
             await hydrateFromRoom(initialDevice.roomId, initialDevice.sn, r);
           } else {
             setRoomMode(sp.rooms.length ? "existing" : "new");
@@ -292,8 +298,18 @@ export default function RadarSetupWizard({
               setBuildingId(sp.buildings[0]!.id);
               const firstF = sp.floors.find((f) => f.buildingId === sp.buildings[0]!.id);
               setFloorId(firstF?.id);
+              setNewBuildingName("");
+              setNewFloorName(firstF ? "" : "1楼");
+            } else {
+              setBuildingId(undefined);
+              setFloorId(undefined);
+              setNewBuildingName("1号楼");
+              setNewFloorName("1楼");
             }
+            setNewRoomName("");
           }
+          setBuildingSearch("");
+          setFloorSearch("");
           // 已有设备：已在线且已选房间 → 直达 Step 3（模板与角度）；未在线 → 停在 Step 2 检测上线；没房间 → 停在 Step 1 选房间
           setStep(!initialDevice.roomId ? 0 : initialDevice.isOnline ? 2 : 1);
         } else {
@@ -310,13 +326,19 @@ export default function RadarSetupWizard({
             setBuildingId(sp.buildings[0]!.id);
             const firstF = sp.floors.find((f) => f.buildingId === sp.buildings[0]!.id);
             setFloorId(firstF?.id);
+            setNewBuildingName("");
+            setNewFloorName(firstF ? "" : "1楼");
           } else {
             setBuildingId(undefined);
             setFloorId(undefined);
+            setNewBuildingName("1号楼");
+            setNewFloorName("1楼");
           }
           setRoomId(undefined);
           setRoomMode("new");
           setNewRoomName("");
+          setBuildingSearch("");
+          setFloorSearch("");
           applyPreset("bedroom");
           setCallCfg({ mode: "none" });
           setMemberCfg({ enabled: false, realName: "", phoneNumber: "" });
@@ -440,12 +462,45 @@ export default function RadarSetupWizard({
   // 过滤楼层、房间与当前房间已有床位/长者
   const visibleFloors = useMemo(() => floors.filter((f) => f.buildingId === buildingId), [floors, buildingId]);
   const visibleRooms = useMemo(() => rooms.filter((r) => (!buildingId || r.buildingId === buildingId) && (!floorId || r.floorId === floorId)), [rooms, buildingId, floorId]);
+  const selectedBuildingName = useMemo(() => buildings.find((b) => b.id === buildingId)?.buildingName, [buildings, buildingId]);
   const existingBedsInRoom = useMemo(() => (roomMode === "existing" && roomId ? beds.filter((b) => b.roomId === roomId) : []), [beds, roomMode, roomId]);
   const existingResident = existingBedsInRoom.find((b) => b.realName)?.realName;
   const wizardZones: LayoutRange[] = useMemo(
     () => (hasZones ? zonesOf(qlConfig).map((z) => ({ index: z.index, type: z.type, text: z.text, spaceType: z.spaceType })) : []),
     [hasZones, qlConfig],
   );
+  const wizardWorkingType = hasZones ? modeOf(qlConfig) : undefined;
+  const wizardHasBed = wizardZones.some((z) => z.type === 5);
+
+  function enterNewBuilding(prefill?: string) {
+    setBuildingId(undefined);
+    setFloorId(undefined);
+    if (prefill !== undefined) setNewBuildingName(prefill);
+    setBuildingSearch("");
+    setFloorSearch("");
+  }
+
+  function selectExistingBuilding(id?: string) {
+    const nextId = id ?? buildings[0]?.id;
+    setBuildingId(nextId);
+    const firstF = nextId ? floors.find((x) => x.buildingId === nextId) : undefined;
+    setFloorId(firstF?.id);
+    if (!firstF && !newFloorName.trim()) setNewFloorName("1楼");
+    setBuildingSearch("");
+    setFloorSearch("");
+  }
+
+  function enterNewFloor(prefill?: string) {
+    setFloorId(undefined);
+    if (prefill !== undefined) setNewFloorName(prefill);
+    setFloorSearch("");
+  }
+
+  function selectExistingFloor(id?: string) {
+    const nextId = id ?? visibleFloors[0]?.id;
+    setFloorId(nextId);
+    setFloorSearch("");
+  }
 
   // Step 1 → Step 2：校验并登记新设备（这样 Step 2 才能立刻收到该 SN 的 SignalR 上线推送）
   async function handleStep1Next() {
@@ -471,6 +526,8 @@ export default function RadarSetupWizard({
     if (roomMode === "existing") {
       if (!roomId) return message.warning("请选择雷达所在的房间，或切到「一键新建房间」");
     } else {
+      if (!buildingId && !newBuildingName.trim()) return message.warning("请输入新楼栋名称（例如 1号楼）");
+      if (!floorId && !newFloorName.trim()) return message.warning("请输入新楼层名称（例如 1楼）");
       if (!newRoomName.trim()) return message.warning("请输入新房间名称（例如 101）");
     }
 
@@ -565,9 +622,9 @@ export default function RadarSetupWizard({
       buildingId,
       floorId,
       roomId,
-      newBuildingName,
-      newFloorName,
-      newRoomName,
+      newBuildingName: newBuildingName.trim(),
+      newFloorName: newFloorName.trim(),
+      newRoomName: newRoomName.trim(),
       roomWidthM,
       roomLongM,
       createBedIfMissing: SCENE_PRESETS[preset].defaultCreateBed || memberCfg.enabled,
@@ -629,7 +686,11 @@ export default function RadarSetupWizard({
     setSkipOffline(false);
     setRoomMode("new");
     setRoomId(undefined);
+    setNewBuildingName("");
+    setNewFloorName("");
     setNewRoomName("");
+    setBuildingSearch("");
+    setFloorSearch("");
     setMemberCfg({ enabled: false, realName: "", phoneNumber: "" });
     setResult(undefined);
     setFatalError(undefined);
@@ -793,7 +854,13 @@ export default function RadarSetupWizard({
                   <Segmented
                     size="small"
                     value={roomMode}
-                    onChange={(v) => setRoomMode(v as "existing" | "new")}
+                    onChange={(v) => {
+                      const next = v as "existing" | "new";
+                      setRoomMode(next);
+                      if (next === "new" && !buildingId && !newBuildingName.trim() && buildings.length > 0) {
+                        selectExistingBuilding(buildings[0]!.id);
+                      }
+                    }}
                     options={[
                       { value: "new", label: "一键新建房间" },
                       { value: "existing", label: `选已有房间（${rooms.length}）`, disabled: !rooms.length },
@@ -805,41 +872,125 @@ export default function RadarSetupWizard({
                   <>
                     <div className="setup-grid-3">
                       <div className="setup-field">
-                        <label>所属楼栋</label>
-                        {buildings.length ? (
+                        <div className="setup-field-label-row">
+                          <label>
+                            所属楼栋{!buildingId && <em>*</em>}
+                          </label>
+                          {buildings.length > 0 && (
+                            <button
+                              type="button"
+                              className="setup-field-link"
+                              onClick={() => (buildingId ? enterNewBuilding() : selectExistingBuilding())}
+                            >
+                              {buildingId ? "+ 新建楼栋" : "选已有"}
+                            </button>
+                          )}
+                        </div>
+                        {buildings.length > 0 && buildingId ? (
                           <Select
+                            showSearch
+                            optionFilterProp="label"
                             allowClear
                             value={buildingId}
-                            placeholder="自动新建 1号楼"
+                            searchValue={buildingSearch}
+                            onSearch={setBuildingSearch}
+                            placeholder="选择已有楼栋，或点此新建"
                             onChange={(v) => {
-                              setBuildingId(v);
-                              const f = floors.find((x) => x.buildingId === v);
-                              setFloorId(f?.id);
+                              if (v) selectExistingBuilding(v);
+                              else enterNewBuilding();
                             }}
                             options={buildings.map((b) => ({ value: b.id, label: b.buildingName }))}
+                            popupRender={(menu) => (
+                              <>
+                                {menu}
+                                <div className="setup-select-create">
+                                  <Button
+                                    type="text"
+                                    size="small"
+                                    block
+                                    icon={<PlusOutlined />}
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => enterNewBuilding(buildingSearch.trim() || undefined)}
+                                  >
+                                    {buildingSearch.trim() ? `新建楼栋「${buildingSearch.trim()}」` : "新建楼栋（手动输入）"}
+                                  </Button>
+                                </div>
+                              </>
+                            )}
                           />
                         ) : (
-                          <Input value={newBuildingName} onChange={(e) => setNewBuildingName(e.target.value)} placeholder="例如 1号楼" />
+                          <Input
+                            value={newBuildingName}
+                            onChange={(e) => setNewBuildingName(e.target.value)}
+                            placeholder="输入新楼栋名称，如 2号楼 / 东配楼"
+                            maxLength={32}
+                            allowClear
+                          />
                         )}
                       </div>
                       <div className="setup-field">
-                        <label>所属楼层</label>
-                        {buildingId && visibleFloors.length ? (
+                        <div className="setup-field-label-row">
+                          <label>
+                            所属楼层{!floorId && <em>*</em>}
+                          </label>
+                          {buildingId && visibleFloors.length > 0 && (
+                            <button
+                              type="button"
+                              className="setup-field-link"
+                              onClick={() => (floorId ? enterNewFloor() : selectExistingFloor())}
+                            >
+                              {floorId ? "+ 新建楼层" : "选已有"}
+                            </button>
+                          )}
+                        </div>
+                        {buildingId && visibleFloors.length > 0 && floorId ? (
                           <Select
+                            showSearch
+                            optionFilterProp="label"
                             allowClear
                             value={floorId}
-                            placeholder="自动新建 1楼"
-                            onChange={setFloorId}
+                            searchValue={floorSearch}
+                            onSearch={setFloorSearch}
+                            placeholder="选择已有楼层，或点此新建"
+                            onChange={(v) => {
+                              if (v) selectExistingFloor(v);
+                              else enterNewFloor();
+                            }}
                             options={visibleFloors.map((f) => ({ value: f.id, label: f.floorName }))}
+                            popupRender={(menu) => (
+                              <>
+                                {menu}
+                                <div className="setup-select-create">
+                                  <Button
+                                    type="text"
+                                    size="small"
+                                    block
+                                    icon={<PlusOutlined />}
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => enterNewFloor(floorSearch.trim() || undefined)}
+                                  >
+                                    {floorSearch.trim() ? `新建楼层「${floorSearch.trim()}」` : "新建楼层（手动输入）"}
+                                  </Button>
+                                </div>
+                              </>
+                            )}
                           />
                         ) : (
-                          <Input value={newFloorName} onChange={(e) => setNewFloorName(e.target.value)} placeholder="例如 1楼" />
+                          <Input
+                            value={newFloorName}
+                            onChange={(e) => setNewFloorName(e.target.value)}
+                            placeholder="输入新楼层名称，如 1楼 / 3层 / B1"
+                            maxLength={32}
+                            allowClear
+                          />
                         )}
                       </div>
                       <div className="setup-field">
-                        <label>
-                          新房间名称<em>*</em>
-                        </label>
+                        <div className="setup-field-label-row">
+                          <label>
+                            新房间名称<em>*</em>
+                          </label>
+                        </div>
                         <Input
                           value={newRoomName}
                           onChange={(e) => setNewRoomName(e.target.value)}
@@ -849,7 +1000,11 @@ export default function RadarSetupWizard({
                       </div>
                     </div>
                     <div className="setup-hint">
-                      没有提前建楼栋、户型或床位也没关系：确认后向导会自动补建所需楼栋/楼层/房间，并为卧室自动创建 1 号床。
+                      {!buildingId
+                        ? `确认后将自动新建楼栋「${newBuildingName.trim() || "待填写"}」、楼层「${newFloorName.trim() || "待填写"}」和房间，并为卧室自动创建 1 号床（同名楼栋/楼层会自动复用）。`
+                        : !floorId
+                          ? `确认后将在「${selectedBuildingName ?? "所选楼栋"}」下自动新建楼层「${newFloorName.trim() || "待填写"}」和房间，并为卧室自动创建 1 号床（同名楼层会自动复用）。`
+                          : "没有提前建楼栋、楼层、户型或床位也没关系：可点上方「+ 新建楼栋 / 新建楼层」手动自定义，确认后向导会自动补建并为卧室创建 1 号床。"}
                     </div>
                   </>
                 ) : (
@@ -1125,7 +1280,14 @@ export default function RadarSetupWizard({
                 />
               )}
 
-              <AngleCalibrator sn={activeSn} deviceType={activeType} installType={installType} online={onlineState.online} />
+              <AngleCalibrator
+                sn={activeSn}
+                deviceType={activeType}
+                deviceId={activeDevice?.id}
+                roomId={roomId ?? activeDevice?.roomId}
+                installType={installType}
+                online={onlineState.online}
+              />
             </>
           )}
 
@@ -1134,7 +1296,19 @@ export default function RadarSetupWizard({
             <>
               <div className="setup-card">
                 <div className="setup-card-title">
-                  <span>1. 自动启用的告警套餐（按「{SCENE_PRESETS[preset].title}」推荐 · 免模板合成）</span>
+                  <span>
+                    1. 自动启用的告警套餐（按「{SCENE_PRESETS[preset].title}」推荐 · 免模板合成）
+                    {hasZones && wizardWorkingType !== undefined && (
+                      <Tag color={wizardWorkingType === 15 ? "blue" : "default"} bordered={false} style={{ marginLeft: 8 }}>
+                        模式：{WORKING_TYPE[wizardWorkingType] ?? wizardWorkingType}
+                      </Tag>
+                    )}
+                    {hasZones && (
+                      <Tag color={wizardHasBed ? "green" : "default"} bordered={false}>
+                        {wizardHasBed ? "已有监护床" : "无监护床"}
+                      </Tag>
+                    )}
+                  </span>
                   <Space size={8}>
                     <small>自动关联床/马桶/沙发区域，无需平台模板</small>
                     <Button size="small" icon={<PlusOutlined />} onClick={() => setCustomBuilderOpen(true)}>
@@ -1144,31 +1318,40 @@ export default function RadarSetupWizard({
                 </div>
                 <div className="setup-alarm-list">
                   {alarms.map((a, idx) => {
-                    const supported = isRecipeSupported(a.item.recipeId, activeType);
+                    const compat = checkRecipeCompatibility(a.item.recipeId, {
+                      deviceType: activeType,
+                      workingType: wizardWorkingType,
+                      zones: hasZones ? wizardZones : undefined,
+                      areaMode: "auto",
+                    });
+                    const supported = compat.ok;
                     const isLeave = a.item.leaveDelay !== undefined;
                     const isStay = a.item.duration !== undefined;
                     const delaySupported = isLeave ? supportsLeaveDelay(activeType) : true;
                     return (
-                      <div key={a.item.label} className={`setup-alarm-row${a.enabled && supported ? " on" : ""}`}>
-                        <Checkbox
-                          checked={a.enabled && supported}
-                          disabled={!supported}
-                          onChange={(e) =>
-                            setAlarms((list) => list.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)))
-                          }
-                        />
+                      <div key={a.item.label} className={`setup-alarm-row${a.enabled && supported ? " on" : ""}${!supported ? " disabled" : ""}`}>
+                        <Tooltip title={!supported ? compat.reason : undefined}>
+                          <Checkbox
+                            checked={a.enabled && supported}
+                            disabled={!supported}
+                            onChange={(e) =>
+                              setAlarms((list) => list.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)))
+                            }
+                          />
+                        </Tooltip>
                         <div className="setup-alarm-main">
                           <b>
                             {a.item.label}
                             {!supported && (
                               <Tag style={{ marginLeft: 8 }} color="default">
-                                该型号不支持
+                                {compat.shortTag ?? "暂不可用"}
                               </Tag>
                             )}
                           </b>
                           <small>
-                            {a.item.desc}
-                            {isLeave && !delaySupported ? "（当前 13 型固件固定一离床即告警）" : ""}
+                            {!supported
+                              ? compat.reason
+                              : `${a.item.desc}${isLeave && !delaySupported ? "（当前 13 型固件固定一离床即告警）" : ""}`}
                           </small>
                         </div>
                         {a.enabled && supported && (
@@ -1228,25 +1411,36 @@ export default function RadarSetupWizard({
                 {customScenes.length > 0 && (
                   <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
                     <div className="muted small">已附加的自定义告警（{customScenes.length} 条）：</div>
-                    {customScenes.map((cs, idx) => (
-                      <div key={`${cs.sceneName}-${idx}`} className="setup-alarm-row on" style={{ justifyContent: "space-between" }}>
-                        <div className="setup-alarm-main">
-                          <b>
-                            {cs.sceneName}
-                            <Tag color="purple" bordered={false} style={{ marginLeft: 6 }}>自定义</Tag>
-                          </b>
-                          <small>{describeScene(cs, { deviceType: activeType, zones: wizardZones })}</small>
+                    {customScenes.map((cs, idx) => {
+                      const ctxErr = validateSceneContext(cs, activeType, {
+                        workingType: wizardWorkingType,
+                        zones: hasZones ? wizardZones : undefined,
+                      }).find((x) => x.level === "error");
+                      return (
+                        <div key={`${cs.sceneName}-${idx}`} className={`setup-alarm-row${ctxErr ? " disabled" : " on"}`} style={{ justifyContent: "space-between" }}>
+                          <div className="setup-alarm-main">
+                            <b>
+                              {cs.sceneName}
+                              <Tag color="purple" bordered={false} style={{ marginLeft: 6 }}>自定义</Tag>
+                              {ctxErr && (
+                                <Tag color="warning" bordered={false} style={{ marginLeft: 4 }}>
+                                  当前模式/区域不满足
+                                </Tag>
+                              )}
+                            </b>
+                            <small>{ctxErr ? ctxErr.text : describeScene(cs, { deviceType: activeType, zones: wizardZones })}</small>
+                          </div>
+                          <Button
+                            size="small"
+                            type="link"
+                            danger
+                            onClick={() => setCustomScenes((list) => list.filter((_, i) => i !== idx))}
+                          >
+                            移除
+                          </Button>
                         </div>
-                        <Button
-                          size="small"
-                          type="link"
-                          danger
-                          onClick={() => setCustomScenes((list) => list.filter((_, i) => i !== idx))}
-                        >
-                          移除
-                        </Button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1563,7 +1757,8 @@ export default function RadarSetupWizard({
         open={customBuilderOpen}
         title="向一键配置附加自定义告警"
         deviceType={activeType}
-        zones={wizardZones}
+        workingType={wizardWorkingType}
+        zones={hasZones ? wizardZones : undefined}
         alertTypes={alertTypes}
         existingNames={[...alarms.filter((a) => a.enabled).map((a) => a.item.label), ...customScenes.map((c) => c.sceneName)]}
         okText="添加到配置清单"

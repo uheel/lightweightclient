@@ -18,6 +18,7 @@ import { platformNow } from "./time";
  * - AntNotice / AntNoticeClose / AntNotification / AntNotificationClose：平台下发的提示
  * - DeviceResponse：设备对属性读写指令的应答 {sn, command:"get-property"|"set-property", seq, code, message, data}
  * - DeviceConfigChange：设备场景读写完成 {sn, command:"read"|"write", data}，读场景时 data.scenes 是场景列表
+ * - radar-installation：雷达实时安装姿态推送 {sn, sample:{x, y, z, deviceTime, receivedAt}}（需订阅频道 radar-installation:{sn}）
  */
 
 export type RealtimeState = "disconnected" | "connecting" | "connected" | "reconnecting";
@@ -41,6 +42,7 @@ const KNOWN_METHODS = [
   "AntNotificationClose",
   "DeviceResponse",
   "DeviceConfigChange",
+  "radar-installation",
 ];
 
 /** 已订阅的频道（引用计数）。连接 / 重连成功后会整体重新订阅 */
@@ -48,6 +50,10 @@ const channels = new Map<string, number>();
 
 export function deviceChannels(sn: string) {
   return [sn, `${sn}:radar`];
+}
+
+export function installationChannel(sn: string) {
+  return `radar-installation:${sn}`;
 }
 
 type StateListener = (s: RealtimeState, error?: string) => void;

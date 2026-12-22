@@ -3,12 +3,13 @@ import { BATHROOM, BEDROOM } from "../rooms/installArea";
 import { INSTALL_AREA, type LayoutRange, type RadarLayout, type Scene, type SceneTemplate } from "../api/scene";
 import {
   adaptSceneToDevice,
+  checkRecipeCompatibility,
   getRecipe,
   isRecipeSupported,
-  matchAreaForRecipe,
   maxDurationMinutes,
   supportsLeaveDelay,
   synthesizeRecipe,
+  validateSceneContext,
   type CustomAlarmPreset,
   type RecipeParams,
 } from "./synthesizer";
@@ -306,7 +307,10 @@ function withMinutes(s: Scene, minutes: number, deviceType?: number, mode: Durat
 
 /** 场景要待够/离开几分钟才触发：超时类型看 timeout；12 型看 rs_outbed/inbed_duration；13 型看 COUNT 窗口记录数（至少 1 分钟） */
 export function durationOf(s: Scene) {
-  if (s.conditionType === "timeout") return s.timeout ? Math.round(s.timeout / 60) : undefined;
+  if (s.conditionType === "timeout") {
+    const sec = Number(s.timeout);
+    return Number.isFinite(sec) && sec > 0 ? Math.max(1, Math.round(sec / 60)) : undefined;
+  }
   const rsDur = s.conditions?.find((c) => c.property === "rs_outbed_duration" || c.property === "rs_inbed_duration");
   if (rsDur && rsDur.target !== undefined) {
     const m = Number(rsDur.target);
@@ -461,22 +465,31 @@ export function planDeviceSynthesized(opts: {
       }
 
       let areaIndex = item.params?.areaIndex;
-      if (recipe.area && areaIndex === undefined) {
-        const needsArea = device.deviceType !== 12 && device.deviceType !== 16 && device.deviceType !== 2;
-        if (needsArea) {
-          if (!layout) {
-            ops.push({ name: targetName, kind: "skip", note: device.roomId ? "房间布局里没有这台雷达" : "设备未绑定房间" });
-            continue;
-          }
-          const matched = matchAreaForRecipe(recipe, layout.ranges);
-          if (!matched) {
-            const needLabel =
-              recipe.area.kind === "bed" ? "监护床" : recipe.area.kind === "space" ? recipe.area.label : "可用区域";
-            ops.push({ name: targetName, kind: "skip", note: `户型里没有${needLabel}` });
-            continue;
-          }
-          areaIndex = matched.index;
-          notes.unshift(`区域 ${matched.index}${matched.text ? ` (${matched.text})` : ""}`);
+      const needsLayoutCheck =
+        device.deviceType !== 12 &&
+        device.deviceType !== 16 &&
+        device.deviceType !== 2 &&
+        device.deviceType !== 1 &&
+        device.deviceType !== 5;
+      if (needsLayoutCheck) {
+        if (!layout && (recipe.area || recipe.requiresBedZone)) {
+          ops.push({ name: targetName, kind: "skip", note: device.roomId ? "房间布局里没有这台雷达" : "设备未绑定房间" });
+          continue;
+        }
+        const compat = checkRecipeCompatibility(recipe, {
+          deviceType: device.deviceType,
+          workingType: layout?.workingType,
+          zones: layout ? layout.ranges : undefined,
+          areaMode: "auto",
+        });
+        if (!compat.ok) {
+          ops.push({ name: targetName, kind: "skip", note: compat.reason || "当前模式或区域不满足" });
+          continue;
+        }
+        if (recipe.area && areaIndex === undefined && compat.matchedArea !== undefined) {
+          areaIndex = compat.matchedArea;
+          const matched = layout?.ranges.find((r) => r.index === areaIndex);
+          notes.unshift(`区域 ${areaIndex}${matched?.text ? ` (${matched.text})` : ""}`);
         }
       }
 
@@ -529,6 +542,14 @@ export function planDeviceSynthesized(opts: {
         layout,
         areaRole: preset.areaRole,
       });
+      const ctxErrors = validateSceneContext(adapted, device.deviceType, {
+        workingType: layout?.workingType,
+        zones: layout?.ranges,
+      }).filter((x) => x.level === "error");
+      if (ctxErrors.length) {
+        ops.push({ name, kind: "skip", note: ctxErrors[0]!.text });
+        continue;
+      }
       if (at >= 0) {
         list[at] = list[at]!.id ? { ...adapted, id: list[at]!.id } : adapted;
         ops.push({ name, kind: "replace", note: "自定义规则" });

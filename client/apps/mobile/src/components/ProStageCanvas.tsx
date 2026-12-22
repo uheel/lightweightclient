@@ -21,6 +21,8 @@ import { useToast } from "./Toast";
 export function ProStageCanvas({
   sn,
   deviceType,
+  deviceId,
+  roomId,
   online,
   skipOffline,
   roomWidthM,
@@ -36,6 +38,8 @@ export function ProStageCanvas({
 }: {
   sn: string;
   deviceType: number;
+  deviceId?: string;
+  roomId?: string;
   online: boolean;
   skipOffline: boolean;
   roomWidthM: number;
@@ -59,9 +63,11 @@ export function ProStageCanvas({
     }
   }, [hasZones, stageTab]);
 
-  const { hb, loading, slim, continuousLeft, starting, liveCount, startContinuous, refreshNow } = useLiveAngle({
+  const { hb, loading, canContinuous, continuousDurationSec, continuousLeft, starting, liveCount, startContinuous, refreshNow } = useLiveAngle({
     sn,
     deviceType,
+    deviceId,
+    roomId,
     active: stageTab === "angle" && !!sn,
     onNewSample: (sample) => {
       const g = evaluate(sample, installType).grade;
@@ -264,14 +270,14 @@ export function ProStageCanvas({
                 <span>实时帧</span>
                 <b className="mono">{liveCount > 0 ? `${liveCount} 帧` : online ? "监听中" : "离线"}</b>
               </div>
-              {slim && (
+              {canContinuous && (
                 <button
                   type="button"
                   className="m-stage-live-btn"
                   disabled={starting}
                   onClick={() => void handleStartContinuous()}
                 >
-                  {continuousLeft > 0 ? `实时上报 ${continuousLeft}s` : starting ? "开启中…" : "开启 70s 调角"}
+                  {continuousLeft > 0 ? `实时上报 ${continuousLeft}s` : starting ? "开启中…" : `开启 ${continuousDurationSec}s 调角`}
                 </button>
               )}
             </div>

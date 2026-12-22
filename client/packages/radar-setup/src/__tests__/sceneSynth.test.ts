@@ -7,11 +7,13 @@ import {
   ALARM_RECIPES,
   MAX_SCENE_ACTIONS,
   adaptSceneToDevice,
+  checkRecipeCompatibility,
   describeScene,
   isRecipeSupported,
   synthesizeRecipe,
   timeRangeOf,
   validateScene,
+  workingTypeFromStored,
   type CustomAlarmPreset,
 } from "../scenes/synthesizer";
 
@@ -243,5 +245,84 @@ describe("template-free alert synthesizer", () => {
     const removed = removeScenes(updated, ["离床告警"]);
     expect(removed).toHaveLength(1);
     expect(removed[0]?.id).toBe("keep-id");
+  });
+
+  it("durationOf parses numeric and string timeout values safely", () => {
+    expect(durationOf({ sceneName: "离床", conditionType: "timeout", timeout: "180" as unknown as number })).toBe(3);
+    expect(durationOf({ sceneName: "离床", conditionType: "timeout", timeout: 30 })).toBe(1);
+    expect(durationOf({ sceneName: "离床", conditionType: "conditions", conditions: [] })).toBeUndefined();
+    expect(durationOf({ sceneName: "离床", conditionType: "conditions", conditions: [{ property: "rs_outbed_duration", operator: ">=", target: "12" }] })).toBe(12);
+  });
+
+  it("validates device workingType and zone requirements across alarm categories (including sit_up)", () => {
+    const withBed = [
+      { index: 0, type: 5, text: "监护床" },
+      { index: 1, type: 4, text: "门" },
+    ];
+    const withoutBed = [{ index: 0, type: 4, text: "门" }];
+
+    // 床上坐起：必须为床位监护 (15) 且具备监护床区域
+    expect(checkRecipeCompatibility("sit_up", { deviceType: 6, workingType: 15, zones: withBed }).ok).toBe(true);
+    expect(checkRecipeCompatibility("sit_up", { deviceType: 6, workingType: 15, zones: withoutBed })).toMatchObject({
+      ok: false,
+      kind: "zone",
+    });
+    expect(checkRecipeCompatibility("sit_up", { deviceType: 6, workingType: 7, zones: withBed })).toMatchObject({
+      ok: false,
+      kind: "mode",
+    });
+    expect(checkRecipeCompatibility("sit_up", { deviceType: 6, workingType: 11, zones: withBed })).toMatchObject({
+      ok: false,
+      kind: "mode",
+    });
+
+    // 离床 & 体征：允许床位监护 (15) 或呼吸睡眠 (11) 且需监护床；跌倒监测 (7) 和人员跟踪 (3) 不可用
+    expect(checkRecipeCompatibility("leave_bed", { deviceType: 6, workingType: 15, zones: withBed })).toMatchObject({
+      ok: true,
+      matchedArea: 0,
+    });
+    expect(checkRecipeCompatibility("leave_bed", { deviceType: 6, workingType: 11, zones: withBed }).ok).toBe(true);
+    expect(checkRecipeCompatibility("leave_bed", { deviceType: 6, workingType: 7, zones: withoutBed }).kind).toBe("mode");
+    expect(checkRecipeCompatibility("heart_high", { deviceType: 6, workingType: 15, zones: withoutBed }).kind).toBe("zone");
+    expect(checkRecipeCompatibility("heart_high", { deviceType: 6, workingType: 7, zones: withBed }).kind).toBe("mode");
+
+    // 跌倒与久坐：人员跟踪 (3) 与呼吸睡眠 (11) 不可用，跌倒监测 (7) 与床位监护 (15) 可用
+    expect(checkRecipeCompatibility("fall", { deviceType: 6, workingType: 7, zones: withoutBed }).ok).toBe(true);
+    expect(checkRecipeCompatibility("fall", { deviceType: 6, workingType: 3, zones: withoutBed }).kind).toBe("mode");
+    expect(checkRecipeCompatibility("fall", { deviceType: 6, workingType: 11, zones: withBed }).kind).toBe("mode");
+    expect(checkRecipeCompatibility("sedentary", { deviceType: 6, workingType: 3, zones: [{ index: 0, type: 6, spaceType: 52 }] }).kind).toBe("mode");
+
+    // 非区域型睡眠雷达 (12)：不受 workingType 和监护床区域限制
+    expect(checkRecipeCompatibility("leave_bed", { deviceType: 12, workingType: 7, zones: [] }).ok).toBe(true);
+    expect(checkRecipeCompatibility("heart_high", { deviceType: 12, workingType: 7, zones: [] }).ok).toBe(true);
+
+    // 自定义场景校验：床上坐起姿态 / 体征条件在错误模式或缺少监护床时报错
+    const sitUpScene = synthesizeRecipe("sit_up", 6);
+    expect(validateScene(sitUpScene, 6, { workingType: 15, zones: withBed }).filter((i) => i.level === "error")).toEqual([]);
+    expect(validateScene(sitUpScene, 6, { workingType: 15, zones: withoutBed }).some((i) => i.level === "error" && i.text.includes("监护床"))).toBe(true);
+    expect(validateScene(sitUpScene, 6, { workingType: 7, zones: withoutBed }).some((i) => i.level === "error" && i.text.includes("床位监护"))).toBe(true);
+
+    // 批量计划跳过模式/区域不匹配的规则
+    const dev6: Radar = { id: "d6", sn: "SN6", deviceName: "卫生间6", deviceType: 6, orgId: "o", orgName: "O", isOnline: true, isDisabled: false };
+    const bathLayout: RadarLayout = { workingType: 7, ranges: [{ index: 0, type: 4, text: "门" }] };
+    const batchPlan = planDeviceSynthesized({
+      device: dev6,
+      current: [],
+      layout: bathLayout,
+      overwrite: true,
+      items: [
+        { kind: "recipe", recipeId: "fall", choice: "enable" },
+        { kind: "recipe", recipeId: "sit_up", choice: "enable" },
+        { kind: "recipe", recipeId: "leave_bed", choice: "enable" },
+      ],
+    });
+    expect(batchPlan.ops.find((o) => o.name === "跌倒告警")?.kind).toBe("add");
+    expect(batchPlan.ops.find((o) => o.name === "床上坐起告警")?.kind).toBe("skip");
+    expect(batchPlan.ops.find((o) => o.name === "离床告警")?.kind).toBe("skip");
+
+    // workingTypeFromStored 优先读 QL_radar_config[10]，兜底 QL_radar_working_type / fallback
+    expect(workingTypeFromStored({ QL_radar_config: { value: [1, 22, 0, 0, 0, 0, 0, 0, 0, 0, 7] } }, 15)).toBe(7);
+    expect(workingTypeFromStored({ QL_radar_working_type: { value: 11 } }, 15)).toBe(11);
+    expect(workingTypeFromStored({}, 15)).toBe(15);
   });
 });

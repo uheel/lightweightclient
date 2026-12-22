@@ -38,8 +38,18 @@
 .setup-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .setup-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .setup-field { display: flex; flex-direction: column; gap: 5px; }
+.setup-field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 19px; }
 .setup-field label { font-size: 12.5px; font-weight: 500; color: var(--rc-text-secondary); }
 .setup-field label em { color: var(--rc-alert-dot); font-style: normal; margin-left: 2px; }
+.setup-field-link {
+  border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; font-weight: 500;
+  color: var(--rc-primary); cursor: pointer; line-height: 1.2; white-space: nowrap;
+}
+.setup-field-link:hover { opacity: 0.8; text-decoration: underline; }
+.setup-select-create {
+  border-top: 1px solid var(--rc-border-subtle); padding: 6px 4px 2px; margin-top: 4px;
+}
+.setup-select-create .ant-btn { justify-content: flex-start; color: var(--rc-primary); font-size: 12.5px; }
 .setup-hint { font-size: 12px; color: var(--rc-text-muted); margin-top: 2px; }
 
 /* 配网引导页 */
@@ -148,6 +158,8 @@
   border: 1px solid var(--rc-border); background: var(--rc-canvas-bg);
 }
 .setup-alarm-row.on { background: var(--rc-surface); border-color: var(--rc-selected-border); }
+.setup-alarm-row.disabled { opacity: 0.62; background: var(--rc-canvas-bg); }
+.setup-alarm-row.disabled .setup-alarm-main b { color: var(--rc-text-muted); }
 .setup-alarm-main { flex: 1; min-width: 0; }
 .setup-alarm-main b { display: block; font-size: 13px; color: var(--rc-text); }
 .setup-alarm-main small { font-size: 12px; color: var(--rc-text-muted); }

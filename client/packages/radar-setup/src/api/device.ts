@@ -401,6 +401,49 @@ const parseTime = (s: string) => parsePlatformTime(s);
  * 15 型还没有设备核对过，按同一套处理。
  */
 export const isSlim = (deviceType?: number) => deviceType === 13 || deviceType === 15;
+/** 支持开启实时安装姿态上报的型号：AIO(6，走 Service_radar_install 接口) 与 Ultra 系列(13/15，写 QL_radar_install=1) */
+export const supportsContinuousAngle = (deviceType?: number) => deviceType === 6 || isSlim(deviceType);
+
+export interface InstallationSample {
+  x: number;
+  y: number;
+  z: number;
+  deviceTime?: string;
+  receivedAt?: string;
+}
+
+/** 解析平台安装姿态采样（GET /api/room-view/radar-installation/latest 与 SignalR radar-installation 推送共用） */
+export function parseInstallationSample(raw: unknown): Heartbeat | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const s = raw as Partial<InstallationSample>;
+  const x = Number(s.x);
+  const y = Number(s.y);
+  const z = Number(s.z);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return undefined;
+  const recMs = s.receivedAt ? Date.parse(s.receivedAt) : NaN;
+  const devMs = s.deviceTime ? Date.parse(s.deviceTime) : NaN;
+  const t = Number.isFinite(recMs) && recMs > 1e12 ? recMs : Number.isFinite(devMs) && devMs > 1e12 ? devMs : platformNow();
+  return { t, x, y, z };
+}
+
+/** 读取设备最新安装姿态（平台房间详情「安装姿态」接口，需绑定房间） */
+export async function getLatestInstallationAngle(roomId: string, deviceId: string, opts?: CallOptions): Promise<Heartbeat | undefined> {
+  const res = await api.get<InstallationSample | null>("/api/room-view/radar-installation/latest", {
+    ...opts,
+    params: { roomId, deviceId },
+  });
+  return parseInstallationSample(res.data);
+}
+
+/**
+ * AIO(6 型) 触发实时姿态上报：
+ * 平台向设备下发 IOT.callservice { service_name: "Service_radar_install", service_params: "start" }，
+ * 设备随后通过 Device.postevent(QL_radar_intall) 持续约 50 秒每秒上报姿态，平台经 SignalR "radar-installation" 实时推送。
+ */
+export async function requestAioInstallationAngle(roomId: string, deviceId: string, opts?: CallOptions): Promise<{ requestedAt?: string }> {
+  const res = await api.post<{ requestedAt?: string }>("/api/room-view/radar-installation/request", { roomId, deviceId }, opts);
+  return res.data ?? {};
+}
 
 type SlimItem = [number, number, ...unknown[]];
 function slimItems(row: DeviceLog): SlimItem[] {

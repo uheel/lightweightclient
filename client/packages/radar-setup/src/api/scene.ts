@@ -290,6 +290,8 @@ export interface LayoutRange {
 export interface RadarLayout {
   /** 雷达安装区域（字典 RADAR_INSTALL_AREA）：1 卧室，2 客厅，3 厨房，7 卫生间，9 其他 */
   installArea?: number;
+  /** 雷达工作模式（3 人员跟踪，7 跌倒监测，11 呼吸睡眠，15 床位监护） */
+  workingType?: number;
   ranges: LayoutRange[];
 }
 
@@ -298,7 +300,11 @@ interface LayoutElement {
   sn?: string;
   rangeType?: number | null;
   rangeName?: string | null;
-  qingLanConfig?: { ranges?: { index?: number; type: number; text?: string; spaceType?: number }[]; extra?: { installArea?: string | number | null; installAreaAlias?: string | null } };
+  qingLanConfig?: {
+    workingType?: number;
+    ranges?: { index?: number; type: number; text?: string; spaceType?: number }[];
+    extra?: { installArea?: string | number | null; installAreaAlias?: string | null };
+  };
   children?: LayoutElement[];
 }
 
@@ -311,6 +317,7 @@ export async function getRoomLayouts(roomId: string) {
       if (e.type === 3 && e.sn) {
         out.set(e.sn, {
           installArea: installAreaOf(e as PlanElement)?.type,
+          workingType: e.qingLanConfig?.workingType,
           // 区域号 = 位置（平台下发按位置编号，存的 index 可能有空号），见 rooms/qinglan.ts zonesOf
           ranges: (e.qingLanConfig?.ranges ?? []).map((r, i) => ({ index: i, type: r.type, text: r.text, spaceType: r.spaceType })),
         });

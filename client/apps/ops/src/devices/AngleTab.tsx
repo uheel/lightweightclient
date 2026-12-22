@@ -1,8 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Segmented, Spin, Tooltip } from "antd";
 import { CheckCircleFilled, CloseCircleFilled, ExclamationCircleFilled, QuestionCircleFilled } from "@ant-design/icons";
-import { formatPlatformDateTime, formatPlatformMDHM, formatPlatformMDHMS, isAbortError, platformNow } from "@radar/core";
-import { getHeartbeats, getHeartbeatsSince, getLatestAngle, isSlim, RECENT_HB_MS, writeDeviceProperties, type Heartbeat } from "../api/device";
+import { formatPlatformDateTime, formatPlatformMDHM, formatPlatformMDHMS, installationChannel, isAbortError, platformNow, realtime, subscribeChannels } from "@radar/core";
+import {
+  getHeartbeats,
+  getHeartbeatsSince,
+  getLatestAngle,
+  getLatestInstallationAngle,
+  isSlim,
+  parseInstallationSample,
+  RECENT_HB_MS,
+  requestAioInstallationAngle,
+  supportsContinuousAngle,
+  writeDeviceProperties,
+  type Heartbeat,
+} from "../api/device";
 import { ANGLE_STD, AXES, AXIS_COLOR, deg, evaluate, GRADE_COLOR, heartbeatInterval, signed, type Axis } from "./angle";
 import { BubbleLevel, PitchView } from "./angleviews/Gauges";
 import AttitudeView from "./angleviews/AttitudeView";
@@ -21,10 +33,11 @@ const POLL_MS = 5000;
 /** 超过 3 分钟没有新心跳，提示数据过期 */
 const STALE_MS = 3 * 60 * 1000;
 const WINDOW_KEY = STORAGE_KEYS.angleWindow;
-/** Ultra 系列的"雷达安装姿态上报开关"：0 只在姿态大变化时上报，写 1 后持续上报一段时间再自己改回 0 */
+/** Ultra 系列的"雷达安装姿态上报开关"：0 只在姿态大变化时上报，写 1 后持续上报约 70 秒再自己改回 0 */
 const CONTINUOUS_PROP = "QL_radar_install";
-/** 持续上报的时长：2026-10-16、10-21 两次实测都是约 70 秒 */
-const CONTINUOUS_MS = 70e3;
+const ULTRA_CONTINUOUS_MS = 70e3;
+/** AIO(6 型) 调用 Service_radar_install(start) 后持续约 50 秒每秒上报一次 QL_radar_intall */
+const AIO_CONTINUOUS_MS = 50e3;
 const WINDOWS = [
   { label: "30 分钟", value: 30 },
   { label: "2 小时", value: 120 },
@@ -50,8 +63,11 @@ function fmtAgo(ms: number) {
   return `${Math.floor(s / 86400)} 天前`;
 }
 
-export default function AngleTab({ sn, deviceType, installType, online }: { sn: string; deviceType?: number; installType?: number; online: boolean }) {
+export default function AngleTab({ sn, deviceType, deviceId, roomId, installType, online }: { sn: string; deviceType?: number; deviceId?: string; roomId?: string; installType?: number; online: boolean }) {
   const slim = isSlim(deviceType);
+  const isAio = deviceType === 6;
+  const canContinuous = supportsContinuousAngle(deviceType);
+  const continuousSec = isAio ? Math.round(AIO_CONTINUOUS_MS / 1000) : Math.round(ULTRA_CONTINUOUS_MS / 1000);
   const [minutes, setMinutes] = useState(loadWindow);
   const [override, setOverride] = useState<number>();
   const [list, setList] = useState<Heartbeat[]>([]);
@@ -80,17 +96,50 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
   async function startContinuous() {
     setStarting(true);
     try {
-      await writeDeviceProperties(sn, [{ propertyName: CONTINUOUS_PROP, value: 1 }], false);
-      const now = platformNow();
-      setContinuousUntil(now + CONTINUOUS_MS);
-      setTick(now);
-      message.success("已下发，设备会持续上报角度约 70 秒");
+      if (isAio) {
+        if (!deviceId || !roomId) {
+          message.warning("AIO 雷达需先绑定房间后才能开启实时姿态上报");
+          return;
+        }
+        const res = await requestAioInstallationAngle(roomId, deviceId);
+        const reqMs = res.requestedAt ? Date.parse(res.requestedAt) : NaN;
+        const startAt = Number.isFinite(reqMs) && reqMs > 1e12 ? reqMs : platformNow();
+        setContinuousUntil(startAt + AIO_CONTINUOUS_MS);
+        setTick(platformNow());
+        message.success("已请求实时姿态上报，设备会持续上报约 50 秒");
+      } else {
+        await writeDeviceProperties(sn, [{ propertyName: CONTINUOUS_PROP, value: 1 }], false);
+        const now = platformNow();
+        setContinuousUntil(now + ULTRA_CONTINUOUS_MS);
+        setTick(now);
+        message.success("已下发，设备会持续上报角度约 70 秒");
+      }
     } catch (e) {
       message.error(`下发失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setStarting(false);
     }
   }
+
+  // 订阅平台 SignalR "radar-installation:{sn}"，接收 AIO / Ultra 的实时姿态推送
+  useEffect(() => {
+    if (!canContinuous || !sn) return;
+    const unsub = subscribeChannels([installationChannel(sn)]);
+    const off = realtime.on("radar-installation", (payload) => {
+      const msg = payload as { sn?: string; sample?: unknown } | undefined;
+      if (!msg || !msg.sn || msg.sn.toLowerCase() !== sn.toLowerCase()) return;
+      const sample = parseInstallationSample(msg.sample);
+      if (!sample) return;
+      const last = listRef.current[listRef.current.length - 1];
+      if (last && sample.t <= last.t && sample.x === last.x && sample.y === last.y && sample.z === last.z) return;
+      setList((l) => [...l, sample]);
+      setWindowEnd(platformNow());
+    });
+    return () => {
+      off();
+      unsub();
+    };
+  }, [sn, canContinuous]);
 
   // 加载时间窗内的心跳；窗不到 2 小时且窗内没有时，取最近 2 小时里的最后几次上报。
   // Ultra 系列另取时间窗前的最后一次上报（往回最多半年）
@@ -135,12 +184,20 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
         const last = listRef.current[listRef.current.length - 1];
         // Ultra 系列开着持续上报时约每秒一条，一次多取一些
         // Ultra 系列的 t 是设备时间，和平台入库时间差几秒，往前多查 10 秒，靠下面按 t 去重
-        const from = last ? last.t - (slim ? 10e3 : 0) : platformNow() - 10 * 60e3;
-        const rows = await getHeartbeatsSince(sn, from, slim ? 30 : 8, deviceType, { signal: ac.signal, priority: "low" });
-        const fresh = rows.filter((p) => !last || p.t > last.t);
-        if (!ac.signal.aborted && fresh.length) {
-          setList((l) => [...l, ...fresh]);
-          setWindowEnd(platformNow());
+        if (isAio && continuousLeft > 0 && roomId && deviceId) {
+          const latestSample = await getLatestInstallationAngle(roomId, deviceId, { signal: ac.signal, priority: "low" });
+          if (!ac.signal.aborted && latestSample && (!last || latestSample.t > last.t)) {
+            setList((l) => [...l, latestSample]);
+            setWindowEnd(platformNow());
+          }
+        } else {
+          const from = last ? last.t - (slim ? 10e3 : 0) : platformNow() - 10 * 60e3;
+          const rows = await getHeartbeatsSince(sn, from, continuousLeft > 0 ? 40 : slim ? 30 : 8, deviceType, { signal: ac.signal, priority: "low" });
+          const fresh = rows.filter((p) => !last || p.t > last.t);
+          if (!ac.signal.aborted && fresh.length) {
+            setList((l) => [...l, ...fresh]);
+            setWindowEnd(platformNow());
+          }
         }
       } catch {
         /* 下次再试 */
@@ -152,7 +209,7 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
       ac.abort();
       clearTimeout(timer);
     };
-  }, [sn, loading, deviceType, slim]);
+  }, [sn, loading, deviceType, slim, isAio, roomId, deviceId, continuousLeft > 0]);
 
   const latest = list[list.length - 1];
   const ev = useMemo(() => (latest ? evaluate(latest, type) : undefined), [latest, type]);
@@ -203,10 +260,22 @@ export default function AngleTab({ sn, deviceType, installType, online }: { sn: 
           onChange={(v) => setOverride(v as number)}
         />
         <span className="muted small">{typeNote}</span>
-        {slim && (
-          <Tooltip title="打开设备属性“雷达安装姿态上报开关”：设备约每秒上报一次角度，约 70 秒后自己关掉。平时只在姿态有大变化时才上报，现场调角度时点这里">
-            <Button className="angle-continuous" size="small" loading={starting} disabled={!online || continuousLeft > 0} onClick={startContinuous}>
-              {continuousLeft ? `持续上报中，还剩 ${continuousLeft} 秒` : "持续上报 70 秒"}
+        {canContinuous && (
+          <Tooltip
+            title={
+              isAio
+                ? "向 AIO 雷达发送安装姿态上报指令（Service_radar_install）：设备约每秒上报一次角度，持续约 50 秒后自动恢复正常监测（需设备已绑定房间）"
+                : "打开设备属性“雷达安装姿态上报开关”：设备约每秒上报一次角度，约 70 秒后自己关掉。现场调角度时点这里"
+            }
+          >
+            <Button
+              className="angle-continuous"
+              size="small"
+              loading={starting}
+              disabled={!online || continuousLeft > 0 || (isAio && !roomId)}
+              onClick={startContinuous}
+            >
+              {continuousLeft ? `持续上报中，还剩 ${continuousLeft} 秒` : `持续上报 ${continuousSec} 秒`}
             </Button>
           </Tooltip>
         )}
@@ -320,7 +389,7 @@ function ReportMeta({ list, online, slim, continuous }: { list: Heartbeat[]; onl
       <span key="last">
         最近上报 <b>{formatPlatformDateTime(latest.t)}</b>（{fmtAgo(age)}）
       </span>,
-      <span key="next">{next > 0 ? <>预计 <b>{Math.ceil(next / 1000)}</b> 秒后下次上报</> : `等待上报中（已超出预计 ${Math.ceil(-next / 1000)} 秒）`}</span>,
+      <span key="next">{continuous ? "持续上报中，约每秒一个采样" : next > 0 ? <>预计 <b>{Math.ceil(next / 1000)}</b> 秒后下次上报</> : `等待上报中（已超出预计 ${Math.ceil(-next / 1000)} 秒）`}</span>,
     );
     if (age > STALE_MS) meta.push(<span key="stale" className="danger">数据已过期，设备可能离线</span>);
     if (latest.fw) meta.push(<span key="fw">固件 {latest.fw}</span>);

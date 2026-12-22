@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isAbortError, platformNow, realtime } from "@radar/core/runtime";
+import { installationChannel, isAbortError, platformNow, realtime, subscribeChannels } from "@radar/core/runtime";
 import {
   getHeartbeatsSince,
   getLatestAngle,
+  getLatestInstallationAngle,
+  getRadars,
   isResponseOk,
   isSlim,
+  parseInstallationSample,
+  requestAioInstallationAngle,
+  supportsContinuousAngle,
   updateSlimAngleCache,
   writeDeviceProperties,
   type DeviceResponse,
@@ -13,9 +18,11 @@ import {
 import { BUSY } from "../devices/busy";
 
 const CONTINUOUS_PROP = "QL_radar_install";
-const CONTINUOUS_MS = 70_000;
+const ULTRA_CONTINUOUS_MS = 70_000;
+const AIO_CONTINUOUS_MS = 50_000;
 const RECENT_WINDOW_MS = 15 * 60_000;
 const FAST_POLL_MS = 1500;
+const AIO_FALLBACK_POLL_MS = 2000;
 const NORMAL_POLL_MS = 5000;
 const BUSY_RETRY_DELAY_MS = 3500;
 
@@ -45,6 +52,10 @@ function waitSetPropAck(sn: string, seq: string | undefined, timeoutMs = 6000): 
 export interface UseLiveAngleOptions {
   sn?: string;
   deviceType?: number;
+  /** 设备 ID（AIO 6 型触发实时姿态上报 /latest /request 接口需要） */
+  deviceId?: string;
+  /** 已绑定的房间 ID（AIO 6 型触发实时姿态上报接口需要；未传时会按 SN 自动尝试查一次） */
+  roomId?: string;
   active?: boolean;
   onNewSample?: (hb: Heartbeat, prev?: Heartbeat) => void;
 }
@@ -54,10 +65,14 @@ export interface LiveAngleState {
   loading: boolean;
   error?: string;
   slim: boolean;
+  /** 是否支持开启实时姿态上报（AIO 6 型走 Service_radar_install，Ultra 13/15 型写 QL_radar_install=1） */
+  canContinuous: boolean;
+  /** 本型号单次实时上报持续秒数（AIO 约 50s，Ultra 约 70s） */
+  continuousDurationSec: number;
   continuousLeft: number;
   starting: boolean;
   ackNote?: string;
-  /** 本次打开或本轮 70s 持续上报期间收到的新采样帧数 */
+  /** 本次打开或本轮持续上报期间收到的新采样帧数 */
   liveCount: number;
   startContinuous: () => Promise<{ ok: boolean; message: string }>;
   refreshNow: () => Promise<void>;
@@ -65,12 +80,17 @@ export interface LiveAngleState {
 
 /**
  * 实时安装角度轮询与持续上报控制（手机端与桌面端向导共用）：
- * - 绕开 getDeviceReport / getLatestSlimAngle 的 15 秒缓存与 5 分钟冷却，直接通过 getHeartbeatsSince 实时拉取最新 [10, ...] 帧；
- * - 仅在首轮最近 15 分钟为空时，再兜底查询一次历史最近角度（slim 设备默认静止时不主动上报）；
- * - 开启 QL_radar_install=1 时监听 SignalR DeviceResponse，遇 code 103 自动短延迟重试一次并立即加速轮询（1.5s）。
+ * - AIO(6 型)：通过 POST /api/room-view/radar-installation/request 下发 Service_radar_install(start)，
+ *   设备持续约 50 秒上报 QL_radar_intall，经 SignalR "radar-installation" 频道实时推送（并辅以 /latest 2s 兜底轮询）；
+ * - Ultra(13/15 型)：写 QL_radar_install=1（遇 code 103 自动重试），持续约 70 秒每秒上报 [10, ...] 帧，
+ *   同时订阅 SignalR "radar-installation" 与 1.5s 实时拉取（绕开 15 秒缓存与 5 分钟冷却）。
  */
-export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: UseLiveAngleOptions): LiveAngleState {
+export function useLiveAngle({ sn, deviceType, deviceId, roomId, active = true, onNewSample }: UseLiveAngleOptions): LiveAngleState {
   const slim = isSlim(deviceType);
+  const isAio = deviceType === 6;
+  const canContinuous = supportsContinuousAngle(deviceType);
+  const continuousDurationSec = isAio ? Math.round(AIO_CONTINUOUS_MS / 1000) : Math.round(ULTRA_CONTINUOUS_MS / 1000);
+
   const [hb, setHb] = useState<Heartbeat>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
@@ -83,6 +103,11 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
 
   const hbRef = useRef<Heartbeat | undefined>(undefined);
   const continuousStartRef = useRef<number>(0);
+  const resolvedRef = useRef<{ deviceId?: string; roomId?: string }>({ deviceId, roomId });
+  resolvedRef.current = {
+    deviceId: deviceId || resolvedRef.current.deviceId,
+    roomId: roomId || resolvedRef.current.roomId,
+  };
   const onNewSampleRef = useRef(onNewSample);
   onNewSampleRef.current = onNewSample;
 
@@ -98,6 +123,7 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
   useEffect(() => {
     hbRef.current = undefined;
     continuousStartRef.current = 0;
+    resolvedRef.current = { deviceId, roomId };
     setHb(undefined);
     setError(undefined);
     setContinuousUntil(0);
@@ -105,16 +131,22 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
     setLiveCount(0);
   }, [sn, deviceType]);
 
+  // 同步外部更新后的 deviceId / roomId（如重新选择了绑定房间）
+  useEffect(() => {
+    if (deviceId) resolvedRef.current.deviceId = deviceId;
+    if (roomId) resolvedRef.current.roomId = roomId;
+  }, [deviceId, roomId]);
+
   const applyLatest = useCallback(
     (rows: Heartbeat[], countLive: boolean) => {
-      if (!rows.length || !sn) return;
+      if (!rows.length || !sn) return false;
       const latest = rows[rows.length - 1]!;
       const prev = hbRef.current;
       const isNew =
         !prev ||
         latest.t > prev.t ||
         (latest.t === prev.t && (latest.x !== prev.x || latest.y !== prev.y || latest.z !== prev.z));
-      if (!isNew) return;
+      if (!isNew) return false;
       hbRef.current = latest;
       setHb(latest);
       if (slim) updateSlimAngleCache(sn, latest);
@@ -123,11 +155,32 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
         setLiveCount((c) => c + 1);
       }
       onNewSampleRef.current?.(latest, prev);
+      return true;
     },
     [sn, slim],
   );
 
-  // 首轮直拉近 15 分钟（绕开缓存）；若为空且为 slim，再兜底拉一次历史最新角度
+  // 订阅平台 SignalR "radar-installation:{sn}" 频道，接收 AIO / Ultra 的实时姿态推送
+  useEffect(() => {
+    if (!active || !sn || !canContinuous) return;
+    const unsubCh = subscribeChannels([installationChannel(sn)]);
+    const offMsg = realtime.on("radar-installation", (payload) => {
+      const msg = payload as { sn?: string; sample?: unknown } | undefined;
+      if (!msg || !sameSn(msg.sn, sn)) return;
+      const parsed = parseInstallationSample(msg.sample);
+      if (!parsed) return;
+      const updated = applyLatest([parsed], true);
+      if (updated && continuousStartRef.current > 0 && parsed.t >= continuousStartRef.current - 5_000) {
+        setAckNote("实时上报中（约每秒 1 帧）");
+      }
+    });
+    return () => {
+      offMsg();
+      unsubCh();
+    };
+  }, [active, sn, canContinuous, applyLatest]);
+
+  // 首轮直拉近 15 分钟（绕开缓存）；AIO 有 roomId+deviceId 时优先走 /radar-installation/latest
   useEffect(() => {
     if (!active || !sn) return;
     const ac = new AbortController();
@@ -137,6 +190,19 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
 
     (async () => {
       try {
+        const rid = resolvedRef.current.roomId;
+        const did = resolvedRef.current.deviceId;
+        if (isAio && rid && did) {
+          const latest = await getLatestInstallationAngle(rid, did, { signal: ac.signal, priority: "high" }).catch((e) => {
+            if (isAbortError(e)) throw e;
+            return undefined;
+          });
+          if (!alive || ac.signal.aborted) return;
+          if (latest) {
+            applyLatest([latest], false);
+            return;
+          }
+        }
         const now = platformNow();
         const recent = await getHeartbeatsSince(sn, now - RECENT_WINDOW_MS, slim ? 30 : 8, deviceType, {
           signal: ac.signal,
@@ -167,9 +233,9 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
       alive = false;
       ac.abort();
     };
-  }, [active, sn, deviceType, slim, applyLatest]);
+  }, [active, sn, deviceType, slim, isAio, deviceId, roomId, applyLatest]);
 
-  // 实时轮询：持续上报期间 1.5s，常规 5s；完全绕开 15 秒缓存
+  // 实时轮询：AIO 持续上报期间用 /latest 做 2s 兜底（主通道为 SignalR）；Ultra 持续上报期间 1.5s 拉日志；常规 5s
   useEffect(() => {
     if (!active || !sn) return;
     const ac = new AbortController();
@@ -178,26 +244,44 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
 
     const poll = async () => {
       try {
-        const now = platformNow();
-        const last = hbRef.current;
-        const baseFrom = last ? Math.max(last.t - 15_000, now - RECENT_WINDOW_MS) : now - RECENT_WINDOW_MS;
-        const from = fast && continuousStartRef.current
-          ? Math.max(Math.min(baseFrom, continuousStartRef.current - 15_000), now - RECENT_WINDOW_MS)
-          : baseFrom;
-        const rows = await getHeartbeatsSince(sn, from, slim ? 30 : 8, deviceType, {
-          signal: ac.signal,
-          priority: fast ? "high" : "normal",
-        });
-        if (!ac.signal.aborted) {
-          setError(undefined);
-          if (rows.length) {
-            const latest = rows[rows.length - 1]!;
-            const freshSinceStart = fast && continuousStartRef.current > 0
-              ? rows.filter((r) => r.t >= continuousStartRef.current - 5_000).length
-              : 0;
-            if (fast && freshSinceStart > 0) setLiveCount(freshSinceStart);
-            if (!last || latest.t > last.t || latest.x !== last.x || latest.y !== last.y || latest.z !== last.z) {
-              applyLatest(rows, !fast);
+        const rid = resolvedRef.current.roomId;
+        const did = resolvedRef.current.deviceId;
+        if (isAio && rid && did) {
+          const latest = await getLatestInstallationAngle(rid, did, {
+            signal: ac.signal,
+            priority: fast ? "high" : "normal",
+          });
+          if (!ac.signal.aborted) {
+            setError(undefined);
+            if (latest) {
+              const updated = applyLatest([latest], true);
+              if (updated && fast && continuousStartRef.current > 0 && latest.t >= continuousStartRef.current - 5_000) {
+                setAckNote("实时上报中（约每秒 1 帧）");
+              }
+            }
+          }
+        } else {
+          const now = platformNow();
+          const last = hbRef.current;
+          const baseFrom = last ? Math.max(last.t - 15_000, now - RECENT_WINDOW_MS) : now - RECENT_WINDOW_MS;
+          const from = fast && continuousStartRef.current
+            ? Math.max(Math.min(baseFrom, continuousStartRef.current - 15_000), now - RECENT_WINDOW_MS)
+            : baseFrom;
+          const rows = await getHeartbeatsSince(sn, from, fast ? 40 : slim ? 30 : 8, deviceType, {
+            signal: ac.signal,
+            priority: fast ? "high" : "normal",
+          });
+          if (!ac.signal.aborted) {
+            setError(undefined);
+            if (rows.length) {
+              const latest = rows[rows.length - 1]!;
+              const freshSinceStart = fast && continuousStartRef.current > 0
+                ? rows.filter((r) => r.t >= continuousStartRef.current - 5_000).length
+                : 0;
+              if (fast && freshSinceStart > 0) setLiveCount((c) => Math.max(c, freshSinceStart));
+              if (!last || latest.t > last.t || latest.x !== last.x || latest.y !== last.y || latest.z !== last.z) {
+                applyLatest(rows, !fast);
+              }
             }
           }
         }
@@ -207,22 +291,33 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
         }
       }
       if (!ac.signal.aborted) {
-        timer = setTimeout(poll, fast ? FAST_POLL_MS : NORMAL_POLL_MS);
+        const nextDelay = fast ? (isAio ? AIO_FALLBACK_POLL_MS : FAST_POLL_MS) : NORMAL_POLL_MS;
+        timer = setTimeout(poll, nextDelay);
       }
     };
 
-    timer = setTimeout(poll, pollTrigger > 0 ? 0 : fast ? FAST_POLL_MS : NORMAL_POLL_MS);
+    const initialDelay = pollTrigger > 0 ? 0 : fast ? (isAio ? AIO_FALLBACK_POLL_MS : FAST_POLL_MS) : NORMAL_POLL_MS;
+    timer = setTimeout(poll, initialDelay);
     return () => {
       ac.abort();
       clearTimeout(timer);
     };
-  }, [active, sn, deviceType, slim, continuousLeft > 0, pollTrigger, applyLatest]);
+  }, [active, sn, deviceType, slim, isAio, continuousLeft > 0, pollTrigger, applyLatest]);
 
   const refreshNow = useCallback(async () => {
     if (!sn) return;
     setLoading(true);
     setError(undefined);
     try {
+      const rid = resolvedRef.current.roomId;
+      const did = resolvedRef.current.deviceId;
+      if (isAio && rid && did) {
+        const latest = await getLatestInstallationAngle(rid, did, { priority: "high" });
+        if (latest) {
+          applyLatest([latest], true);
+          return;
+        }
+      }
       const now = platformNow();
       const rows = await getHeartbeatsSince(sn, now - RECENT_WINDOW_MS, slim ? 30 : 8, deviceType, { priority: "high" });
       if (rows.length) {
@@ -236,7 +331,7 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
     } finally {
       setLoading(false);
     }
-  }, [sn, deviceType, slim, applyLatest]);
+  }, [sn, deviceType, slim, isAio, applyLatest]);
 
   const startContinuous = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
     if (!sn) return { ok: false, message: "缺少设备 SN" };
@@ -244,6 +339,41 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
     setAckNote(undefined);
     setError(undefined);
     try {
+      // AIO(6 型)：调用房间安装姿态请求接口（下发 Service_radar_install start，持续约 50 秒）
+      if (isAio) {
+        let did = resolvedRef.current.deviceId;
+        let rid = resolvedRef.current.roomId;
+        if (!did || !rid) {
+          const list = await getRadars({ priority: "high" }).catch(() => []);
+          const hit = list.find((d) => sameSn(d.sn, sn));
+          if (hit) {
+            did = did || hit.id;
+            rid = rid || hit.roomId;
+            resolvedRef.current = { deviceId: did, roomId: rid };
+          }
+        }
+        if (!did || !rid) {
+          const msg = "AIO 雷达需先绑定房间后才能开启实时姿态上报";
+          setAckNote(msg);
+          return { ok: false, message: msg };
+        }
+
+        const startAt = platformNow();
+        continuousStartRef.current = startAt;
+        setLiveCount(0);
+
+        const res = await requestAioInstallationAngle(rid, did, { priority: "high" });
+        const reqMs = res.requestedAt ? Date.parse(res.requestedAt) : NaN;
+        const effectiveStart = Number.isFinite(reqMs) && reqMs > 1e12 ? reqMs : platformNow();
+        continuousStartRef.current = effectiveStart;
+        setContinuousUntil(effectiveStart + AIO_CONTINUOUS_MS);
+        setTick(platformNow());
+        setAckNote("指令已发送，等待雷达上报实时姿态（持续约 50 秒）");
+        setTimeout(() => setPollTrigger((n) => n + 1), 1800);
+        return { ok: true, message: "已开启 50 秒实时姿态上报，边调支架边看变化" };
+      }
+
+      // Ultra(13/15 型)：写属性 QL_radar_install=1（持续约 70 秒）
       const sendOnce = async () => {
         const data = await writeDeviceProperties(sn, [{ propertyName: CONTINUOUS_PROP, value: 1 }], false);
         const seq = data !== undefined && data !== null && data !== -1 && data !== "-1" ? String(data) : undefined;
@@ -252,7 +382,7 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
 
       const startAt = platformNow();
       continuousStartRef.current = startAt;
-      setContinuousUntil(startAt + CONTINUOUS_MS);
+      setContinuousUntil(startAt + ULTRA_CONTINUOUS_MS);
       setTick(startAt);
       setLiveCount(0);
       setPollTrigger((n) => n + 1);
@@ -263,7 +393,7 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
         await new Promise((r) => setTimeout(r, BUSY_RETRY_DELAY_MS));
         const retryAt = platformNow();
         continuousStartRef.current = retryAt;
-        setContinuousUntil(retryAt + CONTINUOUS_MS);
+        setContinuousUntil(retryAt + ULTRA_CONTINUOUS_MS);
         setTick(retryAt);
         ({ ack } = await sendOnce());
       }
@@ -290,13 +420,15 @@ export function useLiveAngle({ sn, deviceType, active = true, onNewSample }: Use
     } finally {
       setStarting(false);
     }
-  }, [sn]);
+  }, [sn, isAio]);
 
   return {
     hb,
     loading,
     error,
     slim,
+    canContinuous,
+    continuousDurationSec,
     continuousLeft,
     starting,
     ackNote,

@@ -35,6 +35,7 @@ import {
 import {
   ALARM_RECIPES,
   MAX_SCENE_ACTIONS,
+  checkRecipeCompatibility,
   describeScene,
   loadCustomAlarms,
   matchAreaForRecipe,
@@ -49,6 +50,7 @@ import {
   type CustomAlarmPreset,
   type RecipeCategory,
 } from "../scenes/synthesizer";
+import { WORKING_TYPE } from "../api/device";
 
 const TIME_SHORTCUTS = [
   { label: "夜间 22:00-06:00", value: "22:00-06:00" },
@@ -117,6 +119,9 @@ export interface SceneBuilderModalProps {
   title?: string;
   deviceType?: number;
   deviceId?: string;
+  /** 当前设备工作模式（3 人员跟踪，7 跌倒监测，11 呼吸睡眠，15 床位监护）；批量编排时不传 */
+  workingType?: number;
+  /** 当前设备区域划分；传 undefined 表示无单设备上下文（批量编排），传数组表示已知布局 */
   zones?: LayoutRange[];
   alertTypes: AlertType[];
   /** 编辑或复制已有场景时传入 */
@@ -141,7 +146,8 @@ export default function SceneBuilderModal({
   title,
   deviceType,
   deviceId,
-  zones = [],
+  workingType,
+  zones,
   alertTypes,
   initialScene,
   initialRecipeId,
@@ -152,6 +158,7 @@ export default function SceneBuilderModal({
   onCancel,
   onSubmit,
 }: SceneBuilderModalProps) {
+  const zoneList = zones ?? [];
   const profile = useMemo(() => getDeviceSceneProfile(deviceType), [deviceType]);
   const recipes = useMemo(() => recipesForDeviceType(deviceType), [deviceType]);
   const [savedPresets, setSavedPresets] = useState<CustomAlarmPreset[]>([]);
@@ -177,7 +184,7 @@ export default function SceneBuilderModal({
   const [rSlaveId, setRSlaveId] = useState("");
 
   // --- 高级自由编排状态 ---
-  const [draft, setDraft] = useState<Scene>(() => defaultEmptyScene(deviceType, zones));
+  const [draft, setDraft] = useState<Scene>(() => defaultEmptyScene(deviceType, zoneList));
   const [savePreset, setSavePreset] = useState(false);
   const [presetDesc, setPresetDesc] = useState("");
   const [exprTarget, setExprTarget] = useState<"normal" | "inter" | "exit">("inter");
@@ -217,20 +224,21 @@ export default function SceneBuilderModal({
 
     const first =
       (initialRecipeId && recipes.find((r) => r.id === initialRecipeId)) ||
+      recipes.find((r) => checkRecipeCompatibility(r, { deviceType, workingType, zones, areaMode: "pickable" }).ok) ||
       recipes[0] ||
       ALARM_RECIPES[0]!;
     setTab("recipe");
     setRecipeCat(first.category);
     applyRecipeDefaults(first);
-    setDraft(defaultEmptyScene(deviceType, zones));
+    setDraft(defaultEmptyScene(deviceType, zoneList));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialScene, initialRecipeId, deviceType]);
 
   function applyRecipeDefaults(r: AlarmRecipe) {
     setRecipeId(r.id);
     setRName(r.name);
-    const matched = matchAreaForRecipe(r, zones);
-    setRArea(matched?.index ?? zones.find((z) => z.type !== 3)?.index);
+    const matched = matchAreaForRecipe(r, zoneList);
+    setRArea(matched?.index ?? zoneList.find((z) => z.type !== 3)?.index);
     const cap = maxDurationMinutes(deviceType);
     if (r.stayDuration) {
       setRMinutes(Math.min(r.stayDuration.defaultMin, cap));
@@ -279,8 +287,8 @@ export default function SceneBuilderModal({
   );
 
   const areaOptions = useMemo(
-    () => zones.filter((z) => z.type !== 3).map((z) => ({ value: z.index, label: rangeText(z) })),
-    [zones],
+    () => zoneList.filter((z) => z.type !== 3).map((z) => ({ value: z.index, label: rangeText(z) })),
+    [zoneList],
   );
 
   // 按分组整理当前型号的属性下拉
@@ -341,12 +349,30 @@ export default function SceneBuilderModal({
     voices,
   ]);
 
+  const activeRecipeCompat = useMemo(
+    () =>
+      activeRecipe
+        ? checkRecipeCompatibility(activeRecipe, {
+            deviceType,
+            workingType,
+            zones,
+            areaMode: "pickable",
+          })
+        : { ok: false, reason: "当前型号暂无可用配方" },
+    [activeRecipe, deviceType, workingType, zones],
+  );
+
   const activeScene = tab === "recipe" ? recipeBuild.scene : draft;
   const issues = useMemo(() => {
+    if (tab === "recipe" && !activeRecipeCompat.ok && activeRecipeCompat.reason) {
+      return [{ level: "error" as const, text: activeRecipeCompat.reason }];
+    }
     if (tab === "recipe" && recipeBuild.error) {
       return [{ level: "error" as const, text: recipeBuild.error }];
     }
-    const list = activeScene ? validateScene(activeScene, deviceType) : [{ level: "error" as const, text: "规则未完成" }];
+    const list = activeScene
+      ? validateScene(activeScene, deviceType, workingType !== undefined || zones !== undefined ? { workingType, zones } : undefined)
+      : [{ level: "error" as const, text: "规则未完成" }];
     // 提醒：timeout 模式不叠加 timeRange
     if (
       tab === "recipe" &&
@@ -359,7 +385,7 @@ export default function SceneBuilderModal({
       });
     }
     return list;
-  }, [tab, recipeBuild.error, activeScene, deviceType, rTimeRange]);
+  }, [tab, activeRecipeCompat, recipeBuild.error, activeScene, deviceType, workingType, zones, rTimeRange]);
 
   const hasError = issues.some((i) => i.level === "error");
   const willOverwrite =
@@ -378,7 +404,7 @@ export default function SceneBuilderModal({
 
   function changeCondProperty(idx: number, propKey: string) {
     const meta = findPropertyMeta(propKey, deviceType);
-    const nextCond = meta ? defaultConditionFor(meta, zones) : { property: propKey, operator: "==", target: "" };
+    const nextCond = meta ? defaultConditionFor(meta, zoneList) : { property: propKey, operator: "==", target: "" };
     setDraft((cur) => ({
       ...cur,
       conditions: (cur.conditions ?? []).map((c, i) => (i === idx ? nextCond : c)),
@@ -389,7 +415,7 @@ export default function SceneBuilderModal({
     const nextProp = profile.properties[0];
     setDraft((cur) => ({
       ...cur,
-      conditions: [...(cur.conditions ?? []), nextProp ? defaultConditionFor(nextProp, zones) : { property: "", operator: "==", target: "" }],
+      conditions: [...(cur.conditions ?? []), nextProp ? defaultConditionFor(nextProp, zoneList) : { property: "", operator: "==", target: "" }],
     }));
   }
 
@@ -490,6 +516,9 @@ export default function SceneBuilderModal({
         <Space>
           <span>{title || (initialScene ? `编辑告警规则：${initialScene.sceneName}` : "自定义调配告警规则")}</span>
           <Tag color="blue" bordered={false}>{profile.label}</Tag>
+          {profile.supportsArea && workingType !== undefined && (
+            <Tag bordered={false}>模式：{WORKING_TYPE[workingType] ?? workingType}</Tag>
+          )}
         </Space>
       }
       okText={okText}
@@ -542,17 +571,33 @@ export default function SceneBuilderModal({
                 <div className="sb-recipe-grid">
                   {recipes
                     .filter((r) => r.category === recipeCat)
-                    .map((r) => (
-                      <button
-                        key={r.id}
-                        type="button"
-                        className={`sb-recipe-card${r.id === activeRecipe?.id ? " active" : ""}`}
-                        onClick={() => applyRecipeDefaults(r)}
-                      >
-                        <b>{r.name}</b>
-                        <small>{r.desc}</small>
-                      </button>
-                    ))}
+                    .map((r) => {
+                      const compat = checkRecipeCompatibility(r, {
+                        deviceType,
+                        workingType,
+                        zones,
+                        areaMode: "pickable",
+                      });
+                      return (
+                        <Tooltip key={r.id} title={!compat.ok ? compat.reason : undefined}>
+                          <button
+                            type="button"
+                            className={`sb-recipe-card${r.id === activeRecipe?.id ? " active" : ""}${!compat.ok ? " disabled" : ""}`}
+                            onClick={() => applyRecipeDefaults(r)}
+                          >
+                            <b>
+                              {r.name}
+                              {!compat.ok && (
+                                <Tag bordered={false} style={{ marginLeft: 4, fontSize: 10.5, lineHeight: "16px", padding: "0 4px" }}>
+                                  {compat.shortTag ?? "不兼容"}
+                                </Tag>
+                              )}
+                            </b>
+                            <small>{!compat.ok ? compat.reason : r.desc}</small>
+                          </button>
+                        </Tooltip>
+                      );
+                    })}
                 </div>
 
                 {activeRecipe && (

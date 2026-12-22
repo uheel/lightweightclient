@@ -2,28 +2,16 @@ import { TTS_PHONE } from "@radar/setup/api/alertType";
 import { getDeviceRawValue, type Radar } from "@radar/setup/api/device";
 import { getRadarCallConfig, type MasterOption } from "@radar/setup/api/master";
 import { type Scene } from "@radar/setup/api/scene";
-import { maxMinutes } from "@radar/setup/scenes/plan";
+import { durationOf, maxMinutes } from "@radar/setup/scenes/plan";
 import { ALARM_RECIPES, type AlarmRecipe } from "@radar/setup/scenes/synthesizer";
 import type { AlarmSelection, CallSetupConfig } from "@radar/setup/setup/engine";
 import { SCENE_PRESETS, type AlarmPresetItem, type ScenePresetKey } from "@radar/setup/setup/presets";
 
-/** 从已有场景中尽量还原延迟/滞留分钟数（timeout 秒 / 13 型 COUNT 窗口 / rs_ultra 持续字段） */
-function extractSceneMinutes(scene: Scene, fallback?: number): number | undefined {
-  if (scene.conditionType === "timeout" && typeof scene.timeout === "number" && scene.timeout > 0) {
-    return Math.max(1, Math.round(scene.timeout / 60));
-  }
-  const conds = Array.isArray(scene.conditions) ? scene.conditions : [];
-  for (const c of conds) {
-    if (!c || typeof c !== "object") continue;
-    const rec = c as Record<string, unknown>;
-    if (rec.aggregation === "COUNT" && typeof rec.range === "number" && rec.range >= 60 && rec.range % 60 === 0) {
-      return Math.max(1, Math.round(rec.range / 60));
-    }
-    const key = typeof rec.name === "string" ? rec.name : "";
-    if (key.endsWith("_duration") && typeof rec.value === "number" && rec.value > 0) {
-      return Math.max(1, Math.round(rec.value));
-    }
-  }
+/** 从已有场景中还原延迟/滞留分钟数（复用 plan.durationOf）；已启用的离床场景若无超时条件则为立即告警（0 分钟） */
+function extractSceneMinutes(scene: Scene, isLeaveDelay: boolean, fallback?: number): number | undefined {
+  const parsed = durationOf(scene);
+  if (parsed !== undefined) return parsed;
+  if (isLeaveDelay) return 0;
   return fallback;
 }
 
@@ -89,7 +77,7 @@ export function reconcileAlarmsFromScenes(opts: {
     return {
       item,
       enabled: true,
-      minutes: extractSceneMinutes(hit, defaultMin),
+      minutes: extractSceneMinutes(hit, item.leaveDelay !== undefined, defaultMin),
       callMaster: hasCallMasterAction(hit),
       timeRange: item.timeRange,
     };
@@ -109,7 +97,7 @@ export function reconcileAlarmsFromScenes(opts: {
       alarms.push({
         item,
         enabled: true,
-        minutes: extractSceneMinutes(s, defaultMin),
+        minutes: extractSceneMinutes(s, item.leaveDelay !== undefined, defaultMin),
         callMaster: hasCallMasterAction(s),
         timeRange: item.timeRange,
       });

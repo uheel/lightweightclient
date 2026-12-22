@@ -411,6 +411,8 @@ export function SimpleRoomsTab({
               <MobileAngleCalibrator
                 sn={selected.sn}
                 deviceType={selected.deviceType}
+                deviceId={selected.id}
+                roomId={selected.roomId}
                 installType={selectedCfg && mountOf(selectedCfg) === 0 ? 0 : 1}
                 online={!!(liveMap[selected.sn]?.online ?? selected.isOnline)}
               />

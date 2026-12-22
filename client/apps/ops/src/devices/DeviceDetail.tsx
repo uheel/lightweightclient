@@ -392,7 +392,7 @@ export default function DeviceDetail({
         destroyOnHidden
         items={[
           { key: "overview", label: "概览", children: overview },
-          { key: "angle", label: "安装角度", children: <AngleTab sn={d.sn} deviceType={d.deviceType} installType={installType} online={link.online} /> },
+          { key: "angle", label: "安装角度", children: <AngleTab sn={d.sn} deviceType={d.deviceType} deviceId={d.id} roomId={d.roomId} installType={installType} online={link.online} /> },
           { key: "replay", label: "时间回溯", children: <ReplayView roomId={d.roomId} sn={d.sn} /> },
           { key: "props", label: "设备属性", children: <PropertyTab sn={d.sn} online={link.online} focusProp={spotDef?.prop && spot ? { name: spotDef.prop, seq: spot.seq } : undefined} plan={plan} roomId={d.roomId} onGoCall={callable ? () => setTab("call") : undefined} layout={cfg as QlConfig | undefined} onLayoutSynced={() => d.roomId && getRoomInfo(d.roomId).then(setRoom, () => {})} /> },
           { key: "alarm", label: "告警配置", children: <AlarmTab d={d} online={link.online} callable={callable} onGoCall={() => setTab("call")} /> },

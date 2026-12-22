@@ -34,7 +34,7 @@ export function SetupExecutionView({
 
   return (
     <>
-      <div className="m-scroll has-sticky">
+      <div className="m-scroll has-sticky m-exec-scroll">
         <div className="m-card">
           <div className="m-card-head">
             <h3>
