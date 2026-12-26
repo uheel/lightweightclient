@@ -930,7 +930,7 @@ export function synthesizeRecipe(
       return withTimeConds([countCond(k.posture, "==", 8, ">=", 1, 5)]);
 
     case "suspected_floor_sit":
-      return withTimeConds([countCond(k.posture, "==", 7, ">=", 1, 1)]);
+      return withTimeConds([countCond(k.posture, "==", 7, ">=", 1, 5)]);
 
     case "sit_up": {
       const postureVal = params.threshold ?? 9;
@@ -1497,8 +1497,33 @@ export function validateScene(scene: Scene, deviceType?: number, ctx?: SceneVali
         const rangeStr = String(c.range ?? "").trim();
         if (!rangeStr) {
           issues.push({ level: "error", text: `${prefix}未填写记录窗口` });
-        } else if (profile.maxCountWindow && /^\d+$/.test(rangeStr) && Number(rangeStr) > profile.maxCountWindow) {
-          issues.push({ level: "error", text: `${prefix}记录窗口 ${rangeStr} 超过 13 型上限 ${profile.maxCountWindow} 条（10 分钟）` });
+        } else if (/^\d+$/.test(rangeStr)) {
+          const n = Number(rangeStr);
+          if (n < 2) {
+            issues.push({
+              level: "error",
+              text: `${prefix}统计窗口至少为 2 条（填 ${rangeStr} 下发后会变成 start:0, end:0 空窗口，会导致设备持续误报）`,
+            });
+          } else if (profile.maxCountWindow && n > profile.maxCountWindow) {
+            issues.push({
+              level: "error",
+              text: `${prefix}记录窗口 ${rangeStr} 超过 13 型上限 ${profile.maxCountWindow} 条（10 分钟）`,
+            });
+          }
+        } else {
+          const slice = /^(\d+)~(\d+)$/.exec(rangeStr);
+          if (slice) {
+            const s = Number(slice[1]);
+            const e = Number(slice[2]);
+            if (e <= s) {
+              issues.push({ level: "error", text: `${prefix}记录窗口区间「${rangeStr}」无效，结束位置必须大于起始位置` });
+            } else if (profile.maxCountWindow && e > profile.maxCountWindow) {
+              issues.push({
+                level: "error",
+                text: `${prefix}记录窗口 ${rangeStr} 超过 13 型上限 ${profile.maxCountWindow} 条（10 分钟）`,
+              });
+            }
+          }
         }
       } else if (c.target === undefined || c.target === "") {
         issues.push({ level: "error", text: `${prefix}未填写目标值` });

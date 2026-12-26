@@ -34,6 +34,20 @@ export async function getRadars(opts?: CallOptions) {
   return res.data ?? [];
 }
 
+/** 按 SN 精确查询当前机构是否已有该雷达（用于扫码实时查重，避免依赖本地缓存） */
+export async function findRadarBySn(sn: string, opts?: CallOptions): Promise<Radar | undefined> {
+  const trimmed = sn.trim();
+  if (!trimmed) return undefined;
+  const res = await api.get<Radar[]>("/api/device/v3/radar-pages", {
+    ...opts,
+    params: { current: 1, pageSize: 20 },
+    filter: { sn: trimmed },
+  });
+  const hit = (res.data ?? []).find((d) => d.sn.toLowerCase() === trimmed.toLowerCase());
+  if (hit) deviceIdCache.set(hit.sn, Promise.resolve(hit.id));
+  return hit;
+}
+
 /** SN → deviceId（raw-values 只认 deviceId）。getRadars 取过的直接用，没有时按 SN 查一次 */
 const deviceIdCache = new Map<string, Promise<string | undefined>>();
 
@@ -975,6 +989,23 @@ function getPropertyDict(deviceTypeCode: number) {
 export async function supportsCall(deviceTypeCode?: number) {
   if (deviceTypeCode === undefined) return false;
   return (await getPropertyDict(deviceTypeCode)).titles.has("talk_type_sel");
+}
+
+/** 已知内置 tts-phone 平台属性的 Ultra 系列兜底型号（字典拉取失败或首屏同步判断时使用） */
+const FALLBACK_TTS_TYPES = new Set([12, 13, 15]);
+
+/** 静态判断是否为已知 Ultra 系列 TTS 型号（UI 首屏/离线兜底） */
+export const isUltraTtsType = (deviceTypeCode?: number) =>
+  deviceTypeCode !== undefined && FALLBACK_TTS_TYPES.has(deviceTypeCode);
+
+/** 这个型号是否支持平台 TTS 语音留言：属性字典里有 tts-phone（12/13/15 等 Ultra 系列均有） */
+export async function supportsTts(deviceTypeCode?: number) {
+  if (deviceTypeCode === undefined) return false;
+  try {
+    return (await getPropertyDict(deviceTypeCode)).titles.has("tts-phone");
+  } catch {
+    return FALLBACK_TTS_TYPES.has(deviceTypeCode);
+  }
 }
 
 /** raw-values 的一条：值按类型放在 jsonValue / intValue / stringValue / shortValue … 里 */

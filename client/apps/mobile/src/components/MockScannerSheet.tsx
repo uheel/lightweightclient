@@ -40,10 +40,16 @@ export function MockScannerSheet({
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
         <button type="button" className="m-btn m-btn-soft m-btn-block" onClick={() => submit(SAMPLE_RADAR_QRS.aio6)}>
-          <QrCode size={16} /> 填入示例 1（6 型 AIO）
+          <QrCode size={16} /> 6 型 AIO · Wi-Fi 版（20 位第 6 位=0）
+        </button>
+        <button type="button" className="m-btn m-btn-soft m-btn-block" onClick={() => submit(SAMPLE_RADAR_QRS.aio6_4g)}>
+          <QrCode size={16} /> 6 型 AIO · 4G 版（20 位第 6 位=1）
         </button>
         <button type="button" className="m-btn m-btn-soft m-btn-block" onClick={() => submit(SAMPLE_RADAR_QRS.ultra13)}>
-          <QrCode size={16} /> 填入示例 2（13 型 UltraFall）
+          <QrCode size={16} /> 13 型 UltraFall · Wi-Fi 版（16 位第 4 位=1）
+        </button>
+        <button type="button" className="m-btn m-btn-soft m-btn-block" onClick={() => submit(SAMPLE_RADAR_QRS.ultra13_4g)}>
+          <QrCode size={16} /> 13 型 UltraFall · 4G 版（16 位第 4 位=2）
         </button>
       </div>
       <div className="m-field">
@@ -61,7 +67,7 @@ export function MockScannerSheet({
       </div>
       {err && <div className="m-err-banner">{err}</div>}
       <button type="button" className="m-btn m-btn-primary m-btn-block" onClick={() => submit(raw)}>
-        解析并开始配置
+        解析并继续
       </button>
     </BottomSheet>
   );

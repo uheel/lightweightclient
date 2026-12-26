@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Empty, Form, Input, InputNumber, Modal, Select, Table, Tabs, Tag } from "antd";
-import { DeleteOutlined, DisconnectOutlined, EditOutlined, LinkOutlined, PlusOutlined, ProfileOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { DeleteOutlined, DisconnectOutlined, EditOutlined, LinkOutlined, PlusOutlined, ProfileOutlined, ReloadOutlined, SearchOutlined, SyncOutlined } from "@ant-design/icons";
 import { hasPermission, perfTimer, platformNow, session } from "@radar/core";
 import {
   bindGaitSensor,
@@ -11,6 +11,7 @@ import {
   getGaitSensors,
   getSensorFalls,
   getSensorStatus,
+  syncDeviceOnlineStatus,
   unbindGaitSensor,
   updateGaitSensor,
   type BindOption,
@@ -212,6 +213,7 @@ export default function GaitSensorsPage({ onOpenRecords }: { onOpenRecords: (f: 
             onBind={() => setBinding(sel)}
             onUnbind={() => askUnbind(sel)}
             onOpenRecords={() => onOpenRecords({ sn: sel.sn })}
+            onRefresh={refresh}
           />
         ) : (
           <Empty style={{ marginTop: 120 }} description="选择左侧的传感器" />
@@ -251,6 +253,7 @@ function SensorDetail({
   onBind,
   onUnbind,
   onOpenRecords,
+  onRefresh,
 }: {
   d: GaitSensor;
   link: SensorLink;
@@ -261,21 +264,45 @@ function SensorDetail({
   onBind: () => void;
   onUnbind: () => void;
   onOpenRecords: () => void;
+  onRefresh: () => void;
 }) {
+  const { message } = App.useApp();
   const [tab, setTab] = useState("info");
   const [activity, setActivity] = useState<string>();
+  const [latestStatus, setLatestStatus] = useState<SensorStatusRow>();
+  const [syncing, setSyncing] = useState(false);
 
-  // 列表里的活动时间可能缺，选中时取一次设备真实的最后活动时间
+  // 列表里的活动时间可能缺，选中时取一次设备真实的最后活动时间，并顺带取最新一条状态补齐固件与从设备信息
   useEffect(() => {
     let dead = false;
+    setLatestStatus(undefined);
     getActivityTime(d.sn).then(
       (t) => !dead && setActivity(t),
+      () => {},
+    );
+    getSensorStatus(d.id).then(
+      (r) => !dead && setLatestStatus(r.rows[0]),
       () => {},
     );
     return () => {
       dead = true;
     };
-  }, [d.sn]);
+  }, [d.sn, d.id]);
+
+  async function syncStatus() {
+    setSyncing(true);
+    try {
+      await syncDeviceOnlineStatus(d.sn);
+      const t = await getActivityTime(d.sn).catch(() => undefined);
+      if (t) setActivity(t);
+      message.success("已同步设备在线状态");
+      onRefresh();
+    } catch (e) {
+      message.error(`同步状态失败：${errText(e)}`);
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   const last = activity ?? d.lastActivityTime;
   return (
@@ -286,6 +313,9 @@ function SensorDetail({
           <h1>{d.deviceName}</h1>
           <span className={`status-tag ${link === "online" ? "online" : "offline"}`}>{SENSOR_LINK_TEXT[link]}</span>
           <span style={{ flex: 1 }} />
+          <Button icon={<SyncOutlined />} loading={syncing} onClick={syncStatus} title="向平台同步该传感器实时在线状态">
+            同步状态
+          </Button>
           {canRecords && (
             <Button icon={<ProfileOutlined />} onClick={onOpenRecords}>
               采集记录
@@ -299,6 +329,7 @@ function SensorDetail({
         <div className="detail-sub">
           <span>SN {d.sn}</span>
           {d.orgName && <span>{d.orgName}</span>}
+          {latestStatus?.version && <span>固件 {latestStatus.version}</span>}
           <span>最后活动 {last ?? "没有记录"}</span>
         </div>
         {link === "stale" && <div className="gait-note">平台显示在线，但最后活动已经超过 30 分钟，实际可能已经离线。</div>}
@@ -330,9 +361,13 @@ function SensorDetail({
                         ))}
                     </dd>
                   </div>
-                  <Info k="电量" v={d.battery != null ? `${d.battery}%` : undefined} />
-                  <Info k="信号" v={d.rssi != null ? `${d.rssi} dBm` : undefined} />
+                  <Info k="电量" v={d.battery != null ? `${d.battery}%` : latestStatus?.battery != null ? `${latestStatus.battery}%` : undefined} />
+                  <Info k="电压" v={latestStatus?.voltage ? `${latestStatus.voltage} mV` : undefined} />
+                  <Info k="信号" v={d.rssi != null ? `${d.rssi} dBm` : latestStatus?.phoneRssi != null ? `${latestStatus.phoneRssi} dBm` : undefined} />
+                  <Info k="固件版本" v={latestStatus?.version} />
                   <Info k="Mac / UUID" v={d.identifier} />
+                  <Info k="从设备 MAC" v={latestStatus?.slaveMac} />
+                  <Info k="主/从信号" v={latestStatus?.masterRssi != null || latestStatus?.slaveRssi != null ? `${latestStatus?.masterRssi ?? "-"} / ${latestStatus?.slaveRssi ?? "-"} dBm` : undefined} />
                   <Info k="数据集" v={d.datasetCount} />
                   <Info k="排序值" v={d.sortOrder} />
                   <Info k="添加时间" v={d.createdAt} />

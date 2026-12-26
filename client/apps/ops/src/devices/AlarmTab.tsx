@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Checkbox, Dropdown, Input, InputNumber, Modal, Select, Space, Spin, Switch, Tag, Tooltip } from "antd";
 import { CopyOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SlidersOutlined } from "@ant-design/icons";
 import { RES } from "@radar/core";
-import { awaitDeviceResponse, getStoredProperties, readDeviceProperties, WORKING_TYPE, writeDeviceProperties, type Radar, type StoredProperty } from "../api/device";
+import { awaitDeviceResponse, getStoredProperties, isUltraTtsType, readDeviceProperties, supportsTts, WORKING_TYPE, writeDeviceProperties, type Radar, type StoredProperty } from "../api/device";
 import {
   alertTypeOf,
+  DEFAULT_TTS_TEMPLATE,
   getAlertTypeConfig,
   getAlertTypes,
+  renderTtsVoiceMessage,
   setTtsVoiceMessage,
   setWatchPush,
   watchPushOn,
@@ -48,6 +50,7 @@ import {
   supportsLeaveDelay,
   synthesizeRecipe,
   timeRangeOf,
+  validateScene,
   validateSceneContext,
   workingTypeFromStored,
   type AlarmRecipe,
@@ -146,7 +149,15 @@ export default function AlarmTab({
   const { message, modal } = App.useApp();
   const { allowed: canScene } = usePerm("DEVICE_RADAR_MANAGE:scene-config");
   const { allowed: canAlertType } = usePerm({ orgAdmin: true, anyOf: RES.alertTypeUpdate });
-  const tts = d.deviceType === 13;
+  const [ttsSupported, setTtsSupported] = useState(() => isUltraTtsType(d.deviceType));
+  useEffect(() => {
+    let alive = true;
+    supportsTts(d.deviceType).then((ok) => alive && setTtsSupported(ok));
+    return () => {
+      alive = false;
+    };
+  }, [d.deviceType]);
+  const tts = !callable && ttsSupported;
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -202,7 +213,7 @@ export default function AlarmTab({
       setEmergency({ number, type: type === undefined || type === null || type === "" ? undefined : Number(type) });
       setMaster(mine?.[1].find((o) => (mine[0].masterId ? o.id === mine[0].masterId : !!o.sipUserName && o.sipUserName === number)));
       if (callable && online && !d.isDisabled) readEmergency(mine?.[1] ?? [], mine?.[0].masterId);
-      if (tts) setTtsPhone((p) => ({ value: String(props[TTS_PHONE]?.value ?? ""), editing: quiet ? p.editing : undefined }));
+      setTtsPhone((p) => ({ value: String(props[TTS_PHONE]?.value ?? ""), editing: quiet ? p.editing : undefined }));
 
       // 收集本设备常用配方 + 已有场景涉及的全部 alertTypeId
       const recipeIds = [...CORE_RECIPE_IDS, ...EXTRA_RECIPE_IDS]
@@ -489,7 +500,7 @@ export default function AlarmTab({
 
   function toggleTts(r: QuickRow, alertTypeId: string, on: boolean) {
     const cur = ttsCfg.get(alertTypeId)?.ttsVoiceMessageContent;
-    if (on) return setTtsDraft({ label: r.recipe.name, alertTypeId, content: cur || `#DeviceName# 发生${r.recipe.name}，请及时处理。` });
+    if (on) return setTtsDraft({ label: r.recipe.name, alertTypeId, content: cur || renderTtsVoiceMessage(DEFAULT_TTS_TEMPLATE, r.recipe.name) });
     modal.confirm({
       title: `关闭${r.recipe.name}的语音留言？`,
       content: `语音留言按告警类型对整个机构生效，关闭后机构里所有设备的${r.recipe.name}都不再打语音留言电话。`,
@@ -893,7 +904,7 @@ export default function AlarmTab({
             <ScopeBadge scope="org" />
             <HelpTip
               title="语音留言机制"
-              content="13 型设备不支持直拨紧急号码，勾选「语音留言」的告警触发时，平台经 SIP 服务商向该手机号致电并播报留言。语音留言开关与文案按告警类型对全机构生效，勾选或取消会影响机构内所有填了留言电话的设备。"
+              content="该型号设备不支持直拨紧急号码，勾选「语音留言」的告警触发时，平台经 SIP 服务商向该手机号致电并播报留言。语音留言开关与文案按告警类型对全机构生效，勾选或取消会影响机构内所有填了留言电话的设备。"
             />
           </div>
         )}
@@ -957,21 +968,25 @@ export default function AlarmTab({
                 workingType,
                 zones: supportsArea ? ranges : undefined,
               }).find((x) => x.level === "error");
+              const ruleErr = ctxErr ? undefined : validateScene(s, d.deviceType).find((x) => x.level === "error");
+              const sceneErr = ctxErr ?? ruleErr;
               return (
                 <li key={s.id || s.sceneName}>
                   <div className="alarm-scene-main">
                     <div className="alarm-scene-title">
                       <b>{s.sceneName}</b>
                       <Tag color={mode.color} bordered={false}>{mode.label}</Tag>
-                      {ctxErr && (
-                        <Tooltip title={ctxErr.text}>
-                          <Tag color="warning" bordered={false}>当前模式/区域不匹配</Tag>
+                      {sceneErr && (
+                        <Tooltip title={sceneErr.text}>
+                          <Tag color={ctxErr ? "warning" : "error"} bordered={false}>
+                            {ctxErr ? "当前模式/区域不匹配" : "规则配置异常"}
+                          </Tag>
                         </Tooltip>
                       )}
                     </div>
                     <small className="muted">
                       {describeScene(s, { deviceType: d.deviceType, zones: ranges, alertTypeNames })}
-                      {ctxErr ? ` · 注意：${ctxErr.text}` : ""}
+                      {sceneErr ? ` · 注意：${sceneErr.text}` : ""}
                     </small>
                   </div>
                   <Space size={2}>

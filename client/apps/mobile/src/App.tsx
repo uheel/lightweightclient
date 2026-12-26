@@ -1,40 +1,60 @@
 ﻿import { useEffect, useState } from "react";
 import { BellRing, ChevronRight, QrCode } from "lucide-react";
-import { realtime, session, startRealtime, stopRealtime, type RealtimeState, type Session } from "@radar/core/runtime";
+import {
+  getOrgTree,
+  isServerClockSynced,
+  realtime,
+  refreshOrgTimeZone,
+  session,
+  startRealtime,
+  stopRealtime,
+  type RealtimeState,
+  type Session,
+} from "@radar/core/runtime";
 import type { Radar } from "@radar/setup/api/device";
 import { alertLocationText, isUrgentAlert, type MobileAlert } from "./alerts/api";
 import { useMobileAlerts } from "./alerts/useMobileAlerts";
 import { clearMobileCache } from "./cache/dataCache";
+import { clearSleepSummaryCache } from "./care/sleepApi";
 import { AlertSheet } from "./components/AlertSheet";
 import { BottomSheet } from "./components/BottomSheet";
+import { flattenOrgTree, OrgPickerSheet, type FlatOrgItem } from "./components/OrgPickerSheet";
 import { ToastProvider } from "./components/Toast";
 import { hapticAlert } from "./native/bridge";
 import { LoginPage } from "./pages/LoginPage";
 import { RoleSelectPage } from "./pages/RoleSelectPage";
-import { loadInstallerPrefs, setRoleMode, setThemeMode, type AppRoleMode, type AppThemeMode } from "./storage/installerPrefs";
+import {
+  loadInstallerPrefs,
+  setRoleMode,
+  setThemeMode,
+  setUserHomeView,
+  type AppRoleMode,
+  type AppThemeMode,
+  type UserHomeViewMode,
+} from "./storage/installerPrefs";
 import { applyAppTheme, subscribeSystemTheme } from "./theme";
+import { CareHomeView } from "./tabs/CareHomeView";
 import { DevicesTab } from "./tabs/DevicesTab";
 import { ProfileTab } from "./tabs/ProfileTab";
 import { QuickSetupTab } from "./tabs/QuickSetupTab";
-import { SimpleRoomsTab } from "./tabs/SimpleRoomsTab";
-import { SimpleSetupTab } from "./tabs/SimpleSetupTab";
 
 type TabKey = "setup" | "devices";
 
 export default function App({ initialSession }: { initialSession: Session | null }) {
   const [roleMode, setRoleModeState] = useState<AppRoleMode | undefined>(() => loadInstallerPrefs().roleMode);
   const [themeMode, setThemeModeState] = useState<AppThemeMode>(() => loadInstallerPrefs().themeMode ?? "system");
+  const [userHomeView, setUserHomeViewState] = useState<UserHomeViewMode>(() => loadInstallerPrefs().userHomeView ?? "card");
   const [cur, setCur] = useState<Session | null>(initialSession);
   const [expired, setExpired] = useState(false);
-  const [tab, setTab] = useState<TabKey>(() => (loadInstallerPrefs().roleMode === "simple" ? "devices" : "setup"));
-  const [visited, setVisited] = useState<Record<TabKey, boolean>>(() => {
-    const first: TabKey = loadInstallerPrefs().roleMode === "simple" ? "devices" : "setup";
-    return { setup: first === "setup", devices: first === "devices" };
-  });
+  const [tab, setTab] = useState<TabKey>("setup");
+  const [visited, setVisited] = useState<Record<TabKey, boolean>>({ setup: true, devices: false });
   const [rt, setRt] = useState<RealtimeState>(realtime.state);
   const [pendingDevice, setPendingDevice] = useState<Radar | null>(null);
   const [devicesRefresh, setDevicesRefresh] = useState(0);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [orgPickerOpen, setOrgPickerOpen] = useState(false);
+  const [orgs, setOrgs] = useState<FlatOrgItem[]>([]);
+  const [orgsLoading, setOrgsLoading] = useState(false);
   const [alertSheetOpen, setAlertSheetOpen] = useState(false);
   const [jumpAlert, setJumpAlert] = useState<MobileAlert | null>(null);
   const [dockVisible, setDockVisible] = useState(true);
@@ -58,10 +78,38 @@ export default function App({ initialSession }: { initialSession: Session | null
   useEffect(() => {
     if (cur) {
       void startRealtime();
+      if (!cur.timeZone || !isServerClockSynced()) {
+        void refreshOrgTimeZone();
+      }
     } else {
       void stopRealtime();
     }
   }, [cur?.token, cur?.orgId]);
+
+  const rootOrgId = cur?.rawOrgId || cur?.orgId;
+  useEffect(() => {
+    if (!cur) {
+      setOrgs([]);
+      setOrgsLoading(false);
+      setOrgPickerOpen(false);
+      return;
+    }
+    let active = true;
+    setOrgsLoading(true);
+    getOrgTree()
+      .then((tree) => {
+        if (active) setOrgs(flattenOrgTree(tree));
+      })
+      .catch(() => {
+        if (active) setOrgs([]);
+      })
+      .finally(() => {
+        if (active) setOrgsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [cur?.server, cur?.userId, rootOrgId]);
 
   useEffect(() => {
     applyAppTheme(themeMode);
@@ -76,15 +124,20 @@ export default function App({ initialSession }: { initialSession: Session | null
     setThemeModeState(mode);
   }
 
+  function handleSelectUserHomeView(mode: UserHomeViewMode) {
+    setUserHomeView(mode);
+    setUserHomeViewState(mode);
+  }
+
   function handleSelectRole(mode: AppRoleMode) {
-    const first: TabKey = mode === "simple" ? "devices" : "setup";
     setRoleMode(mode);
     setRoleModeState(mode);
-    setTab(first);
-    setVisited({ setup: first === "setup", devices: first === "devices" });
+    setTab("setup");
+    setVisited({ setup: true, devices: false });
     setPendingDevice(null);
     setPendingScan(false);
     setProfileOpen(false);
+    setOrgPickerOpen(false);
     setAlertSheetOpen(false);
     setJumpAlert(null);
     setDockVisible(true);
@@ -94,7 +147,9 @@ export default function App({ initialSession }: { initialSession: Session | null
     setAlertSheetOpen(false);
     alerts.dismissIncoming();
     setJumpAlert(a);
-    switchTab("devices");
+    if (roleMode !== "simple") {
+      switchTab("devices");
+    }
   }
 
   function switchTab(next: TabKey) {
@@ -128,6 +183,7 @@ export default function App({ initialSession }: { initialSession: Session | null
   }
 
   const isSimple = roleMode === "simple";
+  const canSwitchOrg = orgs.length > 1;
   const displayName = cur.realName || cur.nickName || cur.userName || "我";
   const userInitial = displayName.trim().slice(0, 1).toUpperCase();
 
@@ -157,121 +213,95 @@ export default function App({ initialSession }: { initialSession: Session | null
           </button>
         )}
 
-        {visited.setup && (
-          <div style={{ display: tab === "setup" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
-            {isSimple ? (
-              <SimpleSetupTab
-                s={cur}
-                orgName={cur.orgName}
-                userInitial={userInitial}
-                rtState={rt}
-                onOpenProfile={() => setProfileOpen(true)}
-                onDockVisibleChange={setDockVisible}
-                externalDevice={pendingDevice}
-                onClearExternal={() => setPendingDevice(null)}
-                onGoRooms={() => {
-                  setDevicesRefresh((n) => n + 1);
-                  switchTab("devices");
-                }}
-              />
-            ) : (
-              <QuickSetupTab
-                s={cur}
-                orgName={cur.orgName}
-                userInitial={userInitial}
-                rtState={rt}
-                autoScan={pendingScan}
-                onAutoScanConsumed={() => setPendingScan(false)}
-                onOpenProfile={() => setProfileOpen(true)}
-                onDockVisibleChange={setDockVisible}
-                externalDevice={pendingDevice}
-                onClearExternal={() => setPendingDevice(null)}
-                onRefreshTrigger={() => setDevicesRefresh((n) => n + 1)}
-              />
+        {isSimple ? (
+          <CareHomeView
+            orgId={cur.orgId}
+            orgName={cur.orgName}
+            canSwitchOrg={canSwitchOrg}
+            onOpenOrgPicker={() => setOrgPickerOpen(true)}
+            userInitial={userInitial}
+            rtState={rt}
+            homeView={userHomeView}
+            onChangeHomeView={handleSelectUserHomeView}
+            alerts={alerts}
+            onOpenAlerts={() => setAlertSheetOpen(true)}
+            jumpAlert={jumpAlert}
+            onJumpAlertConsumed={() => setJumpAlert(null)}
+            onOpenProfile={() => setProfileOpen(true)}
+          />
+        ) : (
+          <>
+            {visited.setup && (
+              <div style={{ display: tab === "setup" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
+                <QuickSetupTab
+                  s={cur}
+                  orgName={cur.orgName}
+                  canSwitchOrg={canSwitchOrg}
+                  onOpenOrgPicker={() => setOrgPickerOpen(true)}
+                  userInitial={userInitial}
+                  rtState={rt}
+                  autoScan={pendingScan}
+                  onAutoScanConsumed={() => setPendingScan(false)}
+                  onOpenProfile={() => setProfileOpen(true)}
+                  onDockVisibleChange={setDockVisible}
+                  externalDevice={pendingDevice}
+                  onClearExternal={() => setPendingDevice(null)}
+                  onRefreshTrigger={() => setDevicesRefresh((n) => n + 1)}
+                />
+              </div>
             )}
-          </div>
-        )}
 
-        {visited.devices && (
-          <div style={{ display: tab === "devices" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
-            {isSimple ? (
-              <SimpleRoomsTab
-                orgId={cur.orgId}
-                refreshKey={devicesRefresh}
-                active={tab === "devices"}
-                orgName={cur.orgName}
-                userInitial={userInitial}
-                rtState={rt}
-                alerts={alerts}
-                onOpenAlerts={() => setAlertSheetOpen(true)}
-                jumpAlert={jumpAlert}
-                onJumpAlertConsumed={() => setJumpAlert(null)}
-                onOpenProfile={() => setProfileOpen(true)}
-                onGoSetup={() => switchTab("setup")}
-                onReconfigure={(d) => {
-                  setPendingDevice(d);
-                  switchTab("setup");
-                }}
-              />
-            ) : (
-              <DevicesTab
-                orgId={cur.orgId}
-                refreshKey={devicesRefresh}
-                active={tab === "devices"}
-                orgName={cur.orgName}
-                userInitial={userInitial}
-                rtState={rt}
-                alertCount={alerts.pendingTotal}
-                urgentAlertCount={alerts.urgentCount}
-                onOpenAlerts={() => setAlertSheetOpen(true)}
-                jumpAlert={jumpAlert}
-                onJumpAlertConsumed={() => setJumpAlert(null)}
-                onOpenProfile={() => setProfileOpen(true)}
-                onConfigureDevice={(d) => {
-                  setPendingDevice(d);
-                  switchTab("setup");
-                }}
-              />
+            {visited.devices && (
+              <div style={{ display: tab === "devices" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
+                <DevicesTab
+                  orgId={cur.orgId}
+                  refreshKey={devicesRefresh}
+                  active={tab === "devices"}
+                  orgName={cur.orgName}
+                  canSwitchOrg={canSwitchOrg}
+                  onOpenOrgPicker={() => setOrgPickerOpen(true)}
+                  userInitial={userInitial}
+                  rtState={rt}
+                  alertCount={alerts.pendingTotal}
+                  urgentAlertCount={alerts.urgentCount}
+                  onOpenAlerts={() => setAlertSheetOpen(true)}
+                  jumpAlert={jumpAlert}
+                  onJumpAlertConsumed={() => setJumpAlert(null)}
+                  onOpenProfile={() => setProfileOpen(true)}
+                  onConfigureDevice={(d) => {
+                    setPendingDevice(d);
+                    switchTab("setup");
+                  }}
+                />
+              </div>
             )}
-          </div>
-        )}
 
-        {/* 悬浮底部导航：家属端居中双胶囊，运维端双胶囊 + 独立圆快门扫码键 */}
-        {dockVisible && isSimple && (
-          <nav className="m-simple-dock" aria-label="主导航">
-            <button type="button" className={tab === "devices" ? "active" : ""} onClick={() => switchTab("devices")}>
-              守护
-            </button>
-            <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => switchTab("setup")}>
-              装机
-            </button>
-          </nav>
-        )}
-
-        {dockVisible && !isSimple && (
-          <nav className="m-pro-dock" aria-label="主导航">
-            <div className="m-pro-dock-pill">
-              <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => switchTab("setup")}>
-                快配
-              </button>
-              <button type="button" className={tab === "devices" ? "active" : ""} onClick={() => switchTab("devices")}>
-                设备
-              </button>
-            </div>
-            <button
-              type="button"
-              className="m-scan-shutter"
-              aria-label="扫码快配雷达"
-              onClick={() => {
-                setVisited((v) => (v.setup ? v : { ...v, setup: true }));
-                setTab("setup");
-                setDockVisible(true);
-                setPendingScan(true);
-              }}
-            >
-              <QrCode size={21} />
-            </button>
-          </nav>
+            {dockVisible && (
+              <nav className="m-pro-dock" aria-label="主导航">
+                <div className="m-pro-dock-pill">
+                  <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => switchTab("setup")}>
+                    快配
+                  </button>
+                  <button type="button" className={tab === "devices" ? "active" : ""} onClick={() => switchTab("devices")}>
+                    设备
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="m-scan-shutter"
+                  aria-label="扫码添加或配置设备"
+                  onClick={() => {
+                    setVisited((v) => (v.setup ? v : { ...v, setup: true }));
+                    setTab("setup");
+                    setDockVisible(true);
+                    setPendingScan(true);
+                  }}
+                >
+                  <QrCode size={21} />
+                </button>
+              </nav>
+            )}
+          </>
         )}
 
         <BottomSheet
@@ -284,13 +314,19 @@ export default function App({ initialSession }: { initialSession: Session | null
             roleMode={roleMode}
             themeMode={themeMode}
             onChangeThemeMode={handleSelectTheme}
+            userHomeView={userHomeView}
+            onChangeUserHomeView={handleSelectUserHomeView}
+            canSwitchOrg={canSwitchOrg}
+            onOpenOrgPicker={() => setOrgPickerOpen(true)}
             inSheet
             onChangeRoleMode={handleSelectRole}
             onSessionChange={(next) => {
               if (!next) {
                 clearMobileCache();
+                clearSleepSummaryCache();
                 setPendingScan(false);
                 setProfileOpen(false);
+                setOrgPickerOpen(false);
                 setAlertSheetOpen(false);
                 setJumpAlert(null);
               }
@@ -299,8 +335,21 @@ export default function App({ initialSession }: { initialSession: Session | null
           />
         </BottomSheet>
 
+        <OrgPickerSheet
+          open={orgPickerOpen}
+          onClose={() => setOrgPickerOpen(false)}
+          orgs={orgs}
+          loading={orgsLoading}
+          currentOrgId={cur.orgId}
+          isSimple={isSimple}
+          onSwitched={(next) => {
+            if (next) setCur(next);
+          }}
+        />
+
         <AlertSheet
           open={alertSheetOpen}
+          orgId={cur.orgId}
           variant={isSimple ? "timeline" : "center"}
           alerts={alerts}
           onClose={() => setAlertSheetOpen(false)}

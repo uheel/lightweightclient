@@ -394,6 +394,15 @@ function toRoom(cx, cy, x, y, installType, dir, rotationDeg) {
 | `GET /api/gait-assessment-record/web/member-pages?memberId&scaleId` | 评估记录：`id, totalScore, riskType, riskLevelName, assessmentTime, healthAdvice` |
 | `POST /api/gait-assessment-record/web/submit` | `{memberId, scaleId, answers[{questionIndex, optionIndex}]}`，返回评估结果 |
 | `GET /api/gait-assessment-record?id=` | 评估详情，多 `answers[{questionIndex, questionTitle, optionLabel, optionText, score}]`。**评估记录不能删**（`DELETE` 返回 405） |
+| `GET /api/gait-assessment-scale/pages?current=1&pageSize=100` | 机构可见评估量表列表（`id, scaleName, category, isEnabled, description, assessmentCount`） |
+| `GET /api/gait-assessment-record/pages?filter[scaleId]=` | 跨用户评估记录与机构级风险分布统计：`{items[], stats:{lowRiskCount, mediumRiskCount, highRiskCount, totalCount}}` |
+| `GET /api/v3/gait-analysis/fall-risk-breakdown?segmentId=` | 跌倒风险计算明细（点击报告页"跌倒风险评估"触发）：`{isValid, totalScore, riskType, riskLevelName, modelName, modelCode, missingFactors[], items[{factorKey, factorName, sourceType, unit, value, rawValue, referenceRange, maxScore, ruleScore, factorScore, matchedRuleText, isMissing}]}`，共 13 项因子 |
+| `GET /api/v3/gait-metric/trend-member`、`trend-summary`、`trend`、`bilateral-trend`、`trend-records` | 步态趋势分析（参数 `memberId, startAt, endAt`）：`trendType` 1 综合评分、2 步数、3 步频、4 步幅、5 步速(km/h)、6 步高、7 对称性；双脚 `bilateral-trend` 8 支撑相、9 摆动相、10 冲击力、11 推进力、12 步进角、13 摆动幅度、14 内外旋。`trend-records?pageIndex=1&pageSize=1000` 一次返回明细及全部左右脚指标 |
+| `POST /api/v3/ai/sse/reports/interpretation` | 步态趋势 AI 解读（SSE）：Body `{kind:"gaitTrend", memberId, startDate, endDate}`；重新生成时加请求头 `X-Bypass-Final-Response-Cache: true`。SSE 事件 `event: message / thinking / text.reset`，`data: {"content":"..."}` 或 `DONE` |
+| `GET /api/gait-data/pages?filter[deviceId]={segmentId}` | 单步步态明细（注意参数名是 `filter[deviceId]` 传 `segmentId`）：`stepId, role(0左1右), timestamp, strideLength(mm), strideTime(ms), stepHeight(cm), stepSpeed(mm/s), stepAngle, swingAmplitude, impactAccel, pushAccel, stancePhase, swingPhase, rotationAngle, liftTime/fallTime/launchTime/landTime` |
+| `GET /api/imu-data/pages?filter[datasetId]={segmentId}` | 原始 IMU 数据（参数名 `filter[datasetId]` 传 `segmentId`）：`deviceTime, timestamp(μs), role, rawAx/y/z, rawGx/y/z, ax/y/z, gx/y/z, qx/y/z/w, temperature` |
+| `GET /api/metric-segment/export-gait?segmentId=` | 平台导出的单条采集记录步态 Excel（xlsx Blob） |
+| `GET /api/device/sync-online-status?sn=` | 步态传感器页点击心跳图标手动同步在线状态 |
 
 - **报告的显示规则在前端**：偏高偏低按参考范围判断；左右对称性 = `100 - 2|左-右|/(左+右)×100`（取绝对值，限制在 0～100）；步幅身高比 = 步幅 / 身高，参考范围 = 步幅下限 / 身高上限 ～ 步幅上限 / 身高下限；综合评分 ≥80 正常。评分、风险、AI 建议由平台算。网页端的"下载报告"就是 `window.print()`；运维端不走打印窗口，`gait/pdf.ts` 把报告页截图生成图片式 PDF 直接下载（文字不能选中）
 - **`isOnline` 对步态传感器不可靠**：全平台显示在线的 62 台里，39 台最后活动超过 24 小时，23 台列表里没有活动时间（抽查的这 6 台 `activity-time` 也都是几天前）。网页端除了列表值只有 `onDeviceOnlineStatusChange` 推送，点心跳图标调 `/api/device/sync-online-status` 手动同步。运维端算在线要求最后活动在 30 分钟内

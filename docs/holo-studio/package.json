@@ -1,0 +1,11 @@
+{
+  "name": "gait-holo-3d-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node serve.mjs"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  }
+}

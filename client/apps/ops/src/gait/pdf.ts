@@ -24,7 +24,9 @@ export async function reportToPdf(el: HTMLElement, footer: string) {
     filter: (n) => !(n instanceof HTMLElement && n.dataset.pdfSkip !== undefined),
   });
 
-  const origin = el.getBoundingClientRect().top;
+  const rect = el.getBoundingClientRect();
+  const origin = rect.top;
+  const scale = rect.width > 0 ? PAGE_W / rect.width : 1;
   const blocks = [...el.querySelectorAll<HTMLElement>("[data-pdf-block]")].map((b) => {
     const r = b.getBoundingClientRect();
     return { top: r.top - origin, bottom: r.bottom - origin };
@@ -33,7 +35,7 @@ export async function reportToPdf(el: HTMLElement, footer: string) {
   let from = 0;
   const end = blocks[blocks.length - 1].bottom;
   while (from < end) {
-    const room = PAGE_H - FOOT_H - (slices.length ? TOP_MARGIN : 0);
+    const room = (PAGE_H - FOOT_H - (slices.length ? TOP_MARGIN : 0)) / scale;
     const fit = blocks.filter((b) => b.bottom - from <= room).pop();
     // 一块比一页还高时只能切开
     const to = fit && fit.bottom > from ? fit.bottom : from + room;
@@ -51,7 +53,7 @@ export async function reportToPdf(el: HTMLElement, footer: string) {
     g.fillStyle = "#fff";
     g.fillRect(0, 0, c.width, c.height);
     g.scale(RATIO, RATIO);
-    g.drawImage(full, 0, s.from * RATIO, full.width, (s.to - s.from) * RATIO, 0, i ? TOP_MARGIN : 0, PAGE_W, s.to - s.from);
+    g.drawImage(full, 0, s.from * RATIO, full.width, (s.to - s.from) * RATIO, 0, i ? TOP_MARGIN : 0, PAGE_W, (s.to - s.from) * scale);
 
     g.strokeStyle = "#E3E6EF";
     g.beginPath();

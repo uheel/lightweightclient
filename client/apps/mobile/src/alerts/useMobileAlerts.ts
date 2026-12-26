@@ -40,6 +40,7 @@ export function useMobileAlerts(
   const toastTimerRef = useRef<number | null>(null);
   const recentLoadedRef = useRef(false);
   const recentInflightRef = useRef<Promise<void> | null>(null);
+  const epochRef = useRef(0);
   const onFreshRef = useRef(onFreshAlert);
   onFreshRef.current = onFreshAlert;
 
@@ -54,8 +55,10 @@ export function useMobileAlerts(
   const loadRecent = useCallback(async () => {
     if (!enabled) return;
     if (recentInflightRef.current) return recentInflightRef.current;
+    const epoch = epochRef.current;
     const p = getRecentAlerts(20)
       .then((rList) => {
+        if (epochRef.current !== epoch) return;
         recentLoadedRef.current = true;
         setRecent(rList);
       })
@@ -63,7 +66,7 @@ export function useMobileAlerts(
         /* 静默保留现有历史列表 */
       })
       .finally(() => {
-        recentInflightRef.current = null;
+        if (recentInflightRef.current === p) recentInflightRef.current = null;
       });
     recentInflightRef.current = p;
     return p;
@@ -71,9 +74,11 @@ export function useMobileAlerts(
 
   const reload = useCallback(async (opts?: { includeRecent?: boolean }) => {
     if (!enabled) return;
+    const epoch = epochRef.current;
     setLoading(true);
     try {
       const pRes = await getPendingAlerts(30);
+      if (epochRef.current !== epoch) return;
       const ids = new Set(pRes.list.map((x) => x.id));
       if (knownRef.current) {
         const fresh = pRes.list.filter((x) => !knownRef.current!.has(x.id) && (x.createdAt || "") >= watermarkRef.current);
@@ -101,20 +106,24 @@ export function useMobileAlerts(
         void loadRecent();
       }
     } catch (e) {
+      if (epochRef.current !== epoch) return;
       setError(e instanceof Error ? e.message : "加载告警失败");
     } finally {
-      setLoading(false);
+      if (epochRef.current === epoch) setLoading(false);
     }
   }, [enabled, loadRecent]);
 
   useEffect(() => {
+    epochRef.current += 1;
     knownRef.current = null;
     watermarkRef.current = "";
     recentLoadedRef.current = false;
+    recentInflightRef.current = null;
     setPending([]);
     setPendingTotal(0);
     setRecent([]);
     setLoaded(false);
+    setLoading(false);
     setError("");
     dismissIncoming();
     if (!enabled || !orgId) return;

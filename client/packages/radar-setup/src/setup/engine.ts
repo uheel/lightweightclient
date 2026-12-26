@@ -1,17 +1,27 @@
 ﻿import { formatPlatformDateTime, parsePlatformTime, platformNow, realtime } from "@radar/core/runtime";
-import { setTtsVoiceMessage, TTS_PHONE, alertTypeOf } from "../api/alertType";
+import {
+  alertTypeOf,
+  ensureTtsVoiceMessage,
+  getAlertTypes,
+  resolveTtsAlertName,
+  TTS_PHONE,
+} from "../api/alertType";
 import {
   bindBedDevice,
   createRadar,
   getAllDeviceLogs,
+  getDeviceRawValue,
   getRadars,
   getStoredProperties,
   isResponseOk,
+  renameRadar,
   setRadarLocation,
   supportsCall,
+  supportsTts,
   writeDeviceProperties,
   type DeviceResponse,
   type Radar,
+  type StoredProperty,
 } from "../api/device";
 import {
   addRoomToMaster,
@@ -31,6 +41,7 @@ import {
   mergeDeviceScenes,
   readDeviceScenes,
   saveDeviceScenes,
+  type LayoutRange,
   type Scene,
 } from "../api/scene";
 import { createBed, createBuilding, createFloor, createRoom, getSpaces, setRoomSize } from "../api/space";
@@ -44,10 +55,12 @@ import { leaveDelayOk, maxMinutes, removeScenes, upsertScene } from "../scenes/p
 import {
   adaptSceneToDevice,
   checkRecipeCompatibility,
+  getRecipe,
   synthesizeRecipe,
   validateSceneContext,
 } from "../scenes/synthesizer";
 import { enforceFixedSupervision, type AlarmPresetItem, type ScenePresetKey } from "./presets";
+import { buildSensitivityProperties, type AlarmSensitivity } from "./sensitivity";
 
 /**
  * 一键自动配置执行引擎：
@@ -79,6 +92,10 @@ export interface AlarmSelection {
   timeRange?: string;
   /** 告警时联动呼叫管理主机/紧急号码 */
   callMaster?: boolean;
+  /** 跌倒/坐地告警灵敏度（写入设备属性 QL_radar_para_fall / QL_radar_para_sit / QL_falldown_config） */
+  sensitivity?: AlarmSensitivity;
+  /** 回读到的设备当前判定时间（秒），仅用于展示非标准自定义值的提示 */
+  deviceSeconds?: number;
 }
 
 export interface CallSetupConfig {
@@ -87,6 +104,66 @@ export interface CallSetupConfig {
   master?: MasterOption;
   /** 11 位手机号（mode = "phone" 或 "tts"） */
   phone?: string;
+  /**
+   * 可选自定义语音留言模板（mode = "tts" 且用户在界面主动修改时传入，支持 #AlertName# 与平台 TTS_VARIABLES）；
+   * 不传或为空时自动保留机构已有非空文案，仅在机构文案为空时按 DEFAULT_TTS_TEMPLATE 补齐。
+   */
+  ttsTemplate?: string;
+  /**
+   * 当 mode = "none" 且该设备此前开启过 TTS（用户从 TTS 切回暂不配置）时置 true，
+   * 使任务列表立即展示「关闭语音留言设置」并清空本机 tts-phone（saveOnly）。
+   */
+  disableTts?: boolean;
+}
+
+export interface TtsAlertTarget {
+  alertTypeId: string;
+  fallbackName?: string;
+}
+
+/** 汇总需要启用 TTS 语音留言的去重告警类型列表（兼容在线合成场景与离线配方/自定义场景） */
+export function collectTtsTargets(opts: {
+  scenes?: readonly Scene[];
+  alarms?: readonly AlarmSelection[];
+  deviceType?: number;
+  workingType?: number;
+  zones?: readonly LayoutRange[];
+  hasZones?: boolean;
+  customScenes?: readonly Scene[];
+}): TtsAlertTarget[] {
+  const byId = new Map<string, string | undefined>();
+  const add = (id?: string, name?: string) => {
+    if (!id) return;
+    if (!byId.has(id) || (!byId.get(id) && name)) byId.set(id, name);
+  };
+
+  for (const s of opts.scenes ?? []) {
+    if (s.isDisabled) continue;
+    add(alertTypeOf(s), s.sceneName);
+  }
+
+  for (const sel of opts.alarms ?? []) {
+    if (!sel.enabled) continue;
+    const recipeId = sel.item.recipeId || sel.item.label;
+    if (opts.deviceType !== undefined) {
+      const compat = checkRecipeCompatibility(recipeId, {
+        deviceType: opts.deviceType,
+        workingType: opts.hasZones ? opts.workingType : undefined,
+        zones: opts.hasZones ? (opts.zones as LayoutRange[] | undefined) : undefined,
+        areaMode: "auto",
+      });
+      if (!compat.ok) continue;
+    }
+    const recipe = getRecipe(recipeId);
+    add(recipe?.defaultAlertTypeId, sel.item.label || recipe?.name);
+  }
+
+  for (const custom of opts.customScenes ?? []) {
+    if (custom.isDisabled) continue;
+    add(alertTypeOf(custom), custom.sceneName);
+  }
+
+  return [...byId.entries()].map(([alertTypeId, fallbackName]) => ({ alertTypeId, fallbackName }));
 }
 
 export interface MemberSetupConfig {
@@ -244,8 +321,9 @@ async function sendPropsOnce(
   timeoutMs = 30_000,
 ): Promise<IssueOutcome> {
   const t0 = platformNow();
+  const propNames = props.map((p) => p.propertyName);
   const beforeStored = await getStoredProperties(sn).catch(() => ({} as Record<string, { deliveryAt?: string; deliveryStatus?: number }>));
-  const beforeAt = beforeStored.QL_radar_config?.deliveryAt ?? beforeStored.QL_radar_area?.deliveryAt;
+  const beforeAtByName = new Map(propNames.map((name) => [name, beforeStored[name]?.deliveryAt]));
 
   return new Promise<IssueOutcome>((resolve) => {
     let settled = false;
@@ -311,10 +389,12 @@ async function sendPropsOnce(
           if (tick % 2 === 0) {
             const st = await getStoredProperties(sn).catch(() => undefined);
             if (settled || !st) return;
-            const cfgSt = st.QL_radar_config ?? st.QL_radar_area;
-            if (cfgSt?.deliveryAt && cfgSt.deliveryAt !== beforeAt) {
-              if (cfgSt.deliveryStatus === 2) return done({ ok: true, seq });
-              if (cfgSt.deliveryStatus === 3) return done({ ok: false, seq, error: cfgSt.deliveryError || "平台标记下发失败" });
+            for (const name of propNames) {
+              const propSt = st[name];
+              if (propSt?.deliveryAt && propSt.deliveryAt !== beforeAtByName.get(name)) {
+                if (propSt.deliveryStatus === 2) return done({ ok: true, seq });
+                if (propSt.deliveryStatus === 3) return done({ ok: false, seq, error: propSt.deliveryError || "平台标记下发失败" });
+              }
             }
           }
         }, 2500);
@@ -456,7 +536,9 @@ export function initialTasks(input: SetupPlanInput): TaskState[] {
   }
   tasks.push({ key: "scenes", title: "自动启用告警场景", status: "pending" });
   if (input.call.mode !== "none") {
-    tasks.push({ key: "call", title: input.call.mode === "tts" ? "配置语音留言电话" : "配置紧急通话与 SIP 线路", status: "pending" });
+    tasks.push({ key: "call", title: input.call.mode === "tts" ? "配置语音留言电话与文案" : "配置紧急通话与 SIP 线路", status: "pending" });
+  } else if (input.call.disableTts) {
+    tasks.push({ key: "call", title: "关闭语音留言设置", status: "pending" });
   }
   if (input.member.enabled && input.member.realName.trim() && input.member.phoneNumber.trim()) {
     tasks.push({ key: "member", title: "长者建档并办理入住", status: "pending" });
@@ -605,6 +687,9 @@ export async function runAutoSetup(
       if (device?.roomId !== roomId) {
         await setRadarLocation(deviceId, { buildingId, floorId, roomId });
       }
+      if (device && deviceName && deviceName !== device.deviceName) {
+        await renameRadar(deviceId, deviceName, roomId).catch(() => {});
+      }
     }
     let bedNote = "";
     if (bedId && deviceId && input.preset === "bedroom") {
@@ -721,19 +806,36 @@ export async function runAutoSetup(
     }
   }
 
-  // 5. 自动合成并下发告警场景（不依赖平台模板）
+  // 5. 自动合成并下发告警场景（不依赖平台模板）+ 写入跌倒/坐地灵敏度属性
   const enabledAlarms = input.alarms.filter((a) => a.enabled);
   const disabledAlarms = input.removeDisabledAlarms ? input.alarms.filter((a) => !a.enabled) : [];
   const extraCustom = input.customScenes ?? [];
   const totalAlarms = enabledAlarms.length + extraCustom.length;
   const enabledScenesForTts: Scene[] = [];
+  let activeScenesAfterStep5: Scene[] = [];
+  let cachedStoredProps: Record<string, StoredProperty> | undefined;
+  const zonesForCompat: LayoutRange[] = normalizedQl
+    ? zonesOf(normalizedQl).map((z) => ({ index: z.index, type: z.type, text: z.text, spaceType: z.spaceType }))
+    : [];
+  const workingTypeForCompat = normalizedQl ? modeOf(normalizedQl) : undefined;
   if (!totalAlarms && !disabledAlarms.length) {
     update("scenes", { status: "skip", detail: "未选择需要启用的告警" });
   } else if (!input.online) {
+    const storedForSens = await getStoredProperties(sn).catch(() => ({}));
+    cachedStoredProps = storedForSens;
+    const sensPlan = buildSensitivityProperties({
+      deviceType: input.deviceType,
+      alarms: input.alarms,
+      stored: storedForSens,
+    });
+    if (sensPlan.properties.length > 0) {
+      await writeDeviceProperties(sn, sensPlan.properties, true).catch(() => {});
+    }
+    const sensNote = sensPlan.summary.length ? `（${sensPlan.summary.join("、")}已存平台记录）` : "";
     update("scenes", {
       status: "warn",
       detail: totalAlarms
-        ? `已选 ${totalAlarms} 项告警，设备当前离线无法下发，上线后可点重试或在「告警配置」启用`
+        ? `已选 ${totalAlarms} 项告警${sensNote}，设备当前离线无法下发，上线后可点重试或在「告警配置」启用`
         : "设备当前离线，无法同步移除已关闭的旧告警",
     });
   } else {
@@ -741,6 +843,39 @@ export async function runAutoSetup(
     try {
       // 刚下发完安装区域后给雷达固件短暂缓冲，避免 13 型立刻收到场景命令时正忙
       if (propsIssued) await sleep(1500);
+
+      // 若启用了跌倒/坐地灵敏度，先合并已有属性并下发判定时间（仅对当前模式兼容的规则下发，失败不阻断场景下发）
+      let sensOkNote = "";
+      let sensWarnNote = "";
+      const zones = normalizedQl ? zonesOf(normalizedQl) : [];
+      const workingType = workingTypeForCompat;
+      const compatAlarms = input.alarms.filter(
+        (a) =>
+          !a.enabled ||
+          checkRecipeCompatibility(a.item.recipeId || a.item.label, {
+            deviceType: input.deviceType,
+            workingType: hasZones ? workingType : undefined,
+            zones: hasZones ? zones : undefined,
+            areaMode: "auto",
+          }).ok,
+      );
+      const storedForSens = await getStoredProperties(sn).catch(() => ({}));
+      cachedStoredProps = storedForSens;
+      const sensPlan = buildSensitivityProperties({
+        deviceType: input.deviceType,
+        alarms: compatAlarms,
+        stored: storedForSens,
+      });
+      if (sensPlan.properties.length > 0) {
+        update("scenes", { status: "running", detail: `正在下发灵敏度参数（${sensPlan.summary.join("、")}）…` });
+        try {
+          await writePropsWithRetry(sn, sensPlan.properties, (msg) => update("scenes", { status: "running", detail: msg }));
+          sensOkNote = `；${sensPlan.summary.join("、")}`;
+          await sleep(500);
+        } catch (e) {
+          sensWarnNote = `；灵敏度参数下发未确认（${errText(e)}）`;
+        }
+      }
 
       const platformScenes = await getDeviceScenes(deviceId).catch(() => [] as Scene[]);
       // 已有设备且刚下发畅通时，快速尝试读回设备上已有场景合并（6 秒超时，避免无谓卡顿）
@@ -754,8 +889,6 @@ export async function runAutoSetup(
         list = list.filter((s) => s.conditionType !== "timeout" && s.conditionType !== "expression");
       }
 
-      const zones = normalizedQl ? zonesOf(normalizedQl) : [];
-      const workingType = normalizedQl ? modeOf(normalizedQl) : undefined;
       const callable = await supportsCall(input.deviceType).catch(() => false);
       const canDial = callable && (input.call.mode === "master" || input.call.mode === "phone");
 
@@ -844,6 +977,8 @@ export async function runAutoSetup(
         }
       }
 
+      activeScenesAfterStep5 = list.filter((s) => !s.isDisabled);
+
       if (!applied.length && !removedNames.length) {
         update("scenes", {
           status: disabledAlarms.length && !totalAlarms ? "skip" : "warn",
@@ -866,15 +1001,17 @@ export async function runAutoSetup(
         const skipNote = skipped.length ? `；已跳过：${skipped.join("、")}` : "";
         if (res.ok) {
           const prefix = applied.length ? `已启用并确认：${parts.join("、")}` : `已同步移除：${removedNames.join("、")}`;
+          const sensSuffix = `${sensOkNote}${sensWarnNote}`;
           update("scenes", {
-            status: "ok",
-            detail: applied.length ? `${prefix}${removeNote}${skipNote}` : `${prefix}${skipNote}`,
+            status: sensWarnNote ? "warn" : "ok",
+            detail: applied.length ? `${prefix}${sensSuffix}${removeNote}${skipNote}` : `${prefix}${sensSuffix}${skipNote}`,
           });
         } else {
           const prefix = applied.length ? `已下发（${parts.join("、")}）` : `已请求移除（${removedNames.join("、")}）`;
+          const sensSuffix = `${sensOkNote}${sensWarnNote}`;
           update("scenes", {
             status: "warn",
-            detail: `${prefix}，设备暂未确认：${res.error ?? "超时"}${applied.length ? removeNote : ""}${skipNote}`,
+            detail: `${prefix}，设备暂未确认：${res.error ?? "超时"}${sensSuffix}${applied.length ? removeNote : ""}${skipNote}`,
           });
         }
       }
@@ -883,19 +1020,75 @@ export async function runAutoSetup(
     }
   }
 
-  // 6. 紧急呼叫 / 13 型语音留言
+  // 6. 紧急呼叫 / Ultra 系列语音留言（开启自动补全平台格式文案，暂不配置时自动清空本机 tts-phone）
   if (input.call.mode !== "none") {
-    update("call", { status: "running", detail: input.call.mode === "tts" ? "正在保存语音留言电话…" : "正在配置云对讲 SIP 与紧急号码…" });
+    update("call", { status: "running", detail: input.call.mode === "tts" ? "正在保存语音留言电话与平台文案…" : "正在配置云对讲 SIP 与紧急号码…" });
     try {
       if (input.call.mode === "tts") {
         const phone = (input.call.phone ?? "").trim().replace(/[\s-]/g, "");
         if (!phone) throw new Error("未填写语音留言手机号");
         await writeDeviceProperties(sn, [{ propertyName: TTS_PHONE, value: phone }], true);
-        const typeIds = [...new Set(enabledScenesForTts.map((s) => alertTypeOf(s)).filter((x): x is string => !!x))];
-        for (const tid of typeIds) {
-          await setTtsVoiceMessage(tid, { orgId: input.orgId }, true).catch(() => {});
+
+        let fallbackScenes: Scene[] = [];
+        if (deviceId && (!input.online || (!enabledScenesForTts.length && !activeScenesAfterStep5.length))) {
+          fallbackScenes = await getDeviceScenes(deviceId).catch(() => [] as Scene[]);
         }
-        update("call", { status: "ok", detail: `已设置语音留言电话 ${phone}` });
+        const targets = input.online
+          ? collectTtsTargets({
+              scenes: [...enabledScenesForTts, ...activeScenesAfterStep5, ...fallbackScenes],
+            })
+          : collectTtsTargets({
+              scenes: fallbackScenes,
+              alarms: enabledAlarms,
+              deviceType: input.deviceType,
+              workingType: workingTypeForCompat,
+              zones: zonesForCompat,
+              hasZones,
+              customScenes: extraCustom,
+            });
+
+        if (!targets.length) {
+          update("call", { status: "ok", detail: `已保存语音留言电话 ${phone}（当前未启用告警规则，启用告警后自动关联平台留言）` });
+        } else {
+          const alertTypes = await getAlertTypes().catch(() => []);
+          let generatedCount = 0;
+          let customCount = 0;
+          let keptCount = 0;
+          const errors: string[] = [];
+
+          for (const target of targets) {
+            const alertName = resolveTtsAlertName(target.alertTypeId, alertTypes, target.fallbackName);
+            try {
+              const res = await ensureTtsVoiceMessage(target.alertTypeId, { orgId: input.orgId }, {
+                alertName,
+                customTemplate: input.call.ttsTemplate,
+              });
+              if (res.action === "enabled_with_generated") generatedCount++;
+              else if (res.action === "enabled_with_custom") customCount++;
+              else keptCount++;
+            } catch (e) {
+              errors.push(`${alertName}：${errText(e)}`);
+            }
+          }
+
+          const notes: string[] = [];
+          if (generatedCount > 0) notes.push(`自动补齐 ${generatedCount} 项平台留言文案`);
+          if (customCount > 0) notes.push(`更新 ${customCount} 项自定义留言文案`);
+          if (keptCount > 0) notes.push(`${keptCount} 项沿用机构已有文案`);
+
+          if (errors.length > 0) {
+            const okPart = notes.length ? `（${notes.join("，")}）` : "";
+            update("call", {
+              status: "warn",
+              detail: `已保存语音留言电话 ${phone}${okPart}；${errors.length} 项告警留言未更新：${errors[0]}`,
+            });
+          } else {
+            update("call", {
+              status: "ok",
+              detail: `已保存语音留言电话 ${phone}${notes.length ? `，${notes.join("，")}` : ""}`,
+            });
+          }
+        }
       } else {
         const curCall = await getRadarCallConfig(radarRef).catch(() => ({ call: {} as Record<string, unknown> }));
         const sipServer = (curCall.call?.talk_sip_server as string | undefined) ?? input.call.master?.sipServer;
@@ -951,6 +1144,46 @@ export async function runAutoSetup(
       }
     } catch (e) {
       update("call", { status: "error", detail: `通话配置失败：${errText(e)}` });
+    }
+  } else {
+    // 选「暂不配置」时：若本机此前配置过 tts-phone（或界面显式标记 disableTts），仅清空本机 tts-phone（saveOnly），不动机构级告警留言开关
+    const shouldCheckClear =
+      !!input.call.disableTts ||
+      (!!deviceId &&
+        !(await supportsCall(input.deviceType).catch(() => false)) &&
+        (await supportsTts(input.deviceType).catch(() => false)));
+    if (shouldCheckClear) {
+      let hasExistingPhone = !!input.call.disableTts;
+      if (!hasExistingPhone) {
+        const cachedVal = cachedStoredProps && TTS_PHONE in cachedStoredProps ? cachedStoredProps[TTS_PHONE]?.value : undefined;
+        if (typeof cachedVal === "string" || typeof cachedVal === "number") {
+          hasExistingPhone = String(cachedVal).trim().length > 0;
+        } else if (deviceId) {
+          const rawVal = await getDeviceRawValue(deviceId, TTS_PHONE).catch(() => undefined);
+          hasExistingPhone = (typeof rawVal === "string" || typeof rawVal === "number") && String(rawVal).trim().length > 0;
+        }
+      }
+      if (hasExistingPhone) {
+        if (!tasks.some((t) => t.key === "call")) {
+          const memberIdx = tasks.findIndex((t) => t.key === "member");
+          const callTask: TaskState = {
+            key: "call",
+            title: "关闭语音留言设置",
+            status: "running",
+            detail: "正在清空本机语音留言电话…",
+          };
+          tasks = memberIdx >= 0 ? [...tasks.slice(0, memberIdx), callTask, ...tasks.slice(memberIdx)] : [...tasks, callTask];
+          onTasks(tasks);
+        } else {
+          update("call", { status: "running", detail: "正在清空本机语音留言电话…" });
+        }
+        try {
+          await writeDeviceProperties(sn, [{ propertyName: TTS_PHONE, value: "" }], true);
+          update("call", { status: "ok", detail: "已清空本机语音留言电话（不影响机构级告警留言开关）" });
+        } catch (e) {
+          update("call", { status: "error", detail: `清空语音留言电话失败：${errText(e)}` });
+        }
+      }
     }
   }
 

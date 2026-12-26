@@ -7,6 +7,7 @@ export * from "./hooks/useLiveMap";
 export * from "./hooks/useLiveTargets";
 export * from "./hooks/useLiveAngle";
 export * from "./setup/presets";
+export * from "./setup/sensitivity";
 export * from "./setup/engine";
 export * from "./rooms/qinglan";
 export * from "./rooms/installArea";

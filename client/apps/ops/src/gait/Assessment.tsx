@@ -68,6 +68,7 @@ export function Assessment({ memberId, memberName }: { memberId: string; memberN
           <div className="muted small" style={{ marginBottom: 8 }}>
             {[scale?.scaleName, scale?.questionCount && `${scale.questionCount} 题`, scale?.description].filter(Boolean).join(" · ")}
           </div>
+          {records && records.length >= 2 && <AssessmentSparkline records={records} />}
           <Table<AssessRecord>
             size="small"
             rowKey={(r) => r.id ?? `${r.assessmentTime}-${r.totalScore}`}
@@ -202,6 +203,47 @@ function ResultSummary({ r }: { r: AssessRecord }) {
       <Tag color={r.riskType ? RISK_COLOR[r.riskType] : undefined}>{r.riskLevelName || "-"}</Tag>
       <span className="muted small">{r.assessmentTime}</span>
       {r.healthAdvice && <p>{r.healthAdvice}</p>}
+    </div>
+  );
+}
+
+const RISK_HEX: Record<number, string> = { 1: "#17794A", 2: "#D97706", 3: "#C93A3A" };
+
+/** 历次健康评估得分走势微图（纯 SVG，2 条及以上记录展示） */
+function AssessmentSparkline({ records }: { records: AssessRecord[] }) {
+  const ordered = [...records].reverse();
+  const scores = ordered.map((r) => r.totalScore ?? 0);
+  const max = Math.max(10, ...scores);
+  const min = Math.min(0, ...scores);
+  const span = max - min || 1;
+  const W = 420;
+  const H = 64;
+  const padX = 16;
+  const padY = 12;
+  const pts = ordered.map((r, i) => {
+    const x = ordered.length === 1 ? W / 2 : padX + (i / (ordered.length - 1)) * (W - padX * 2);
+    const y = padY + (1 - ((r.totalScore ?? 0) - min) / span) * (H - padY * 2);
+    return { x, y, r };
+  });
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  return (
+    <div className="gait-assess-trend">
+      <div className="gait-assess-trend-head">
+        <span className="muted small">历次评估得分走势（共 {ordered.length} 次）</span>
+        <span className="muted small">
+          {(ordered[0]?.assessmentTime ?? "").slice(0, 10)} → {(ordered[ordered.length - 1]?.assessmentTime ?? "").slice(0, 10)}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="gait-assess-svg" aria-label="历次评估得分走势">
+        <path d={d} fill="none" stroke="#3B4FD8" strokeWidth="1.8" strokeLinejoin="round" />
+        {pts.map((p, i) => (
+          <g key={p.r.id ?? i}>
+            <circle cx={p.x} cy={p.y} r={3.5} fill={p.r.riskType ? (RISK_HEX[p.r.riskType] ?? "#3B4FD8") : "#3B4FD8"} stroke="#fff" strokeWidth="1.2">
+              <title>{`${p.r.assessmentTime ?? ""}：${p.r.totalScore ?? 0} 分（${p.r.riskLevelName ?? "-"}）`}</title>
+            </circle>
+          </g>
+        ))}
+      </svg>
     </div>
   );
 }

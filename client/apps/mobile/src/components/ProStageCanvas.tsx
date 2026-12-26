@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, Maximize2, RefreshCw, Wifi } from "lucide-react";
+import { ChevronLeft, Maximize2, RefreshCw, Signal, Wifi } from "lucide-react";
 import { evaluate, GRADE_TEXT, signed } from "@radar/setup/devices/angle";
 import { useLiveAngle } from "@radar/setup/hooks/useLiveAngle";
+import type { RadarNetworkType } from "@radar/setup/qr";
 import {
   boundRect,
   containerRect,
@@ -23,6 +24,7 @@ export function ProStageCanvas({
   deviceType,
   deviceId,
   roomId,
+  networkType,
   online,
   skipOffline,
   roomWidthM,
@@ -40,6 +42,7 @@ export function ProStageCanvas({
   deviceType: number;
   deviceId?: string;
   roomId?: string;
+  networkType?: RadarNetworkType;
   online: boolean;
   skipOffline: boolean;
   roomWidthM: number;
@@ -134,7 +137,7 @@ export function ProStageCanvas({
           >
             <span className="m-stage-dot" />
             <span className="mono">{shortSn}</span>
-            <Wifi size={11} />
+            {networkType === "4g" ? <Signal size={11} /> : <Wifi size={11} />}
           </button>
         </div>
 
@@ -296,7 +299,7 @@ export function ProStageCanvas({
           </button>
         ) : (
           <span className="m-stage-meta" style={{ color: online ? "#34D399" : skipOffline ? "#94A3B8" : "#F59E0B" }}>
-            {online ? "设备在线" : skipOffline ? "离线预配" : "点状态配网"}
+            {online ? "设备在线" : skipOffline ? "离线预配" : networkType === "4g" ? "等待 4G 上线" : "点状态配网"}
           </span>
         )}
       </div>

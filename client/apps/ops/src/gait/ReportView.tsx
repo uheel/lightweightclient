@@ -1,11 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
-import { App, Button, Empty, Spin } from "antd";
-import { ArrowLeftOutlined, DownloadOutlined } from "@ant-design/icons";
+import { App, Button, Empty, Spin, Tooltip } from "antd";
+import {
+  ArrowLeftOutlined,
+  BarChartOutlined,
+  DownloadOutlined,
+  EyeOutlined,
+  LineChartOutlined,
+  PrinterOutlined,
+  QuestionCircleOutlined,
+  RightOutlined,
+  SwapOutlined,
+  SyncOutlined,
+} from "@ant-design/icons";
 import { parsePlatformTime, platformNow } from "@radar/core";
-import { getGaitReport, type GaitReport, type Range } from "../api/gait";
+import { getGaitReport, regenerateSegment, type GaitReport, type GaitSegment, type Range } from "../api/gait";
 import { saveBlob } from "../members/xlsx";
+import { PermButton } from "../workspace/Perm";
+import { FallRiskModal } from "./FallRiskModal";
 import { reportToPdf } from "./pdf";
-import { buildReport, LEVEL_TEXT, type AdviceBlock, type InlineText, type Metric, type Reading, type ReportModel } from "./reportModel";
+import { buildReport, LEVEL_TEXT, METRIC_HELP, type AdviceBlock, type InlineText, type Metric, type Reading, type ReportModel } from "./reportModel";
+import { StepDataModal } from "./StepDataModal";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** AI 建议是生成完才有的：生成中时隔一会儿重取一次报告 */
@@ -14,11 +28,38 @@ const AI_WAIT_MS = 120_000;
 const DISCLAIMER = "本报告仅供临床参考，不构成最终诊断依据";
 
 /** 步态报告：在采集记录模块里全屏打开（运维端不开子标签）。页面就是一张 A4 宽的纸，下载的 PDF 和看到的一样 */
-export function ReportView({ segmentId, reportNo, onBack }: { segmentId: string; reportNo?: string; onBack: () => void }) {
+export function ReportView({
+  segmentId,
+  reportNo,
+  memberId,
+  memberName,
+  prevSegment,
+  onBack,
+  onOpenTrend,
+  onOpenTrajectory,
+  onComparePrev,
+  onRegenerated,
+}: {
+  segmentId: string;
+  reportNo?: string;
+  memberId?: string;
+  memberName?: string;
+  /** 同用户上一次采集记录（用于一键横向对比） */
+  prevSegment?: GaitSegment;
+  onBack: () => void;
+  onOpenTrend?: (memberId: string, memberName?: string) => void;
+  onOpenTrajectory?: () => void;
+  onComparePrev?: (prev: GaitSegment) => void;
+  onRegenerated?: () => void;
+}) {
   const { message } = App.useApp();
   const [data, setData] = useState<GaitReport | null>();
   const [aiTimedOut, setAiTimedOut] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [regenBusy, setRegenBusy] = useState(false);
+  const [riskOpen, setRiskOpen] = useState(false);
+  const [stepModalOpen, setStepModalOpen] = useState(false);
+  const [flashMetric, setFlashMetric] = useState<string>();
   const paper = useRef<HTMLElement>(null);
 
   const load = useCallback(
@@ -36,6 +77,8 @@ export function ReportView({ segmentId, reportNo, onBack }: { segmentId: string;
   useEffect(() => {
     setData(undefined);
     setAiTimedOut(false);
+    setRiskOpen(false);
+    setStepModalOpen(false);
     load();
   }, [load]);
 
@@ -53,6 +96,30 @@ export function ReportView({ segmentId, reportNo, onBack }: { segmentId: string;
       window.clearInterval(poll);
     };
   }, [pending, deadline, load]);
+
+  function locateMetric(title: string) {
+    const target = paper.current?.querySelector<HTMLElement>(`[data-metric-title="${CSS.escape(title)}"]`);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFlashMetric(title);
+    window.setTimeout(() => setFlashMetric((cur) => (cur === title ? undefined : cur)), 1800);
+  }
+
+  async function regenerate() {
+    if (!memberId) return;
+    setRegenBusy(true);
+    try {
+      await regenerateSegment(memberId, segmentId);
+      message.success("报告已重新生成");
+      setAiTimedOut(false);
+      await load();
+      onRegenerated?.();
+    } catch (e) {
+      message.error(`重新生成失败：${errText(e)}`);
+    } finally {
+      setRegenBusy(false);
+    }
+  }
 
   async function download() {
     if (!model || !paper.current) return;
@@ -77,6 +144,32 @@ export function ReportView({ segmentId, reportNo, onBack }: { segmentId: string;
           返回
         </Button>
         <span style={{ flex: 1 }} />
+        {onOpenTrajectory && (
+          <Button icon={<EyeOutlined />} onClick={onOpenTrajectory}>
+            3D 轨迹回放
+          </Button>
+        )}
+        {memberId && onOpenTrend && (
+          <Button icon={<LineChartOutlined />} onClick={() => onOpenTrend(memberId, memberName ?? model?.patient.name)}>
+            步态趋势
+          </Button>
+        )}
+        <Button icon={<BarChartOutlined />} onClick={() => setStepModalOpen(true)}>
+          单步 / IMU 明细
+        </Button>
+        {prevSegment && onComparePrev && (
+          <Button icon={<SwapOutlined />} onClick={() => onComparePrev(prevSegment)}>
+            与上次对比
+          </Button>
+        )}
+        {memberId && (
+          <PermButton perm="GAIT_COLLECTION_RECORD:update" icon={<SyncOutlined />} loading={regenBusy} onClick={regenerate}>
+            重新生成
+          </PermButton>
+        )}
+        <Button icon={<PrinterOutlined />} disabled={!model} onClick={() => window.print()} title="系统打印或另存为可选中文字的矢量 PDF">
+          打印
+        </Button>
         <Button type="primary" icon={<DownloadOutlined />} disabled={!model} loading={saving} onClick={download}>
           下载 PDF
         </Button>
@@ -87,14 +180,34 @@ export function ReportView({ segmentId, reportNo, onBack }: { segmentId: string;
         ) : !model ? (
           <Empty style={{ marginTop: 120 }} description="这条记录没有报告数据" />
         ) : (
-          <ReportPaper paperRef={paper} m={model} />
+          <ReportPaper
+            paperRef={paper}
+            m={model}
+            flashMetric={flashMetric}
+            onLocateMetric={locateMetric}
+            onOpenRisk={() => setRiskOpen(true)}
+          />
         )}
       </div>
+      <FallRiskModal segmentId={segmentId} open={riskOpen} onClose={() => setRiskOpen(false)} />
+      <StepDataModal segmentId={segmentId} title={reportNo ?? model?.patient.reportNo} open={stepModalOpen} onClose={() => setStepModalOpen(false)} />
     </div>
   );
 }
 
-function ReportPaper({ m, paperRef }: { m: ReportModel; paperRef: Ref<HTMLElement> }) {
+function ReportPaper({
+  m,
+  paperRef,
+  flashMetric,
+  onLocateMetric,
+  onOpenRisk,
+}: {
+  m: ReportModel;
+  paperRef: Ref<HTMLElement>;
+  flashMetric?: string;
+  onLocateMetric: (title: string) => void;
+  onOpenRisk: () => void;
+}) {
   const p = m.patient;
   return (
     <article className="gr-paper" ref={paperRef}>
@@ -129,20 +242,31 @@ function ReportPaper({ m, paperRef }: { m: ReportModel; paperRef: Ref<HTMLElemen
           </strong>
           <span className="gr-cell-note">{LEVEL_TEXT[m.score.level]}，参考 ≥80 分</span>
         </div>
-        <div className="gr-verdict-cell">
-          <span className="gr-cell-label">跌倒风险</span>
+        <div className="gr-verdict-cell gr-verdict-clickable" role="button" tabIndex={0} onClick={onOpenRisk} onKeyDown={(e) => e.key === "Enter" && onOpenRisk()}>
+          <span className="gr-cell-label">
+            跌倒风险
+            <span className="gr-detail-link" data-pdf-skip>
+              明细 <RightOutlined />
+            </span>
+          </span>
           <strong className={`gr-big risk-${m.risk.level}`}>{m.risk.text}</strong>
-          <span className="gr-cell-note">{m.risk.score != null ? `风险分 ${m.risk.score}` : "没有风险分"}</span>
+          <span className="gr-cell-note">{m.risk.score != null ? `风险分 ${m.risk.score}` : "点击查看风险构成"}</span>
         </div>
         <div className="gr-verdict-cell wide">
           <span className="gr-cell-label">超出参考范围的指标</span>
           {m.attention.length ? (
             <div className="gr-attention">
               {m.attention.map((a) => (
-                <span key={a.title} className={a.high ? "high" : "low"}>
+                <button
+                  key={a.title}
+                  type="button"
+                  className={a.high ? "high" : "low"}
+                  onClick={() => onLocateMetric(a.title)}
+                  title="点击定位到下方详细指标"
+                >
                   {a.title}
                   {a.low && a.high ? " ↕" : a.high ? " ↑" : " ↓"}
-                </span>
+                </button>
               ))}
             </div>
           ) : (
@@ -179,7 +303,7 @@ function ReportPaper({ m, paperRef }: { m: ReportModel; paperRef: Ref<HTMLElemen
             <span>参考范围</span>
           </div>
           {g.metrics.map((x) => (
-            <MetricRow key={x.title} x={x} />
+            <MetricRow key={x.title} x={x} highlight={flashMetric === x.title} />
           ))}
         </section>
       ))}
@@ -216,10 +340,18 @@ function Advice({ b }: { b: AdviceBlock }) {
   return b.kind === "ol" ? <ol start={b.start}>{items}</ol> : <ul>{items}</ul>;
 }
 
-function MetricRow({ x }: { x: Metric }) {
+function MetricRow({ x, highlight }: { x: Metric; highlight?: boolean }) {
+  const help = METRIC_HELP[x.title];
   return (
-    <div className="gr-row">
-      <span className="gr-name">{x.title}</span>
+    <div className={`gr-row${highlight ? " gr-row-flash" : ""}`} data-metric-title={x.title}>
+      <span className="gr-name">
+        {x.title}
+        {help && (
+          <Tooltip title={help}>
+            <QuestionCircleOutlined className="gr-help-ico" data-pdf-skip />
+          </Tooltip>
+        )}
+      </span>
       {x.value ? (
         <span className="gr-span2">
           <Value r={x.value} />

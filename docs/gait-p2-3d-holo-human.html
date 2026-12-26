@@ -1,0 +1,1154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>步态分析 P2 · 3D 真实全息人影原型（WebGL Fresnel + 三角网全息体）</title>
+<style>
+:root {
+  --bg: #030912;
+  --panel: rgba(7, 20, 36, 0.78);
+  --border: rgba(86, 204, 255, 0.28);
+  --cyan: #5ce1ff;
+  --cyan-hi: #b8f3ff;
+  --blue: #2d8cff;
+  --violet: #a78bfa;
+  --warn: #fbbf24;
+  --err: #fb7185;
+  --ink: #e2f5ff;
+  --muted: #7aa6c4;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: radial-gradient(circle at 50% 48%, #0a1f33 0%, #040d18 58%, #02060c 100%);
+  color: var(--ink); font: 12.5px/1.45 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  user-select: none;
+}
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+
+#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#gl:active { cursor: grabbing; }
+#hud2d { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+
+.glass {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45), inset 0 0 18px rgba(92, 225, 255, 0.06);
+  border-radius: 10px;
+}
+
+/* 顶部主控条 */
+.topbar {
+  position: fixed; left: 14px; right: 14px; top: 12px; z-index: 20;
+  padding: 8px 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 13.5px; letter-spacing: 0.04em; color: var(--cyan-hi); }
+.brand-ico {
+  width: 24px; height: 24px; border-radius: 6px;
+  border: 1px solid var(--cyan); background: rgba(92, 225, 255, 0.14);
+  display: grid; place-items: center; font-size: 11px; color: var(--cyan-hi);
+  box-shadow: 0 0 12px rgba(92, 225, 255, 0.4);
+}
+.sep { width: 1px; height: 18px; background: var(--border); }
+.btn {
+  border: 1px solid var(--border); background: rgba(92, 225, 255, 0.06);
+  padding: 4px 10px; border-radius: 6px; font-size: 12px;
+  display: inline-flex; align-items: center; gap: 5px; transition: all .15s;
+}
+.btn:hover { border-color: var(--cyan); color: var(--cyan-hi); background: rgba(92, 225, 255, 0.14); }
+.btn.on { background: rgba(45, 140, 255, 0.34); border-color: var(--cyan); color: #fff; box-shadow: 0 0 12px rgba(92,225,255,0.28); }
+.btn.primary { background: linear-gradient(135deg, #0ea5e9, #3b82f6); border-color: #7dd3fc; color: #fff; font-weight: 600; }
+.sel {
+  border: 1px solid var(--border); background: #071728; padding: 4px 9px; border-radius: 6px; font-size: 12px; outline: none;
+}
+
+/* 底部播放舱 */
+.dock {
+  position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 20;
+  width: min(920px, calc(100vw - 28px));
+  padding: 8px 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.dock input[type="range"] { flex: 1; min-width: 150px; accent-color: var(--cyan); }
+.phase-pill {
+  padding: 2px 9px; border-radius: 99px; font-size: 11px; font-weight: 600;
+  border: 1px solid var(--border); background: rgba(92, 225, 255, 0.1); color: var(--cyan-hi);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 右侧图层开关抽屉 */
+.drawer {
+  position: fixed; right: 14px; top: 64px; width: 310px; max-height: calc(100vh - 148px); z-index: 25;
+  display: flex; flex-direction: column; overflow: hidden;
+  transition: transform .22s, opacity .22s;
+}
+.drawer.closed { transform: translateX(340px); opacity: 0; pointer-events: none; }
+.drawer-head {
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; font-weight: 600; color: var(--cyan-hi);
+}
+.drawer-body { overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.sec-title { font-size: 11px; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; margin: 2px 0 4px; }
+.sw-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border-radius: 7px; background: rgba(92,225,255,0.045); cursor: pointer;
+}
+.sw-row:hover { background: rgba(92,225,255,0.11); }
+.sw-row b { display: block; font-size: 12px; font-weight: 500; }
+.sw-row small { font-size: 10.5px; color: var(--muted); }
+.switch { position: relative; width: 34px; height: 18px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.knob { position: absolute; inset: 0; border-radius: 99px; background: rgba(122,166,196,0.28); transition: .18s; }
+.knob::before { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: .18s; }
+.switch input:checked + .knob { background: #0ea5e9; box-shadow: 0 0 8px rgba(92,225,255,0.55); }
+.switch input:checked + .knob::before { transform: translateX(16px); }
+
+/* 底部操作提示 */
+.tip-corner {
+  position: fixed; left: 16px; bottom: 72px; z-index: 10;
+  font-size: 11px; color: var(--muted); pointer-events: none;
+}
+</style>
+</head>
+<body>
+
+<canvas id="gl"></canvas>
+<canvas id="hud2d"></canvas>
+
+<header class="glass topbar">
+  <div class="brand">
+    <span class="brand-ico">◈</span>
+    <span>HOLO-GAIT 3D · 真实全息人影原型</span>
+  </div>
+  <span class="sep"></span>
+
+  <select id="stageMode" class="sel" title="切换展示场景">
+    <option value="pedestal">场景：全息投影展台（原地步态演示）</option>
+    <option value="runway">场景：3D 步态走廊（行进轨迹 + 足印）</option>
+    <option value="scan">场景：静态全息体态扫描（360° 审视）</option>
+  </select>
+
+  <select id="caseSel" class="sel" title="切换步态病例">
+    <option value="risk">病例：张某 · 低速短步（中风险 62分）</option>
+    <option value="healthy">病例：李某 · 健康步态（优质 94分）</option>
+    <option value="hemi">病例：陈某 · 偏瘫不对称（高风险 54分）</option>
+  </select>
+
+  <span style="flex:1"></span>
+  <button class="btn on" id="btnOrbit">⟳ 环绕巡航</button>
+  <button class="btn" id="btnCamFront">正面</button>
+  <button class="btn" id="btnCamSide">侧视</button>
+  <button class="btn" id="btnCamIso">电影斜角</button>
+  <button class="btn" id="btnSnap">📷 截屏</button>
+  <button class="btn primary" id="btnDrawer">⚙ 全息图层开关</button>
+</header>
+
+<div class="tip-corner">左键拖拽 360° 旋转 · 滚轮缩放 · 空格播放/暂停 · H 纯享模式</div>
+
+<footer class="glass dock" id="dockBar">
+  <button class="btn primary" id="btnPlay" style="min-width:86px;justify-content:center">⏸ 暂停</button>
+  <input type="range" id="timeSlider" min="0" max="1000" value="0">
+  <span class="phase-pill" id="phaseBadge">步态周期 0% · 双脚支撑</span>
+  <select id="speedSel" class="sel">
+    <option value="0.25">0.25x 慢镜</option>
+    <option value="0.5">0.5x</option>
+    <option value="1" selected>1.0x 正常</option>
+    <option value="1.6">1.6x</option>
+  </select>
+</footer>
+
+<aside class="glass drawer closed" id="drawer">
+  <div class="drawer-head">
+    <span>⚙ 全息视觉与数据开关</span>
+    <button class="btn" id="btnCloseDrawer" style="padding:2px 8px">✕</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<script>
+// =========================================================================
+// 1. WebGL 1 上下文初始化 + 4 套自定义全息 GLSL 着色器（纯离线，零 CDN）
+// =========================================================================
+const glCanvas = document.getElementById('gl');
+const hudCanvas = document.getElementById('hud2d');
+const hudCtx = hudCanvas.getContext('2d');
+const gl = glCanvas.getContext('webgl', { antialias: true, alpha: true, preserveDrawingBuffer: true });
+
+if (!gl) {
+  document.body.innerHTML = '<div style="padding:48px;color:#fff;font-size:16px">当前浏览器未启用 WebGL，无法渲染 GPU 全息着色器。</div>';
+  throw new Error('WebGL unavailable');
+}
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function makeProg(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+// 着色器 A：Fresnel 体积全息皮肤（边缘强冰蓝辉光 + 内部半透明 + 水平全息扫描纹）
+const PROG_FRESNEL = makeProg(`
+  attribute vec3 aPos;
+  attribute vec3 aNorm;
+  uniform mat4 uVP;
+  uniform vec3 uCamPos;
+  varying vec3 vWorld;
+  varying vec3 vNorm;
+  varying vec3 vView;
+  void main() {
+    vWorld = aPos;
+    vNorm = normalize(aNorm);
+    vView = normalize(uCamPos - aPos);
+    gl_Position = uVP * vec4(aPos, 1.0);
+  }
+`, `
+  precision mediump float;
+  uniform float uTime;
+  uniform float uScanY;
+  uniform float uScanOn;
+  uniform vec3 uColorInner;
+  uniform vec3 uColorRim;
+  uniform float uAlpha;
+  varying vec3 vWorld;
+  varying vec3 vNorm;
+  varying vec3 vView;
+  void main() {
+    float ndv = abs(dot(normalize(vNorm), normalize(vView)));
+    float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.15);
+    float fineScan = 0.86 + 0.14 * sin(vWorld.y * 1.9 - uTime * 5.0);
+    float beam = uScanOn * exp(-pow((vWorld.y - uScanY) * 0.16, 2.0));
+    vec3 col = mix(uColorInner, uColorRim, fresnel) * fineScan + vec3(0.55, 0.92, 1.0) * beam * 0.75;
+    float a = (0.09 + fresnel * 0.68 + beam * 0.35) * uAlpha;
+    gl_FragColor = vec4(col, clamp(a, 0.0, 0.95));
+  }
+`);
+
+// 着色器 B：发光三角网线框 / 轨道环 / 力学矢量（支持高度衰减与扫描高亮）
+const PROG_LINE = makeProg(`
+  attribute vec3 aPos;
+  attribute vec4 aCol;
+  uniform mat4 uVP;
+  varying vec4 vCol;
+  varying vec3 vWorld;
+  void main() {
+    vCol = aCol;
+    vWorld = aPos;
+    gl_Position = uVP * vec4(aPos, 1.0);
+  }
+`, `
+  precision mediump float;
+  uniform float uScanY;
+  uniform float uScanOn;
+  varying vec4 vCol;
+  varying vec3 vWorld;
+  void main() {
+    float beam = uScanOn * exp(-pow((vWorld.y - uScanY) * 0.15, 2.0));
+    vec3 c = vCol.rgb + vec3(0.5, 0.85, 1.0) * beam * 0.65;
+    gl_FragColor = vec4(c, clamp(vCol.a + beam * 0.35, 0.0, 1.0));
+  }
+`);
+
+// 着色器 C：发光全息星尘节点 & 上升粒子（圆形柔和辉光点精灵）
+const PROG_POINT = makeProg(`
+  attribute vec3 aPos;
+  attribute vec4 aCol;
+  attribute float aSize;
+  uniform mat4 uVP;
+  uniform float uDpr;
+  varying vec4 vCol;
+  void main() {
+    vCol = aCol;
+    vec4 clip = uVP * vec4(aPos, 1.0);
+    gl_Position = clip;
+    gl_PointSize = clamp((aSize * 260.0 / max(40.0, clip.w)) * uDpr, 1.5, 18.0);
+  }
+`, `
+  precision mediump float;
+  varying vec4 vCol;
+  void main() {
+    vec2 uv = gl_PointCoord - vec2(0.5);
+    float d = length(uv) * 2.0;
+    if (d > 1.0) discard;
+    float glow = pow(1.0 - d, 2.0);
+    gl_FragColor = vec4(vCol.rgb, vCol.a * glow);
+  }
+`);
+
+// 着色器 D：透明体积光锥与科幻投影底座
+const PROG_SOLID = makeProg(`
+  attribute vec3 aPos;
+  attribute vec4 aCol;
+  uniform mat4 uVP;
+  varying vec4 vCol;
+  void main() {
+    vCol = aCol;
+    gl_Position = uVP * vec4(aPos, 1.0);
+  }
+`, `
+  precision mediump float;
+  varying vec4 vCol;
+  void main() { gl_FragColor = vCol; }
+`);
+
+// 复用的动态 VBO
+const bufMeshPos = gl.createBuffer();
+const bufMeshNorm = gl.createBuffer();
+const bufMeshIdx = gl.createBuffer();
+const bufLinePos = gl.createBuffer();
+const bufLineCol = gl.createBuffer();
+const bufPtPos = gl.createBuffer();
+const bufPtCol = gl.createBuffer();
+const bufPtSize = gl.createBuffer();
+const bufSolPos = gl.createBuffer();
+const bufSolCol = gl.createBuffer();
+
+// =========================================================================
+// 2. 3D 矩阵工具 & 轨道相机
+// =========================================================================
+function mat4Persp(fovRad, aspect, near, far) {
+  const f = 1 / Math.tan(fovRad / 2), nf = 1 / (near - far);
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, 2 * far * near * nf, 0
+  ]);
+}
+function mat4LookAt(eye, target, up) {
+  let zx = eye[0]-target[0], zy = eye[1]-target[1], zz = eye[2]-target[2];
+  let l = Math.hypot(zx, zy, zz) || 1; zx/=l; zy/=l; zz/=l;
+  let xx = up[1]*zz - up[2]*zy, xy = up[2]*zx - up[0]*zz, xz = up[0]*zy - up[1]*zx;
+  l = Math.hypot(xx, xy, xz) || 1; xx/=l; xy/=l; xz/=l;
+  const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx*eye[0]+xy*eye[1]+xz*eye[2]),
+    -(yx*eye[0]+yy*eye[1]+yz*eye[2]),
+    -(zx*eye[0]+zy*eye[1]+zz*eye[2]),
+    1
+  ]);
+}
+function mat4Mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
+    }
+  }
+  return o;
+}
+function project2D(p, vp, w, h) {
+  const x = vp[0]*p[0] + vp[4]*p[1] + vp[8]*p[2] + vp[12];
+  const y = vp[1]*p[0] + vp[5]*p[1] + vp[9]*p[2] + vp[13];
+  const z = vp[2]*p[0] + vp[6]*p[1] + vp[10]*p[2] + vp[14];
+  const cw = vp[3]*p[0] + vp[7]*p[1] + vp[11]*p[2] + vp[15];
+  if (cw <= 0.1) return null;
+  return { x: (x / cw * 0.5 + 0.5) * w, y: (0.5 - y / cw * 0.5) * h, z: z / cw };
+}
+
+// =========================================================================
+// 3. 病例参数 & 开关状态
+// =========================================================================
+const CASES = {
+  risk:    { name: '张某', score: 62, risk: '中风险', sym: 78.6, strideL: 78, strideR: 66, hL: 5.0, hR: 2.4, angL: -2, angR: 13, impL: 960, impR: 1240, pushL: 130, pushR: 64, freq: 86, speed: 0.58, armRScale: 0.78, sway: 2.8 },
+  healthy: { name: '李某', score: 94, risk: '低风险', sym: 96.2, strideL: 118, strideR: 116, hL: 6.5, hR: 6.4, angL: 4, angR: 5, impL: 910, impR: 930, pushL: 165, pushR: 162, freq: 112, speed: 1.38, armRScale: 1.0, sway: 1.5 },
+  hemi:    { name: '陈某', score: 54, risk: '高风险', sym: 66.4, strideL: 74, strideR: 48, hL: 5.2, hR: 1.8, angL: 2, angR: 18, impL: 1180, impR: 740, pushL: 142, pushR: 42, freq: 74, speed: 0.44, armRScale: 0.22, sway: 5.2 }
+};
+
+const TOGGLES = [
+  { key: 'fresnel',   group: '全息人影渲染', name: 'Fresnel 体积辉光皮肤',  desc: '边缘强冰蓝发光 + 内部通透' },
+  { key: 'wire',      group: '全息人影渲染', name: '三角网线框 (Plexus)',    desc: '高密度人体三角网格结构' },
+  { key: 'nodes',     group: '全息人影渲染', name: '网格星尘高亮节点',       desc: '人体关键拓扑交点微光' },
+  { key: 'scanBeam',  group: '全息人影渲染', name: '全息上下扫描光束',       desc: '周期性激光截面扫描高亮' },
+  { key: 'pedestal',  group: '场景与光效',   name: '科幻投影底座与体积光锥', desc: '金属发光底座 + 向上投影光柱' },
+  { key: 'rings',     group: '场景与光效',   name: '多层环绕全息轨道环',     desc: '胸/腰/踝三层旋转刻度轨道' },
+  { key: 'particles', group: '场景与光效',   name: '上升全息能量微粒',       desc: '环绕人体缓慢漂浮的光点尘埃' },
+  { key: 'callouts',  group: '数据与标注',   name: '3D 牵引线科幻仪表卡',    desc: '锚定头/胸/髋/膝/踝 6 组悬浮数据' },
+  { key: 'gaitTrack', group: '数据与标注',   name: '足部摆动弧与力学矢量',   desc: '抬脚轨迹弧 + 冲击/推进 3D 矢量' }
+];
+
+const state = {
+  stageMode: 'pedestal',
+  caseKey: 'risk',
+  playing: true,
+  autoOrbit: true,
+  cleanMode: false,
+  phase: 0, // 0..1 连续步态周期（或累计相位）
+  speed: 1.0,
+  toggles: { fresnel: true, wire: true, nodes: true, scanBeam: true, pedestal: true, rings: true, particles: true, callouts: true, gaitTrack: true }
+};
+
+const cam = { yaw: 0.36, pitch: 0.14, dist: 315, targetY: 94 };
+
+// 预生成 220 个上升全息粒子
+const PARTICLES = Array.from({ length: 220 }, () => ({
+  angle: Math.random() * Math.PI * 2,
+  radius: 18 + Math.random() * 68,
+  y: Math.random() * 205,
+  vy: 8 + Math.random() * 18,
+  size: 1.4 + Math.random() * 2.8,
+  alpha: 0.25 + Math.random() * 0.65
+}));
+
+// =========================================================================
+// 4. 高精解剖级 3D 人体曲面网格生成器（含 2-Bone IK 双腿 & 自然摆臂）
+// =========================================================================
+function solveIK(root, end, l1, l2, bendDir) {
+  const dx = end[0]-root[0], dy = end[1]-root[1], dz = end[2]-root[2];
+  const d = Math.max(6, Math.min(l1+l2-0.4, Math.hypot(dx,dy,dz)));
+  const ux = dx/d, uy = dy/d, uz = dz/d;
+  const a = (l1*l1 - l2*l2 + d*d) / (2*d);
+  const h = Math.sqrt(Math.max(0, l1*l1 - a*a));
+  const dot = bendDir[0]*ux + bendDir[1]*uy + bendDir[2]*uz;
+  let bx = bendDir[0]-dot*ux, by = bendDir[1]-dot*uy, bz = bendDir[2]-dot*uz;
+  const bl = Math.hypot(bx,by,bz) || 1; bx/=bl; by/=bl; bz/=bl;
+  return [root[0]+ux*a+bx*h, root[1]+uy*a+by*h, root[2]+uz*a+bz*h];
+}
+
+/** 构造动态解剖人体：输出三角面顶点/法线/索引 + 三角线框顶点 + 节点 + 关键关节锚点 */
+function buildAnatomicalHuman(phase, c, runwayZ, isStatic) {
+  const pos = [];
+  const norm = [];
+  const idx = [];
+  const wirePos = [];
+  const wireCol = [];
+  const nodePos = [];
+  const nodeCol = [];
+  const nodeSize = [];
+
+  const tau = phase * Math.PI * 2;
+  const walkAmp = isStatic ? 0 : 1;
+
+  // 计算左右足实时位置（相对于身体中心 Z = runwayZ）
+  const footMotion = (isLeft) => {
+    if (isStatic) {
+      return {
+        x: isLeft ? -11.5 : 11.5,
+        y: 0,
+        z: runwayZ + (isLeft ? 2 : -1),
+        pitch: 0,
+        yaw: ((isLeft ? c.angL : c.angR) * Math.PI) / 180,
+        swing: false,
+        lift: 0
+      };
+    }
+    const ph = (phase + (isLeft ? 0 : 0.5)) % 1; // 0..0.42 摆动，0.42..1 支撑
+    const halfStride = ((isLeft ? c.strideL : c.strideR) * 0.34);
+    const maxLift = (isLeft ? c.hL : c.hR) * 2.4;
+    let zOff, yLift, pitch, swing;
+    if (ph < 0.42) {
+      const u = ph / 0.42;
+      const ease = u * u * (3 - 2 * u);
+      zOff = -halfStride + 2 * halfStride * ease;
+      yLift = Math.sin(u * Math.PI) * maxLift;
+      pitch = Math.sin(u * Math.PI * 2) * 0.24;
+      swing = true;
+    } else {
+      const u = (ph - 0.42) / 0.58;
+      zOff = halfStride - 2 * halfStride * u;
+      yLift = 0;
+      pitch = (1 - u) * 0.08 - u * 0.14;
+      swing = false;
+    }
+    return {
+      x: (isLeft ? -10.8 : 10.8) + (isLeft ? 0 : (c.sway - 1.5) * 0.6),
+      y: yLift,
+      z: runwayZ + zOff,
+      pitch,
+      yaw: ((isLeft ? c.angL : c.angR) * Math.PI) / 180,
+      swing,
+      lift: yLift / 2.4
+    };
+  };
+
+  const fL = footMotion(true);
+  const fR = footMotion(false);
+  const strideDelta = fL.z - fR.z;
+
+  // 骨盆与脊柱自然起伏与扭转
+  const bob = isStatic ? 0 : Math.cos(tau * 2) * 2.4;
+  const swayX = isStatic ? 0 : Math.sin(tau) * c.sway;
+  const pelYaw = isStatic ? 0 : Math.max(-0.18, Math.min(0.18, strideDelta * 0.0038));
+  const chestYaw = -pelYaw * 0.9;
+  const pelY = 92 + bob;
+
+  const pel = [swayX, pelY, runwayZ];
+  const hipL = [pel[0] - 9.8 * Math.cos(pelYaw), pelY - 3, pel[2] + 9.8 * Math.sin(pelYaw)];
+  const hipR = [pel[0] + 9.8 * Math.cos(pelYaw), pelY - 3, pel[2] - 9.8 * Math.sin(pelYaw)];
+  const ankL = [fL.x, fL.y + 8.5, fL.z - 2.5];
+  const ankR = [fR.x, fR.y + 8.5, fR.z - 2.5];
+  const knL = solveIK(hipL, ankL, 43.5, 42.5, [0, 0.08, 1]);
+  const knR = solveIK(hipR, ankR, 43.5, 42.5, [0, 0.08, 1]);
+
+  const chest = [pel[0] * 0.75, pelY + 39, runwayZ + 1.5];
+  const neckTop = [pel[0] * 0.65, pelY + 56, runwayZ + 1.5];
+  const headTop = [pel[0] * 0.65, pelY + 80, runwayZ + 1.8];
+  const shL = [chest[0] - 20.5 * Math.cos(chestYaw), pelY + 46, chest[2] + 20.5 * Math.sin(chestYaw)];
+  const shR = [chest[0] + 20.5 * Math.cos(chestYaw), pelY + 46, chest[2] - 20.5 * Math.sin(chestYaw)];
+
+  // 对侧自然摆臂
+  const swL = isStatic ? 0.06 : Math.max(-0.52, Math.min(0.52, -strideDelta * 0.0095 * walkAmp));
+  const swR = isStatic ? 0.06 : Math.max(-0.52, Math.min(0.52,  strideDelta * 0.0095 * walkAmp * c.armRScale));
+  const mkArm = (sh, side, sw) => {
+    const out = side * (isStatic ? 5.2 : 3.4);
+    const elb = [sh[0] + out, sh[1] - Math.cos(sw) * 28.5, sh[2] + Math.sin(sw) * 28.5];
+    const fSw = isStatic ? 0.12 : sw + (sw > 0 ? 0.42 : 0.16);
+    const wrist = [elb[0] + side * (isStatic ? 3.2 : 1.4), elb[1] - Math.cos(fSw) * 25.5, elb[2] + Math.sin(fSw) * 25.5];
+    const hand = [wrist[0] + side * 0.8, wrist[1] - Math.cos(fSw + 0.1) * 11, wrist[2] + Math.sin(fSw + 0.1) * 11];
+    return { elb, wrist, hand };
+  };
+  const armL = mkArm(shL, -1, swL);
+  const armR = mkArm(shR,  1, swR);
+
+  // 辅助函数：将一组切片环缝合成平滑三角网（带法线 + 三角斜线框 + 节点微光）
+  function addLoft(rings, tintRGB = [0.38, 0.86, 1.0], wireAlpha = 0.28, nodeStride = 2) {
+    const baseV = pos.length / 3;
+    const segs = rings[0].length;
+    const rows = rings.length;
+
+    // 写入顶点并估算平滑向外法线
+    for (let r = 0; r < rows; r++) {
+      const ring = rings[r];
+      // 计算该圈几何中心
+      let cx = 0, cy = 0, cz = 0;
+      for (let i = 0; i < segs; i++) { cx += ring[i][0]; cy += ring[i][1]; cz += ring[i][2]; }
+      cx /= segs; cy /= segs; cz /= segs;
+      for (let i = 0; i < segs; i++) {
+        const p = ring[i];
+        pos.push(p[0], p[1], p[2]);
+        let nx = p[0] - cx, ny = (r === 0 ? -2.2 : r === rows - 1 ? 2.2 : 0), nz = p[2] - cz;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        norm.push(nx / nl, ny / nl, nz / nl);
+        if ((r + i) % nodeStride === 0) {
+          nodePos.push(p[0], p[1], p[2]);
+          nodeCol.push(0.75, 0.96, 1.0, 0.72);
+          nodeSize.push(1.6 + ((r * 7 + i * 3) % 3) * 0.45);
+        }
+      }
+    }
+
+    // 缝合三角形并同时生成三角网线框（含斜向对角线，还原参考图三角网质感！）
+    const pushEdge = (a, b, aMult = 1) => {
+      wirePos.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+      wireCol.push(tintRGB[0], tintRGB[1], tintRGB[2], wireAlpha * aMult, tintRGB[0], tintRGB[1], tintRGB[2], wireAlpha * aMult);
+    };
+    for (let r = 0; r < rows - 1; r++) {
+      for (let i = 0; i < segs; i++) {
+        const ni = (i + 1) % segs;
+        const v00 = baseV + r * segs + i;
+        const v01 = baseV + r * segs + ni;
+        const v10 = baseV + (r + 1) * segs + i;
+        const v11 = baseV + (r + 1) * segs + ni;
+        idx.push(v00, v01, v11, v00, v11, v10);
+
+        const p00 = rings[r][i], p01 = rings[r][ni], p10 = rings[r+1][i], p11 = rings[r+1][ni];
+        pushEdge(p00, p01, 0.95);
+        pushEdge(p00, p10, 0.85);
+        // 交错对角三角边（Plexus 质感核心）
+        if ((r + i) % 2 === 0) pushEdge(p00, p11, 0.65);
+        else pushEdge(p01, p10, 0.65);
+      }
+    }
+  }
+
+  // ---- A. 躯干 + 颈部 + 解剖雕塑头部（连续 22 层轮廓）----
+  function torsoRing(yOff, rx, rzFront, rzBack, zShift, yaw, segs = 18, chestSculpt = 0, faceSculpt = 0) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const out = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const ca = Math.cos(a), sa = Math.sin(a); // sa>0 前胸/面部，sa<0 背部/后脑
+      let rX = rx;
+      let rZ = sa >= 0 ? rzFront : rzBack;
+      // 胸肌双峰与脊柱微凹雕塑
+      if (chestSculpt > 0) {
+        if (sa > 0.2) rZ += chestSculpt * Math.sin(Math.abs(ca) * Math.PI) * sa;
+        if (sa < -0.5) rZ -= chestSculpt * 0.45 * Math.pow(-sa, 2) * (1 - Math.abs(ca));
+      }
+      // 面部鼻梁/颧骨微雕塑
+      if (faceSculpt > 0 && sa > 0.65) {
+        rZ += faceSculpt * Math.pow(sa, 6) * Math.max(0, 1 - Math.abs(ca) * 3.2);
+      }
+      const lx = ca * rX, lz = sa * rZ + zShift;
+      out.push([pel[0] * (1 - yOff / 90 * 0.35) + lx * cy + lz * sy, pelY + yOff, runwayZ - lx * sy + lz * cy]);
+    }
+    return out;
+  }
+
+  const bodyProfile = [
+    [-11,  6.5,  6.0,  6.8,  0.0, pelYaw,      0, 0],
+    [-6,  15.6,  9.8, 11.4, -0.4, pelYaw,      0, 0], // 臀胯
+    [ 0,  16.6, 10.6, 11.8, -0.2, pelYaw,      0, 0], // 骨盆
+    [ 8,  15.2, 10.2, 10.4,  0.4, pelYaw*0.6,  0, 0], // 下腹
+    [16,  13.8,  9.6,  9.2,  0.8, 0,           0, 0], // 细腰
+    [24,  15.6, 10.8, 10.0,  1.2, chestYaw*0.4,0.8, 0], // 肋廓
+    [32,  17.8, 12.2, 10.8,  1.6, chestYaw*0.7,1.8, 0], // 胸肌下缘
+    [39,  19.8, 12.6, 11.2,  1.5, chestYaw,    1.9, 0], // 胸阔
+    [45,  21.4, 10.8, 10.4,  1.2, chestYaw,    0.8, 0], // 宽肩
+    [49,  14.2,  8.2,  8.4,  1.0, chestYaw*0.6,0, 0], // 斜方肌
+    [53,   6.3,  6.2,  6.4,  1.2, chestYaw*0.3,0, 0], // 颈根
+    [59,   5.6,  5.8,  6.0,  1.4, 0,           0, 0], // 颈部
+    [62,   6.4,  8.4,  6.8,  2.0, 0,           0, 0.8], // 下颌
+    [67,   8.0,  9.8,  8.8,  2.2, 0,           0, 1.8], // 嘴/颧
+    [71,   8.4,  9.8,  9.5,  1.9, 0,           0, 2.2], // 鼻梁/眉弓
+    [76,   8.3,  9.2,  9.4,  1.5, 0,           0, 0.4], // 额头
+    [80,   6.2,  7.0,  7.2,  1.2, 0,           0, 0],   // 颅顶弧
+    [82.5, 1.6,  1.8,  1.8,  1.0, 0,           0, 0]    // 头顶收口
+  ];
+  addLoft(bodyProfile.map(p => torsoRing(p[0], p[1], p[2], p[3], p[4], p[5], 18, p[6], p[7])), [0.36, 0.88, 1.0], 0.30, 2);
+
+  // ---- B. 沿骨骼链生成肌肉曲线四肢 ----
+  function addLimbChain(points, radii, segs, tint) {
+    const rings = [];
+    for (let k = 0; k < points.length; k++) {
+      const p = points[k];
+      const prev = points[Math.max(0, k - 1)];
+      const next = points[Math.min(points.length - 1, k + 1)];
+      let tx = next[0]-prev[0], ty = next[1]-prev[1], tz = next[2]-prev[2];
+      const tl = Math.hypot(tx, ty, tz) || 1; tx/=tl; ty/=tl; tz/=tl;
+      const ref = Math.abs(tz) < 0.85 ? [0, 0, 1] : [1, 0, 0];
+      let ux = ty*ref[2]-tz*ref[1], uy = tz*ref[0]-tx*ref[2], uz = tx*ref[1]-ty*ref[0];
+      const ul = Math.hypot(ux, uy, uz) || 1; ux/=ul; uy/=ul; uz/=ul;
+      const vx = ty*uz-tz*uy, vy = tz*ux-tx*uz, vz = tx*uy-ty*ux;
+      const [rx, rz] = radii[k];
+      const ring = [];
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const ca = Math.cos(a) * rx, sa = Math.sin(a) * rz;
+        ring.push([p[0] + ux*ca + vx*sa, p[1] + uy*ca + vy*sa, p[2] + uz*ca + vz*sa]);
+      }
+      rings.push(ring);
+    }
+    addLoft(rings, tint, 0.30, 2);
+  }
+
+  const lerp3 = (a, b, t) => [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t];
+
+  // 左/右腿（带大腿股四头肌、膝关节收窄、小腿腓肠肌曲线、踝关节 + 足部轮廓）
+  function buildLeg(hip, kn, ank, foot, tint) {
+    const toe = [
+      foot.x + Math.sin(foot.yaw) * 17,
+      foot.y + 2.2 - Math.sin(foot.pitch) * 8,
+      foot.z + Math.cos(foot.yaw) * 17
+    ];
+    const pts = [
+      [hip[0], hip[1] + 4, hip[2]],
+      lerp3(hip, kn, 0.25),
+      lerp3(hip, kn, 0.58),
+      lerp3(hip, kn, 0.88),
+      kn,
+      lerp3(kn, ank, 0.30),
+      lerp3(kn, ank, 0.65),
+      ank,
+      [foot.x, foot.y + 3.2, foot.z + 2],
+      lerp3([foot.x, foot.y + 2.6, foot.z + 2], toe, 0.6),
+      toe
+    ];
+    const rads = [
+      [9.4, 9.8], [8.8, 9.2], [7.5, 7.8], [5.9, 6.2],
+      [5.4, 5.8], [6.1, 6.6], [4.7, 5.0], [3.7, 4.1],
+      [4.6, 5.2], [4.5, 3.0], [2.4, 1.5]
+    ];
+    addLimbChain(pts, rads, 12, tint);
+  }
+  buildLeg(hipL, knL, ankL, fL, [0.32, 0.88, 1.0]);
+  buildLeg(hipR, knR, ankR, fR, [0.55, 0.78, 1.0]);
+
+  // 左/右臂（三角肌 → 二头肌 → 肘 → 前臂 → 手掌）
+  function buildArm(sh, arm, tint) {
+    const pts = [
+      sh,
+      lerp3(sh, arm.elb, 0.32),
+      lerp3(sh, arm.elb, 0.72),
+      arm.elb,
+      lerp3(arm.elb, arm.wrist, 0.36),
+      lerp3(arm.elb, arm.wrist, 0.78),
+      arm.wrist,
+      lerp3(arm.wrist, arm.hand, 0.55),
+      arm.hand
+    ];
+    const rads = [
+      [5.8, 5.8], [5.0, 5.1], [4.3, 4.4], [3.8, 3.9],
+      [4.1, 4.2], [3.2, 3.3], [2.7, 2.5], [3.6, 1.8], [1.8, 1.0]
+    ];
+    addLimbChain(pts, rads, 10, tint);
+  }
+  buildArm(shL, armL, [0.36, 0.88, 1.0]);
+  buildArm(shR, armR, [0.36, 0.88, 1.0]);
+
+  return {
+    pos: new Float32Array(pos),
+    norm: new Float32Array(norm),
+    idx: new Uint16Array(idx),
+    wirePos, wireCol, nodePos, nodeCol, nodeSize,
+    anchors: { head: headTop, chest, shL, shR, pel, hipL, hipR, knL, knR, ankL, ankR, fL, fR }
+  };
+}
+
+// =========================================================================
+// 5. 底座、体积光锥、轨道环与 3D 牵引线仪表卡渲染
+// =========================================================================
+function pushRingLines(arrP, arrC, cx, cy, cz, r, segs, rgba, tickEvery = 0, tickLen = 4, rot = 0) {
+  for (let i = 0; i < segs; i++) {
+    const a1 = rot + (i / segs) * Math.PI * 2;
+    const a2 = rot + ((i + 1) / segs) * Math.PI * 2;
+    arrP.push(cx + Math.cos(a1)*r, cy, cz + Math.sin(a1)*r, cx + Math.cos(a2)*r, cy, cz + Math.sin(a2)*r);
+    arrC.push(...rgba, ...rgba);
+    if (tickEvery && i % tickEvery === 0) {
+      arrP.push(cx + Math.cos(a1)*r, cy, cz + Math.sin(a1)*r, cx + Math.cos(a1)*(r + tickLen), cy, cz + Math.sin(a1)*(r + tickLen));
+      arrC.push(rgba[0], rgba[1], rgba[2], Math.min(1, rgba[3] * 1.4), rgba[0], rgba[1], rgba[2], Math.min(1, rgba[3] * 1.4));
+    }
+  }
+}
+
+function buildPedestalAndCone(solP, solC, lineP, lineC, cx, cz, timeSec) {
+  // 金属环形底座（厚 9cm，外径 66cm）
+  const segs = 36, rOut = 66, rIn = 46, hTop = 0, hBot = -8;
+  for (let i = 0; i < segs; i++) {
+    const a1 = (i / segs) * Math.PI * 2, a2 = ((i + 1) / segs) * Math.PI * 2;
+    const c1 = Math.cos(a1), s1 = Math.sin(a1), c2 = Math.cos(a2), s2 = Math.sin(a2);
+    // 顶部暗金属环面
+    const isLug = i % 6 === 0 || i % 6 === 1;
+    const rimCol = isLug ? [0.16, 0.24, 0.34, 0.96] : [0.08, 0.13, 0.20, 0.94];
+    solP.push(
+      cx+c1*rIn, hTop, cz+s1*rIn, cx+c1*rOut, hTop, cz+s1*rOut, cx+c2*rOut, hTop, cz+s2*rOut,
+      cx+c1*rIn, hTop, cz+s1*rIn, cx+c2*rOut, hTop, cz+s2*rOut, cx+c2*rIn, hTop, cz+s2*rIn
+    );
+    for (let k = 0; k < 6; k++) solC.push(...rimCol);
+    // 外侧面
+    const sideCol = isLug ? [0.12, 0.19, 0.27, 0.96] : [0.05, 0.09, 0.14, 0.96];
+    solP.push(
+      cx+c1*rOut, hTop, cz+s1*rOut, cx+c1*rOut, hBot, cz+s1*rOut, cx+c2*rOut, hBot, cz+s2*rOut,
+      cx+c1*rOut, hTop, cz+s1*rOut, cx+c2*rOut, hBot, cz+s2*rOut, cx+c2*rOut, hTop, cz+s2*rOut
+    );
+    for (let k = 0; k < 6; k++) solC.push(...sideCol);
+    // 发光中心核盘
+    solP.push(cx, hTop + 0.4, cz, cx+c1*rIn, hTop + 0.4, cz+s1*rIn, cx+c2*rIn, hTop + 0.4, cz+s2*rIn);
+    solC.push(0.75, 0.98, 1.0, 0.92, 0.16, 0.70, 0.95, 0.35, 0.16, 0.70, 0.95, 0.35);
+    // 向上柔和体积光锥
+    const rTopCone = 92, yCone = 190;
+    solP.push(
+      cx+c1*rIn, 0.5, cz+s1*rIn, cx+c2*rIn, 0.5, cz+s2*rIn, cx+c2*rTopCone, yCone, cz+s2*rTopCone,
+      cx+c1*rIn, 0.5, cz+s1*rIn, cx+c2*rTopCone, yCone, cz+s2*rTopCone, cx+c1*rTopCone, yCone, cz+s1*rTopCone
+    );
+    solC.push(
+      0.28, 0.85, 1.0, 0.14, 0.28, 0.85, 1.0, 0.14, 0.28, 0.85, 1.0, 0.0,
+      0.28, 0.85, 1.0, 0.14, 0.28, 0.85, 1.0, 0.0,  0.28, 0.85, 1.0, 0.0
+    );
+  }
+  pushRingLines(lineP, lineC, cx, 0.8, cz, 45, 48, [0.55, 0.94, 1.0, 0.85], 4, 3, timeSec * 0.25);
+  pushRingLines(lineP, lineC, cx, 0.8, cz, 56, 48, [0.30, 0.78, 1.0, 0.55], 6, 5, -timeSec * 0.15);
+  pushRingLines(lineP, lineC, cx, 0.8, cz, 67, 48, [0.35, 0.85, 1.0, 0.40], 0, 0, 0);
+  pushRingLines(lineP, lineC, cx, 0.5, cz, 128, 64, [0.22, 0.62, 0.90, 0.22], 0, 0, 0);
+}
+
+// 2D Canvas 绘制：从 3D 关节引出的科幻悬浮微型仪表卡（精准还原参考图）
+function drawAnatomicalCallouts(anchors, vp, w, h, c, timeSec) {
+  hudCtx.clearRect(0, 0, w, h);
+  if (!state.toggles.callouts || state.cleanMode) return;
+
+  const cards = [
+    {
+      anchor: anchors.shL, side: -1, dx: -150, dy: -46, title: 'NEURO · 步态综合评分',
+      val: `${c.score} 分`, sub: c.risk, kind: 'ring', pct: c.score / 100,
+      col: c.score >= 85 ? '#34d399' : c.score >= 60 ? '#5ce1ff' : '#fb7185'
+    },
+    {
+      anchor: anchors.shR, side: 1, dx: 150, dy: -48, title: 'SYMMETRY · 左右对称性',
+      val: `${c.sym}%`, sub: `步频 ${c.freq} 步/分`, kind: 'ring', pct: c.sym / 100,
+      col: c.sym >= 90 ? '#34d399' : '#5ce1ff'
+    },
+    {
+      anchor: anchors.hipL, side: -1, dx: -175, dy: -8, title: 'STRIDE · 双足步幅对比',
+      val: `L ${c.strideL} / R ${c.strideR} cm`, sub: `步速 ${c.speed} m/s`, kind: 'bars',
+      bars: [c.strideL / 140, c.strideR / 140, c.hL / 8, c.hR / 8, c.pushL / 180], col: '#5ce1ff'
+    },
+    {
+      anchor: anchors.knR, side: 1, dx: 168, dy: 4, title: 'CLEARANCE · 实时步高波形',
+      val: `左 ${c.hL} / 右 ${c.hR} cm`, sub: c.hR < 3 ? '⚠ 右足抬脚偏低' : '离地高度良好', kind: 'wave',
+      col: c.hR < 3 ? '#fbbf24' : '#5ce1ff'
+    },
+    {
+      anchor: anchors.ankL, side: -1, dx: -158, dy: 42, title: 'PROPULSION · 足底推进力',
+      val: `L ${c.pushL} / R ${c.pushR} N`, sub: '足尖蹬离动能', kind: 'bars',
+      bars: [0.42, 0.68, c.pushL / 180, c.pushR / 180, 0.55], col: '#38bdf8'
+    },
+    {
+      anchor: anchors.ankR, side: 1, dx: 158, dy: 42, title: 'IMPACT · 足跟着地冲击',
+      val: `L ${c.impL} / R ${c.impR} N`, sub: `步进角 R ${c.angR}°`, kind: 'wave',
+      col: c.impR > 1180 ? '#fb7185' : '#5ce1ff'
+    }
+  ];
+
+  hudCtx.save();
+  for (const item of cards) {
+    const p = project2D(item.anchor, vp, w, h);
+    if (!p) continue;
+    const cw = 156, ch = 56;
+    const elbowX = p.x + item.side * 42;
+    const elbowY = p.y + item.dy * 0.65;
+    const bx = Math.max(14, Math.min(w - cw - 14, p.x + item.dx - (item.side < 0 ? cw : 0)));
+    const by = Math.max(72, Math.min(h - ch - 84, p.y + item.dy - ch * 0.5));
+    const attachX = item.side < 0 ? bx + cw : bx;
+    const attachY = by + ch * 0.5;
+
+    // 发光锚点 + 折线牵引线
+    hudCtx.beginPath();
+    hudCtx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
+    hudCtx.fillStyle = '#ffffff';
+    hudCtx.shadowColor = item.col; hudCtx.shadowBlur = 10;
+    hudCtx.fill();
+    hudCtx.shadowBlur = 0;
+
+    hudCtx.beginPath();
+    hudCtx.moveTo(p.x, p.y);
+    hudCtx.lineTo(elbowX, elbowY);
+    hudCtx.lineTo(attachX, attachY);
+    hudCtx.strokeStyle = 'rgba(120, 224, 255, 0.62)';
+    hudCtx.lineWidth = 1.1;
+    hudCtx.stroke();
+
+    // 科幻悬浮半透明卡片
+    hudCtx.fillStyle = 'rgba(6, 22, 40, 0.72)';
+    hudCtx.strokeStyle = item.col;
+    hudCtx.lineWidth = 1;
+    hudCtx.beginPath();
+    hudCtx.roundRect(bx, by, cw, ch, 6);
+    hudCtx.fill();
+    hudCtx.globalAlpha = 0.55; hudCtx.stroke(); hudCtx.globalAlpha = 1;
+
+    // 角落高光饰条
+    hudCtx.fillStyle = item.col;
+    hudCtx.fillRect(bx, by + 6, 2.5, ch - 12);
+
+    // 文本与迷你图表
+    hudCtx.fillStyle = '#82c5e6';
+    hudCtx.font = '600 9.5px "Segoe UI","Microsoft YaHei UI",sans-serif';
+    hudCtx.fillText(item.title, bx + 9, by + 13);
+
+    hudCtx.fillStyle = '#eefaff';
+    hudCtx.font = '700 12.5px "Segoe UI","Microsoft YaHei UI",sans-serif';
+    hudCtx.fillText(item.val, bx + 9, by + 31);
+
+    hudCtx.fillStyle = item.col;
+    hudCtx.font = '10px "Segoe UI","Microsoft YaHei UI",sans-serif';
+    hudCtx.fillText(item.sub, bx + 9, by + 46);
+
+    // 右侧微型可视化（环形表 / 波形 / 柱谱）
+    if (item.kind === 'ring') {
+      const rx = bx + cw - 24, ry = by + 32, rr = 14;
+      hudCtx.beginPath(); hudCtx.arc(rx, ry, rr, 0, Math.PI * 2);
+      hudCtx.strokeStyle = 'rgba(92,225,255,0.2)'; hudCtx.lineWidth = 3; hudCtx.stroke();
+      hudCtx.beginPath(); hudCtx.arc(rx, ry, rr, -Math.PI/2, -Math.PI/2 + Math.PI * 2 * item.pct);
+      hudCtx.strokeStyle = item.col; hudCtx.lineWidth = 3; hudCtx.stroke();
+    } else if (item.kind === 'wave') {
+      hudCtx.beginPath();
+      for (let x = 0; x <= 44; x += 2) {
+        const wy = by + 40 - Math.pow(Math.abs(Math.sin(x * 0.22 + timeSec * 4)), 1.6) * 18;
+        x === 0 ? hudCtx.moveTo(bx + cw - 50 + x, wy) : hudCtx.lineTo(bx + cw - 50 + x, wy);
+      }
+      hudCtx.strokeStyle = item.col; hudCtx.lineWidth = 1.4; hudCtx.stroke();
+    } else if (item.kind === 'bars') {
+      item.bars.forEach((v, idx) => {
+        const bh = Math.max(3, Math.min(22, v * 22));
+        hudCtx.fillStyle = idx % 2 === 0 ? '#5ce1ff' : '#a78bfa';
+        hudCtx.fillRect(bx + cw - 48 + idx * 8, by + 46 - bh, 5, bh);
+      });
+    }
+  }
+  hudCtx.restore();
+}
+
+// =========================================================================
+// 6. WebGL 绘制管线辅助
+// =========================================================================
+function drawBuffers(human, lineP, lineC, ptP, ptC, ptS, solP, solC, vp, eye, timeSec, scanY) {
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.BLEND);
+
+  // Pass 1: 底部科幻金属底座与体积光锥（不透明底座先写深度，光锥加色混合）
+  if (solP.length) {
+    gl.useProgram(PROG_SOLID);
+    gl.uniformMatrix4fv(gl.getUniformLocation(PROG_SOLID, 'uVP'), false, vp);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    bindAttrib(PROG_SOLID, 'aPos', bufSolPos, new Float32Array(solP), 3);
+    bindAttrib(PROG_SOLID, 'aCol', bufSolCol, new Float32Array(solC), 4);
+    gl.drawArrays(gl.TRIANGLES, 0, solP.length / 3);
+    gl.depthMask(true);
+  }
+
+  // Pass 2: Fresnel 体积全息人影（核心视觉：加色边缘辉光）
+  if (state.toggles.fresnel) {
+    gl.useProgram(PROG_FRESNEL);
+    gl.uniformMatrix4fv(gl.getUniformLocation(PROG_FRESNEL, 'uVP'), false, vp);
+    gl.uniform3fv(gl.getUniformLocation(PROG_FRESNEL, 'uCamPos'), eye);
+    gl.uniform1f(gl.getUniformLocation(PROG_FRESNEL, 'uTime'), timeSec);
+    gl.uniform1f(gl.getUniformLocation(PROG_FRESNEL, 'uScanY'), scanY);
+    gl.uniform1f(gl.getUniformLocation(PROG_FRESNEL, 'uScanOn'), state.toggles.scanBeam ? 1 : 0);
+    gl.uniform3fv(gl.getUniformLocation(PROG_FRESNEL, 'uColorInner'), [0.06, 0.36, 0.62]);
+    gl.uniform3fv(gl.getUniformLocation(PROG_FRESNEL, 'uColorRim'), [0.48, 0.92, 1.0]);
+    gl.uniform1f(gl.getUniformLocation(PROG_FRESNEL, 'uAlpha'), 0.92);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    bindAttrib(PROG_FRESNEL, 'aPos', bufMeshPos, human.pos, 3);
+    bindAttrib(PROG_FRESNEL, 'aNorm', bufMeshNorm, human.norm, 3);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bufMeshIdx);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, human.idx, gl.DYNAMIC_DRAW);
+    gl.drawElements(gl.TRIANGLES, human.idx.length, gl.UNSIGNED_SHORT, 0);
+  }
+
+  // Pass 3: 发光三角网线框 + 轨道环 + 轨迹弧 + 力学矢量
+  if (lineP.length) {
+    gl.useProgram(PROG_LINE);
+    gl.uniformMatrix4fv(gl.getUniformLocation(PROG_LINE, 'uVP'), false, vp);
+    gl.uniform1f(gl.getUniformLocation(PROG_LINE, 'uScanY'), scanY);
+    gl.uniform1f(gl.getUniformLocation(PROG_LINE, 'uScanOn'), state.toggles.scanBeam ? 1 : 0);
+    gl.depthMask(false);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    bindAttrib(PROG_LINE, 'aPos', bufLinePos, new Float32Array(lineP), 3);
+    bindAttrib(PROG_LINE, 'aCol', bufLineCol, new Float32Array(lineC), 4);
+    gl.drawArrays(gl.LINES, 0, lineP.length / 3);
+  }
+
+  // Pass 4: 星尘节点 + 上升全息微粒
+  if (ptP.length) {
+    gl.useProgram(PROG_POINT);
+    gl.uniformMatrix4fv(gl.getUniformLocation(PROG_POINT, 'uVP'), false, vp);
+    gl.uniform1f(gl.getUniformLocation(PROG_POINT, 'uDpr'), window.devicePixelRatio || 1);
+    gl.depthMask(false);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    bindAttrib(PROG_POINT, 'aPos', bufPtPos, new Float32Array(ptP), 3);
+    bindAttrib(PROG_POINT, 'aCol', bufPtCol, new Float32Array(ptC), 4);
+    bindAttrib(PROG_POINT, 'aSize', bufPtSize, new Float32Array(ptS), 1);
+    gl.drawArrays(gl.POINTS, 0, ptP.length / 3);
+  }
+  gl.depthMask(true);
+}
+
+function bindAttrib(prog, name, buf, arr, size) {
+  const loc = gl.getAttribLocation(prog, name);
+  if (loc < 0) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+}
+
+// =========================================================================
+// 7. 主循环：组合场景 + 渲染 WebGL + 渲染 2D 科幻仪表卡
+// =========================================================================
+let lastMs = 0, totalTimeSec = 0;
+
+function frame(ms) {
+  const dt = lastMs ? Math.min(0.05, (ms - lastMs) / 1000) : 0.016;
+  lastMs = ms;
+  totalTimeSec += dt;
+
+  const c = CASES[state.caseKey];
+  if (state.playing && state.stageMode !== 'scan') {
+    state.phase = (state.phase + dt * 0.72 * state.speed) % 1;
+  }
+  if (state.autoOrbit && !drag) cam.yaw += dt * 0.24;
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = window.innerWidth, h = window.innerHeight;
+  if (glCanvas.width !== Math.round(w * dpr) || glCanvas.height !== Math.round(h * dpr)) {
+    glCanvas.width = Math.round(w * dpr); glCanvas.height = Math.round(h * dpr);
+    hudCanvas.width = Math.round(w * dpr); hudCanvas.height = Math.round(h * dpr);
+    hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+  }
+
+  const isRunway = state.stageMode === 'runway';
+  const isStatic = state.stageMode === 'scan';
+  const runwayZ = isRunway ? (state.phase - 0.5) * 260 : 0;
+
+  // 1) 构建解剖全息人体
+  const human = buildAnatomicalHuman(state.phase, c, runwayZ, isStatic);
+  const lineP = state.toggles.wire ? human.wirePos.slice() : [];
+  const lineC = state.toggles.wire ? human.wireCol.slice() : [];
+  const ptP = state.toggles.nodes ? human.nodePos.slice() : [];
+  const ptC = state.toggles.nodes ? human.nodeCol.slice() : [];
+  const ptS = state.toggles.nodes ? human.nodeSize.slice() : [];
+  const solP = [], solC = [];
+
+  // 2) 底座、光锥或走廊地板网格
+  if (state.toggles.pedestal) {
+    buildPedestalAndCone(solP, solC, lineP, lineC, 0, runwayZ, totalTimeSec);
+  }
+  if (isRunway) {
+    for (let z = -190; z <= 190; z += 38) {
+      lineP.push(-70, 0.3, z, 70, 0.3, z);
+      lineC.push(0.22, 0.68, 0.95, 0.24, 0.22, 0.68, 0.95, 0.24);
+    }
+    for (let x = -60; x <= 60; x += 20) {
+      lineP.push(x, 0.3, -190, x, 0.3, 190);
+      lineC.push(0.22, 0.68, 0.95, x === 0 ? 0.45 : 0.16, 0.22, 0.68, 0.95, x === 0 ? 0.45 : 0.16);
+    }
+  }
+
+  // 3) 环绕人体的多层 3D 刻度轨道环 + 弧形波形环（还原参考图灵魂元素）
+  if (state.toggles.rings) {
+    const cx = human.anchors.pel[0], cz = runwayZ;
+    pushRingLines(lineP, lineC, cx, 134, cz, 58, 64, [0.35, 0.88, 1.0, 0.48], 4, 4, totalTimeSec * 0.35);
+    pushRingLines(lineP, lineC, cx, 134, cz, 63, 48, [0.22, 0.72, 1.0, 0.24], 0, 0, -totalTimeSec * 0.2);
+    pushRingLines(lineP, lineC, cx, 96,  cz, 74, 72, [0.42, 0.90, 1.0, 0.45], 3, 5, -totalTimeSec * 0.28);
+    pushRingLines(lineP, lineC, cx, 96,  cz, 82, 72, [0.20, 0.66, 0.96, 0.22], 6, 4, totalTimeSec * 0.18);
+    pushRingLines(lineP, lineC, cx, 32,  cz, 48, 56, [0.35, 0.88, 1.0, 0.36], 4, 3, totalTimeSec * 0.42);
+    // 环绕腰部的 3D 曲面动态波形曲线
+    for (let i = 0; i < 64; i++) {
+      const a1 = totalTimeSec * 0.4 + (i / 64) * Math.PI * 2;
+      const a2 = totalTimeSec * 0.4 + ((i + 1) / 64) * Math.PI * 2;
+      const y1 = 96 + Math.sin(i * 0.7 + totalTimeSec * 4) * 6.5 * Math.sin(i * 0.15);
+      const y2 = 96 + Math.sin((i + 1) * 0.7 + totalTimeSec * 4) * 6.5 * Math.sin((i + 1) * 0.15);
+      lineP.push(cx + Math.cos(a1)*78, y1, cz + Math.sin(a1)*78, cx + Math.cos(a2)*78, y2, cz + Math.sin(a2)*78);
+      lineC.push(0.55, 0.95, 1.0, 0.62, 0.55, 0.95, 1.0, 0.62);
+    }
+  }
+
+  // 4) 足部空间摆动弧 & 冲击/推进 3D 力学矢量
+  if (state.toggles.gaitTrack && !isStatic) {
+    [human.anchors.fL, human.anchors.fR].forEach((f, idx) => {
+      const isL = idx === 0;
+      const col = isL ? [0.22, 0.84, 1.0, 0.85] : [0.68, 0.56, 1.0, 0.85];
+      // 足底地面光环
+      pushRingLines(lineP, lineC, f.x, 0.9, f.z, 11, 20, col, 0, 0, 0);
+      if (!f.swing) {
+        const imp = isL ? c.impL : c.impR;
+        const push = isL ? c.pushL : c.pushR;
+        const hImp = (imp / 1300) * 44;
+        const lPush = (push / 170) * 34;
+        // 冲击力垂直矢量（红）
+        lineP.push(f.x, 1, f.z - 4, f.x, 1 + hImp, f.z - 8);
+        lineC.push(1.0, 0.35, 0.45, 0.92, 1.0, 0.35, 0.45, 0.92);
+        // 推进力前向矢量（翠绿）
+        lineP.push(f.x, 2, f.z + 6, f.x, 7, f.z + 6 + lPush);
+        lineC.push(0.20, 0.95, 0.62, 0.92, 0.20, 0.95, 0.62, 0.92);
+      }
+    });
+  }
+
+  // 5) 上升全息能量粒子
+  if (state.toggles.particles) {
+    for (const p of PARTICLES) {
+      p.y += p.vy * dt;
+      if (p.y > 205) p.y = 2;
+      const a = p.angle + totalTimeSec * 0.14;
+      ptP.push(Math.cos(a) * p.radius, p.y, runwayZ + Math.sin(a) * p.radius);
+      const fade = Math.sin((p.y / 205) * Math.PI);
+      ptC.push(0.55, 0.94, 1.0, p.alpha * fade);
+      ptS.push(p.size);
+    }
+  }
+
+  // 6) 计算相机矩阵并绘制 WebGL + 2D 牵引线仪表卡
+  const target = [0, cam.targetY, runwayZ];
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const eye = [target[0] + cam.dist * cp * Math.sin(cam.yaw), target[1] + cam.dist * sp, target[2] + cam.dist * cp * Math.cos(cam.yaw)];
+  const vp = mat4Mul(mat4Persp(42 * Math.PI / 180, w / Math.max(1, h), 8, 2200), mat4LookAt(eye, target, [0, 1, 0]));
+  const scanY = (totalTimeSec * 52) % 185;
+
+  drawBuffers(human, lineP, lineC, ptP, ptC, ptS, solP, solC, vp, eye, totalTimeSec, scanY);
+  drawAnatomicalCallouts(human.anchors, vp, w, h, c, totalTimeSec);
+
+  // 更新底部进度与相位
+  document.getElementById('timeSlider').value = Math.round(state.phase * 1000);
+  const pTxt = isStatic ? '静态全身扫描' :
+    human.anchors.fL.swing ? '左脚摆动相' : human.anchors.fR.swing ? '右脚摆动相' : '双脚支撑相';
+  document.getElementById('phaseBadge').textContent = `步态周期 ${Math.round(state.phase * 100)}% · ${pTxt}`;
+
+  requestAnimationFrame(frame);
+}
+
+// =========================================================================
+// 8. 交互控制与开关抽屉构建
+// =========================================================================
+function buildDrawer() {
+  const groups = [...new Set(TOGGLES.map(t => t.group))];
+  document.getElementById('drawerBody').innerHTML = groups.map(g => `
+    <div>
+      <div class="sec-title">${g}</div>
+      ${TOGGLES.filter(t => t.group === g).map(t => `
+        <label class="sw-row">
+          <div><b>${t.name}</b><small>${t.desc}</small></div>
+          <span class="switch"><input type="checkbox" data-k="${t.key}" ${state.toggles[t.key] ? 'checked' : ''}><span class="knob"></span></span>
+        </label>
+      `).join('')}
+    </div>
+  `).join('');
+}
+document.getElementById('drawerBody').addEventListener('change', e => {
+  const k = e.target.dataset.k;
+  if (k) state.toggles[k] = e.target.checked;
+});
+document.getElementById('btnDrawer').addEventListener('click', () => document.getElementById('drawer').classList.toggle('closed'));
+document.getElementById('btnCloseDrawer').addEventListener('click', () => document.getElementById('drawer').classList.add('closed'));
+document.getElementById('stageMode').addEventListener('change', e => { state.stageMode = e.target.value; });
+document.getElementById('caseSel').addEventListener('change', e => { state.caseKey = e.target.value; });
+document.getElementById('btnOrbit').addEventListener('click', e => { state.autoOrbit = !state.autoOrbit; e.target.classList.toggle('on', state.autoOrbit); });
+document.getElementById('btnCamFront').addEventListener('click', () => { cam.yaw = 0; cam.pitch = 0.08; cam.dist = 310; });
+document.getElementById('btnCamSide').addEventListener('click', () => { cam.yaw = 1.57; cam.pitch = 0.08; cam.dist = 320; });
+document.getElementById('btnCamIso').addEventListener('click', () => { cam.yaw = 0.42; cam.pitch = 0.16; cam.dist = 315; });
+document.getElementById('btnPlay').addEventListener('click', e => {
+  state.playing = !state.playing;
+  e.target.textContent = state.playing ? '⏸ 暂停' : '▶ 播放';
+});
+document.getElementById('timeSlider').addEventListener('input', e => { state.phase = Number(e.target.value) / 1000; });
+document.getElementById('speedSel').addEventListener('change', e => { state.speed = Number(e.target.value); });
+document.getElementById('btnSnap').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = glCanvas.toDataURL('image/png');
+  a.download = `holo-gait-3d-${Date.now()}.png`;
+  a.click();
+});
+
+// 鼠标拖拽旋转 & 滚轮缩放
+let drag = null;
+glCanvas.addEventListener('pointerdown', e => {
+  drag = { x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch: cam.pitch };
+  glCanvas.setPointerCapture(e.pointerId);
+});
+glCanvas.addEventListener('pointermove', e => {
+  if (!drag) return;
+  cam.yaw = drag.yaw - (e.clientX - drag.x) * 0.008;
+  cam.pitch = Math.min(1.35, Math.max(-0.22, drag.pitch + (e.clientY - drag.y) * 0.006));
+});
+glCanvas.addEventListener('pointerup', () => { drag = null; });
+glCanvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  cam.dist = Math.min(580, Math.max(150, cam.dist + e.deltaY * 0.28));
+}, { passive: false });
+
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') { e.preventDefault(); document.getElementById('btnPlay').click(); }
+  else if (e.key.toLowerCase() === 'h') {
+    state.cleanMode = !state.cleanMode;
+    document.getElementById('dockBar').style.opacity = state.cleanMode ? '0' : '1';
+  }
+});
+
+buildDrawer();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

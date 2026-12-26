@@ -1,4 +1,11 @@
-import { api } from "@radar/core/runtime";
+import {
+  api,
+  formatPlatformDate,
+  formatPlatformHM,
+  formatPlatformMDHM,
+  parsePlatformTime,
+  platformNow,
+} from "@radar/core/runtime";
 
 /** 手机端联动告警模型（与平台 /api/alert/pages 及桌面关怀端保持字段一致） */
 export interface MobileAlert {
@@ -39,20 +46,24 @@ export function alertLocationText(a: Pick<MobileAlert, "buildingName" | "floorNa
   return [a.buildingName, a.floorName, a.roomName].filter(Boolean).join(" · ") || "未配置房间";
 }
 
-export function alertShortTime(ts?: string): string {
+export function alertShortTime(ts?: string, nowMs = platformNow()): string {
   if (!ts) return "";
-  // "YYYY-MM-DD HH:mm:ss" -> "HH:mm"（非当天带 MM-DD）
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  // "YYYY-MM-DD HH:mm:ss" -> "HH:mm"（非当天带 MM-DD，严格按当前机构平台时区判定当天）
+  const parsed = parsePlatformTime(ts);
+  if (Number.isFinite(parsed)) {
+    return formatPlatformDate(parsed) === formatPlatformDate(nowMs)
+      ? formatPlatformHM(parsed)
+      : formatPlatformMDHM(parsed);
+  }
+  const today = formatPlatformDate(nowMs);
   if (ts.startsWith(today) && ts.length >= 16) return ts.slice(11, 16);
   if (ts.length >= 16) return ts.slice(5, 16);
   return ts;
 }
 
-export function formatAlertAge(ts?: string, nowMs = Date.now()): string {
+export function formatAlertAge(ts?: string, nowMs = platformNow()): string {
   if (!ts) return "";
-  const parsed = Date.parse(ts.replace(" ", "T"));
+  const parsed = parsePlatformTime(ts);
   if (!Number.isFinite(parsed)) return "";
   const sec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
   if (sec < 60) return `${sec}秒`;

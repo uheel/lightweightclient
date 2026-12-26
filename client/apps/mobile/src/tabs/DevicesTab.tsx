@@ -1,9 +1,29 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bell, Compass, Eye, RefreshCw, Search, Send, SlidersHorizontal } from "lucide-react";
-import { ALARM_POSTURES, BED_POSTURES, freshVitals, POSTURE, type RealtimeState } from "@radar/core/runtime";
+import {
+  Activity,
+  BedDouble,
+  Bell,
+  Bluetooth,
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  Eye,
+  Heart,
+  LayoutGrid,
+  MoonStar,
+  RefreshCw,
+  Rows2,
+  Search,
+  Send,
+  SlidersHorizontal,
+  User,
+  Wind,
+} from "lucide-react";
+import { platformNow, session, type RealtimeState } from "@radar/core/runtime";
 import type { Radar } from "@radar/setup/api/device";
 import { radarElements, roomSize, type Room } from "@radar/setup/api/room";
 import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
+import { classifyRadarSn, networkTypeLabel } from "@radar/setup/qr";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
 import { mountOf, type QlConfig } from "@radar/setup/rooms/qinglan";
 import { reissueRadarConfig } from "@radar/setup/setup/engine";
@@ -12,7 +32,15 @@ import { fetchRadarsCached, fetchRoomDesignCached, fetchRoomsCached, peekRadars,
 import { BottomSheet } from "../components/BottomSheet";
 import { LiveVerifyCanvas } from "../components/LiveVerifyCanvas";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
+import { ProvisioningSheet } from "../components/ProvisioningSheet";
 import { useToast } from "../components/Toast";
+import {
+  getCachedBtInfo,
+  loadInstallerPrefs,
+  setProDevicesLayout,
+  type ProDevicesLayout,
+} from "../storage/installerPrefs";
+import { deriveDeviceTelemetry } from "./proDeviceMetrics";
 
 type FilterKey = "all" | "online" | "offline" | "pending";
 
@@ -34,12 +62,14 @@ function buildRadarRows(list: Radar[], rooms: Room[]): RadarRow[] {
     });
 }
 
-/** 运维端「非对称 Bento 空间网格」设备总览 */
+/** 运维端设备总览（支持双列网格与单列详细体征卡切换） */
 export function DevicesTab({
   orgId,
   refreshKey,
   active = true,
   orgName,
+  canSwitchOrg = false,
+  onOpenOrgPicker,
   userInitial,
   rtState,
   alertCount,
@@ -54,6 +84,8 @@ export function DevicesTab({
   refreshKey: number;
   active?: boolean;
   orgName: string;
+  canSwitchOrg?: boolean;
+  onOpenOrgPicker?: () => void;
   userInitial: string;
   rtState: RealtimeState;
   alertCount: number;
@@ -71,6 +103,9 @@ export function DevicesTab({
   );
   const [filter, setFilter] = useState<FilterKey>("all");
   const [keyword, setKeyword] = useState("");
+  const [layout, setLayout] = useState<ProDevicesLayout>(
+    () => loadInstallerPrefs().proDevicesLayout ?? "double",
+  );
   const [busySn, setBusySn] = useState<string>();
   const [batching, setBatching] = useState(false);
 
@@ -78,14 +113,16 @@ export function DevicesTab({
   const [selectedCfg, setSelectedCfg] = useState<QlConfig>();
   const [selectedSize, setSelectedSize] = useState<{ w: number; l: number }>({ w: 3.6, l: 4.0 });
   const [sheetMode, setSheetMode] = useState<"menu" | "angle" | "live">("menu");
+  const [provTarget, setProvTarget] = useState<RadarRow>();
 
-  const sns = useMemo(() => radars.slice(0, 40).map((d) => d.sn), [radars]);
+  const sns = useMemo(() => radars.slice(0, 60).map((d) => d.sn), [radars]);
   const liveMap = useLiveMap(sns, !active);
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => platformNow());
 
   useEffect(() => {
     if (!active) return;
-    const t = window.setInterval(() => setNow(Date.now()), 5000);
+    setNow(platformNow());
+    const t = window.setInterval(() => setNow(platformNow()), 5000);
     return () => window.clearInterval(t);
   }, [active]);
 
@@ -139,36 +176,19 @@ export function DevicesTab({
   const enriched = useMemo(() => {
     return radars.map((d) => {
       const live = liveMap[d.sn];
-      const online = live?.online ?? d.isOnline;
-      const vitals = online ? freshVitals(live, now) : { active: false };
-      const isAlarm = live?.posture !== undefined && ALARM_POSTURES.has(live.posture);
-      const isBed = live?.posture !== undefined && BED_POSTURES.has(live.posture);
-      const isActive = isAlarm || isBed || live?.presence === 1;
-      const stateCls: "alarm" | "bed" | "ok" | "empty" | "online" | "offline" = !online
-        ? "offline"
-        : isAlarm
-          ? "alarm"
-          : isBed
-            ? "bed"
-            : live?.presence === 1
-              ? "ok"
-              : live?.presence === 0
-                ? "empty"
-                : "online";
-      const postureText =
-        !online
-          ? "离线"
-          : isAlarm
-            ? POSTURE[live!.posture!] ?? "告警"
-            : isBed
-              ? "在床"
-              : live?.presence === 1
-                ? POSTURE[live!.posture!] ?? "有人"
-                : live?.presence === 0
-                  ? "无人"
-                  : "在线";
-      const priority = isAlarm ? 0 : isBed ? 1 : live?.presence === 1 ? 2 : online ? (live?.presence === 0 ? 4 : 3) : 5;
-      return { ...d, live, vitals, liveOnline: online, isAlarm, isBed, isActive, postureText, stateCls, priority };
+      const telemetry = deriveDeviceTelemetry(d, live, now);
+      return {
+        ...d,
+        live,
+        telemetry,
+        liveOnline: telemetry.online,
+        isAlarm: telemetry.isAlarm,
+        isBed: telemetry.isBed,
+        isActive: telemetry.isActive,
+        postureText: telemetry.badgeText,
+        stateCls: telemetry.stateCls,
+        priority: telemetry.priority,
+      };
     });
   }, [radars, liveMap, now]);
 
@@ -195,17 +215,12 @@ export function DevicesTab({
       .sort((a, b) => a.priority - b.priority);
   }, [enriched, filter, keyword]);
 
-  // 决定哪些卡片升级为跨两列暗色 Hero Bento 卡
-  const heroIds = useMemo(() => {
-    const set = new Set<string>();
-    const active = visible.filter((d) => d.isActive);
-    for (const d of active.slice(0, 2)) set.add(d.id);
-    if (set.size === 0) {
-      const firstOnline = visible.find((d) => d.liveOnline);
-      if (firstOnline) set.add(firstOnline.id);
-    }
-    return set;
-  }, [visible]);
+  function handleToggleLayout() {
+    const next: ProDevicesLayout = layout === "double" ? "single" : "double";
+    setLayout(next);
+    setProDevicesLayout(next);
+    toast(next === "single" ? "已切换为单列详细视图" : "已切换为双列网格视图", "info");
+  }
 
   async function openDevice(d: RadarRow, initialMode: "menu" | "angle" | "live" = "menu") {
     setSelected(d);
@@ -272,14 +287,36 @@ export function DevicesTab({
     <div className="m-scroll m-pro-devices">
       {/* 轻量顶部栏 */}
       <div className="m-pro-bar">
-        <div>
+        <div style={{ minWidth: 0 }}>
           <b>全部设备</b>
           <span className="m-pro-bar-sub">
             <i className={`m-rt-dot${rtOk ? " ok" : rtWarn ? " warn" : ""}`} />
-            {orgName} · {counts.online} 在线 / {counts.all} 总计
+            {canSwitchOrg && onOpenOrgPicker ? (
+              <button
+                type="button"
+                className="m-org-trigger pro"
+                onClick={onOpenOrgPicker}
+                aria-label={`当前机构 ${orgName}，点击搜索切换`}
+              >
+                <span>{orgName}</span>
+                <ChevronDown size={12} />
+              </button>
+            ) : (
+              <span>{orgName}</span>
+            )}
+            <span>· {counts.online} 在线 / {counts.all} 总计</span>
           </span>
         </div>
         <div className="m-row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className={`m-round-icon-btn${layout === "single" ? " active" : ""}`}
+            onClick={handleToggleLayout}
+            aria-label={layout === "double" ? "切换为单列详细视图" : "切换为双列网格视图"}
+            title={layout === "double" ? "切换为单列详细视图" : "切换为双列网格视图"}
+          >
+            {layout === "double" ? <Rows2 size={15} /> : <LayoutGrid size={15} />}
+          </button>
           <button
             type="button"
             className={`m-bell-btn${urgentAlertCount > 0 ? " has-alarm" : ""}`}
@@ -339,63 +376,152 @@ export function DevicesTab({
         </button>
       )}
 
-      {/* 非对称 Bento 空间网格 */}
+      {/* 设备列表：双列统一网格 / 单列方案 A 仪表条形卡 */}
       {visible.length === 0 ? (
         <div className="m-card" style={{ textAlign: "center", padding: 28, color: "var(--rc-text-muted)" }}>
           {loading ? "正在加载空间设备…" : "没有符合筛选条件的雷达"}
         </div>
-      ) : (
+      ) : layout === "double" ? (
         <div className="m-bento-grid">
+          {visible.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              className={`m-bento-tile${d.isAlarm ? " alarm" : ""}${!d.liveOnline ? " offline" : ""}`}
+              onClick={() => void openDevice(d)}
+            >
+              <div className="m-bento-tile-top">
+                <span className={`m-status-dot ${d.stateCls}`} />
+                <span className="mono small muted">…{d.sn.slice(-4)}</span>
+              </div>
+              <div className="m-bento-tile-body">
+                <b>{d.roomName || d.deviceName || "未命名"}</b>
+                <small className={`m-state-text ${d.stateCls}`}>
+                  {!d.roomId ? "未绑房间" : d.postureText}
+                  {d.firmwareVersion ? ` · FW ${d.firmwareVersion}` : ""}
+                </small>
+              </div>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="m-pro-single-list">
           {visible.map((d) => {
-            const isHero = heroIds.has(d.id);
-            if (isHero) {
-              return (
-                <button
-                  key={d.id}
-                  type="button"
-                  className={`m-bento-hero${d.isAlarm ? " alarm" : ""}`}
-                  onClick={() => void openDevice(d)}
-                >
-                  <div className="m-bento-hero-top">
-                    <div style={{ textAlign: "left", minWidth: 0 }}>
-                      <b>{d.roomName || d.deviceName || "未命名房间"}</b>
-                      <span className="mono">{d.sn}</span>
-                    </div>
-                    <span className={`m-bento-badge ${d.stateCls}`}>
-                      {d.postureText}
+            const tm = d.telemetry;
+            const title = d.roomName || d.deviceName || "未命名";
+            const showDevSub = !!(d.roomName && d.deviceName && d.deviceName !== d.roomName);
+            const presenceText =
+              tm.presence.kind === "present" && tm.presence.targets && tm.presence.targets > 1
+                ? `${tm.presence.label} · ${tm.presence.targets}人`
+                : tm.presence.label;
+            const bedText =
+              tm.bed.duration && tm.bed.kind !== "unknown"
+                ? `${tm.bed.label} ${tm.bed.duration}`
+                : tm.bed.label;
+            return (
+              <button
+                key={d.id}
+                type="button"
+                className={`m-pro-single-card${tm.isAlarm ? " alarm" : ""}${!tm.online ? " offline" : ""}`}
+                onClick={() => void openDevice(d)}
+              >
+                <span className={`m-pro-single-rail ${tm.stateCls}`} aria-hidden="true" />
+
+                {/* 行 1：房间标题 + 短 SN/设备名 + 主状态徽标 */}
+                <div className="m-pro-single-head">
+                  <div className="m-pro-single-title">
+                    <span className={`m-status-dot ${tm.stateCls}`} />
+                    <b>{title}</b>
+                    <span className="m-pro-single-sub mono">
+                      …{d.sn.slice(-4)}
+                      {showDevSub ? ` · ${d.deviceName}` : ""}
                     </span>
                   </div>
+                  <div className="m-pro-single-badges">
+                    {!d.roomId && <span className="m-care-badge warn m-pro-mini-badge">未绑房</span>}
+                    <span className={`m-care-badge ${tm.stateCls} m-pro-mini-badge`}>{tm.badgeText}</span>
+                  </div>
+                </div>
 
-                  <div className="m-bento-hero-metrics">
-                    <div>
-                      <small>心率 BPM</small>
-                      <b className="mono">{d.vitals.heartRate ?? "—"}</b>
-                    </div>
-                    <div>
-                      <small>呼吸 RPM</small>
-                      <b className="mono">{d.vitals.respiratoryRate ?? "—"}</b>
-                    </div>
-                    <div style={{ marginLeft: "auto", textAlign: "right" }}>
-                      <small>操作</small>
-                      <span className="m-bento-cta">进入控制台 →</span>
+                {/* 行 2：核心体征 + 睡眠三列条 */}
+                <div className="m-pro-single-strip">
+                  <div className="m-pro-single-metric">
+                    <span className="m-pro-single-metric-label">
+                      <Heart size={12} /> 心率
+                    </span>
+                    <div className="m-pro-single-metric-val">
+                      <b className={`mono${tm.heartRate === undefined ? " muted" : ""}`}>
+                        {tm.heartRate ?? "—"}
+                      </b>
+                      {tm.heartRate !== undefined && <small>bpm</small>}
                     </div>
                   </div>
-                </button>
-              );
-            }
 
-            return (
-              <button key={d.id} type="button" className={`m-bento-tile${!d.liveOnline ? " offline" : ""}`} onClick={() => void openDevice(d)}>
-                <div className="m-bento-tile-top">
-                  <span className={`m-status-dot ${d.stateCls}`} />
-                  <span className="mono small muted">…{d.sn.slice(-4)}</span>
+                  <div className="m-pro-single-metric divider">
+                    <span className="m-pro-single-metric-label">
+                      <Wind size={12} /> 呼吸
+                      {tm.breathIssue && (
+                        <em className={`m-pro-breath-tag ${tm.breathIssue.level}`}>{tm.breathIssue.text}</em>
+                      )}
+                    </span>
+                    <div className="m-pro-single-metric-val">
+                      <b
+                        className={`mono${
+                          tm.breathIssue
+                            ? ` issue-${tm.breathIssue.level}`
+                            : tm.respiratoryRate === undefined
+                              ? " muted"
+                              : ""
+                        }`}
+                      >
+                        {tm.respiratoryRate ?? "—"}
+                      </b>
+                      {tm.respiratoryRate !== undefined && <small>rpm</small>}
+                    </div>
+                  </div>
+
+                  <div className="m-pro-single-metric divider sleep">
+                    <span className="m-pro-single-metric-label">
+                      <MoonStar size={12} /> 睡眠
+                    </span>
+                    <div className="m-pro-single-sleep-val">
+                      {tm.sleep.label && tm.sleep.kind ? (
+                        <span className={`m-sleep-stage ${tm.sleep.kind}`}>{tm.sleep.label}</span>
+                      ) : (
+                        <b className="mono muted">—</b>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <div className="m-bento-tile-body">
-                  <b>{d.roomName || d.deviceName || "未命名"}</b>
-                  <small className={`m-state-text ${d.stateCls}`}>
-                    {!d.roomId ? "未绑房间" : d.postureText}
-                    {d.firmwareVersion ? ` · FW ${d.firmwareVersion}` : ""}
-                  </small>
+
+                {/* 行 3：存在 / 在床离床 / 人员姿态 三联状态行 */}
+                <div className="m-pro-single-foot">
+                  <div className="m-pro-single-states">
+                    <span className="m-pro-single-state">
+                      <User size={12} />
+                      <b className={`m-pro-state-val ${tm.presence.kind}`}>{presenceText}</b>
+                    </span>
+                    <span className="m-pro-single-state">
+                      <BedDouble size={12} />
+                      <b className={`m-pro-state-val bed-${tm.bed.kind}`}>{bedText}</b>
+                    </span>
+                    <span className="m-pro-single-state">
+                      <Activity size={12} />
+                      <span>姿态</span>
+                      <b
+                        className={`m-pro-state-val${
+                          tm.posture.alarm
+                            ? " alarm"
+                            : tm.posture.label
+                              ? " posture"
+                              : " muted"
+                        }`}
+                      >
+                        {tm.posture.label ?? "—"}
+                      </b>
+                    </span>
+                  </div>
+                  <ChevronRight size={14} className="m-pro-single-arrow" />
                 </div>
               </button>
             );
@@ -414,43 +540,76 @@ export function DevicesTab({
         }
         onClose={() => setSelected(undefined)}
       >
-        {selected && sheetMode === "menu" && (
-          <div>
-            <div className="m-info-banner" style={{ marginBottom: 12 }}>
-              <div className="mono">SN: {selected.sn}</div>
-              <div>房间：{selected.roomName || "未绑定"} · 状态：{selected.isOnline ? "在线" : "离线"}</div>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <button
-                type="button"
-                className="m-btn m-btn-primary m-btn-block"
-                onClick={() => {
-                  const target = selected;
-                  setSelected(undefined);
-                  onConfigureDevice(target);
-                }}
-              >
-                <SlidersHorizontal size={16} /> 重新配置设备
-              </button>
-              <button type="button" className="m-btn m-btn-block" onClick={() => setSheetMode("angle")}>
-                <Compass size={16} /> 实时安装角度校准
-              </button>
-              <button type="button" className="m-btn m-btn-block" onClick={() => setSheetMode("live")}>
-                <Eye size={16} /> 实时平面图查看
-              </button>
-              {ZONE_TYPES.has(selected.deviceType ?? 0) && selected.roomId && (
+        {selected && sheetMode === "menu" && (() => {
+          const netType = classifyRadarSn(selected.sn).networkType;
+          return (
+            <div>
+              <div className="m-info-banner" style={{ marginBottom: 12 }}>
+                <div className="mono">SN: {selected.sn}</div>
+                <div>
+                  房间：{selected.roomName || "未绑定"} · 状态：{selected.isOnline ? "在线" : "离线"}
+                  {netType !== "unknown" ? ` · ${networkTypeLabel(netType)}` : ""}
+                </div>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <button
                   type="button"
-                  className="m-btn m-btn-soft m-btn-block"
-                  disabled={busySn === selected.sn}
-                  onClick={() => void handleReissueOne(selected, selectedCfg)}
+                  className="m-btn m-btn-primary m-btn-block"
+                  onClick={() => {
+                    const target = selected;
+                    setSelected(undefined);
+                    onConfigureDevice(target);
+                  }}
                 >
-                  <Send size={16} /> {busySn === selected.sn ? "正在补发…" : "一键补发区域配置"}
+                  <SlidersHorizontal size={16} /> 重新配置设备
                 </button>
-              )}
+                {netType !== "4g" && (
+                  <button
+                    type="button"
+                    className={selected.isOnline ? "m-btn m-btn-block" : "m-btn m-btn-soft m-btn-block"}
+                    onClick={() => {
+                      const target = selected;
+                      setSelected(undefined);
+                      setProvTarget(target);
+                    }}
+                  >
+                    <Bluetooth size={16} /> {selected.isOnline ? "蓝牙重新配网（换 Wi-Fi / 服务器）" : "蓝牙一键配网"}
+                  </button>
+                )}
+                <button type="button" className="m-btn m-btn-block" onClick={() => setSheetMode("angle")}>
+                  <Compass size={16} /> 实时安装角度校准
+                </button>
+                <button type="button" className="m-btn m-btn-block" onClick={() => setSheetMode("live")}>
+                  <Eye size={16} /> 实时平面图查看
+                </button>
+                {ZONE_TYPES.has(selected.deviceType ?? 0) && selected.roomId && (
+                  <button
+                    type="button"
+                    className="m-btn m-btn-soft m-btn-block"
+                    disabled={busySn === selected.sn}
+                    onClick={() => void handleReissueOne(selected, selectedCfg)}
+                  >
+                    <Send size={16} /> {busySn === selected.sn ? "正在补发…" : "一键补发区域配置"}
+                  </button>
+                )}
+                {netType === "4g" && (
+                  <button
+                    type="button"
+                    className="m-btn m-btn-ghost m-btn-sm m-btn-block"
+                    style={{ marginTop: 2, color: "var(--rc-text-muted)" }}
+                    onClick={() => {
+                      const target = selected;
+                      setSelected(undefined);
+                      setProvTarget(target);
+                    }}
+                  >
+                    <Bluetooth size={14} /> 蓝牙高级配置（4G 无需 Wi-Fi，仅改服务器）
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {selected && sheetMode === "angle" && (
           <>
@@ -477,6 +636,22 @@ export function DevicesTab({
           </>
         )}
       </BottomSheet>
+
+      <ProvisioningSheet
+        open={!!provTarget}
+        onClose={() => {
+          setProvTarget(undefined);
+          void load(true);
+        }}
+        sn={provTarget?.sn}
+        deviceType={provTarget?.deviceType}
+        online={!!(provTarget && (liveMap[provTarget.sn]?.online ?? provTarget.isOnline))}
+        btName={provTarget ? getCachedBtInfo(provTarget.sn)?.btName : undefined}
+        btMac={provTarget ? getCachedBtInfo(provTarget.sn)?.btMac : undefined}
+        serverUrl={session.get()?.server}
+        snRegistered={true}
+        onOnlineDetected={() => void load(true)}
+      />
     </div>
   );
 }

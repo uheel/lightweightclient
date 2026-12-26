@@ -369,7 +369,7 @@ export function wallMsToUtc(wallMs: number): number {
   return wallPartsToUtc(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
 }
 
-const WALL_RE = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?$/;
+const WALL_RE = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?)?$/;
 
 /**
  * 把平台返回的时间解析成真实 UTC 毫秒：
@@ -385,7 +385,7 @@ export function parsePlatformTime(input?: string | number | null): number {
   if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(s)) return Date.parse(s.replace(" ", "T"));
   const m = WALL_RE.exec(s);
   if (m) {
-    const ms = m[7] ? Number(m[7].padEnd(3, "0")) : 0;
+    const ms = m[7] ? Number(m[7].slice(0, 3).padEnd(3, "0")) : 0;
     return wallPartsToUtc(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0), ms);
   }
   return Date.parse(s);

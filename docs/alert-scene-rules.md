@@ -64,7 +64,7 @@
 |---|---|
 | `property` | 条件属性键（按设备型号所属字典确定，见第 2 节） |
 | `aggregation` | 聚合方式（字典 `SCENE_AGGREGATION`）：`REAL` 当前值 / `COUNT` 统计 / `AVE` 平均值 / `MAX` 最大值 / `MIN` 最小值 / `SUM` 求和 / `CONS` 取窗口（最大连续窗口） / `P2P` 峰峰值 / `SD` 标准差。**特殊属性**：`sys_time_split`、`Event_key_data`、`Event_sr_data`、`sys_duration` 不填 `aggregation` 和 `range` |
-| `range` | 记录窗口（统计最近 N 条记录，下发时转为 `start:0, end:N-1`）。也支持切片区间如 `"2~5"`、`"4~14"`（如 12 型离床模板用 `"2~5"`，2 型离床模板用 `"4~14"`） |
+| `range` | 记录窗口（统计最近 N 条记录，下发时转为 `start:0, end:N-1`）。**注意：`COUNT` 聚合的 `range` 必须 ≥ 2**——填 `1` 会被平台转成 `start:0, end:0` 空窗口，6 型 AIO 固件（实测 `0001000560dc81096711`）会因此恒为真、按 `maskTime` 持续误报。也支持切片区间如 `"2~5"`、`"4~14"`（如 12 型离床模板用 `"2~5"`，2 型离床模板用 `"4~14"`） |
 | `operator` | 比较符（字典 `SCENE_CONDITION_OPERATOR`）：`>`、`==`、`>=`、`<`、`<=`、`!=` |
 | `target` | 目标值。当 `property === "sys_time_split"` 且 `operator === "=="` 时为字符串数组（如 `["22:30-23:30"]` 或跨天 `["22:00-06:00"]`）；`>`/`<` 时为时间字符串如 `"15:00"` |
 | `countOperator` / `countTarget` | **仅 `aggregation === "COUNT"` 时生效**。注意语义极易看反：**`countOperator` + `countTarget` 是单条记录的值匹配条件**，而 **`operator` + `target` 是满足该值的记录条数门槛**！例：`property="QL_fall_state", aggregation="COUNT", range="6", countOperator="==", countTarget="5", operator=">=", target="1"` = "最近 6 条姿态记录中，姿态等于 5（跌倒确认）的条数 ≥ 1 条" |

@@ -42,18 +42,25 @@ export async function getOrgTree() {
   return scoped;
 }
 
+async function queryOrgTimeZone(
+  orgId: string,
+  o?: Pick<RequestOptions, "server" | "token" | "org">,
+): Promise<{ ok: boolean; timeZone?: string }> {
+  if (!orgId) return { ok: false };
+  try {
+    const res = await api.get<Record<string, unknown>>("/sapi/org", { ...o, params: { id: orgId } });
+    return { ok: true, timeZone: extractTimeZone(res.data) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
  * 读取指定机构在平台上的生效时区（GET /sapi/org?id=，字段 effectiveTimeZoneId）。
  * 失败（例如账号无机构管理权限返回 403）或未配置时返回 undefined，调用方再回退到默认平台时区。
  */
 export async function fetchOrgTimeZone(orgId: string, o?: Pick<RequestOptions, "server" | "token" | "org">): Promise<string | undefined> {
-  if (!orgId) return undefined;
-  try {
-    const res = await api.get<Record<string, unknown>>("/sapi/org", { ...o, params: { id: orgId } });
-    return extractTimeZone(res.data);
-  } catch {
-    return undefined;
-  }
+  return (await queryOrgTimeZone(orgId, o)).timeZone;
 }
 
 /** 补拉当前机构时区并同步平台时钟（用于开发模式从 sessionStorage 恢复旧会话时） */
@@ -83,20 +90,34 @@ export async function switchOrg(node: OrgNode) {
   const s = session.get();
   if (!s || node.value === s.orgId) return;
   const rootId = s.rawOrgId || s.orgId;
+  let rootOrg: { orgId: string; orgType: number } | undefined;
   if (node.value !== rootId) {
     const key = `${s.server}|${s.userId}|${rootId}`;
     const allowed = cachedScopeKey === key && cachedAllowedTree ? cachedAllowedTree : await getOrgTree();
     if (!findOrg(allowed, node.value)) {
       throw new Error("不允许切换到上级或无权限的机构");
     }
+    const rootNode = findOrg(allowed, rootId);
+    if (rootNode) rootOrg = { orgId: rootId, orgType: Number(rootNode.orgType) };
   }
   const org = { orgId: node.value, orgType: Number(node.orgType) };
-  const [resources, tz] = await Promise.all([
+  const resolveTz = async () => {
+    const direct = await queryOrgTimeZone(node.value, { org });
+    if (direct.ok) return direct;
+    const viaCurrent = await queryOrgTimeZone(node.value);
+    if (viaCurrent.ok) return viaCurrent;
+    if (rootOrg && rootOrg.orgId !== s.orgId && rootOrg.orgId !== node.value) {
+      return queryOrgTimeZone(node.value, { org: rootOrg });
+    }
+    return viaCurrent;
+  };
+  const [resources, tzRes] = await Promise.all([
     api
       .get<string[]>("/sapi/permission/resources", { org })
       .then((r) => r.data ?? s.resources)
       .catch(() => s.resources),
-    fetchOrgTimeZone(node.value, { org }),
+    resolveTz(),
   ]);
-  session.update({ ...org, orgName: node.title, resources, timeZone: tz ?? DEFAULT_PLATFORM_TIME_ZONE });
+  const timeZone = tzRes.ok ? (tzRes.timeZone ?? DEFAULT_PLATFORM_TIME_ZONE) : (s.timeZone ?? DEFAULT_PLATFORM_TIME_ZONE);
+  session.update({ ...org, orgName: node.title, resources, timeZone });
 }

@@ -151,6 +151,31 @@ describe("template-free alert synthesizer", () => {
 
     // 15-type profile does not allow local audio
     expect(getDeviceSceneProfile(15).actions).not.toContain("Service_play_audiofile");
+
+    // COUNT range < 2 causes start:0, end:0 empty window false-alarm on 6-type AIO
+    const suspectedSit6 = synthesizeRecipe("suspected_floor_sit", 6);
+    expect(suspectedSit6.conditions?.[0]).toMatchObject({
+      property: "QL_fall_state",
+      aggregation: "COUNT",
+      range: "5",
+      countTarget: "7",
+    });
+    const badRange1: Scene = {
+      sceneName: "疑似坐地",
+      conditionType: "conditions",
+      relation: "&",
+      maskTime: 1,
+      conditions: [{ property: "QL_fall_state", aggregation: "COUNT", range: "1", countOperator: "==", countTarget: "7", operator: ">=", target: "1" }],
+      actions: [{ type: "trigger", name: "Event_auto_trig", alertTypeId: ALERT_TYPE_IDS.suspectedFloorSit }],
+    };
+    const rangeErrs = validateScene(badRange1, 6).filter((i) => i.level === "error").map((i) => i.text);
+    expect(rangeErrs.some((t) => t.includes("至少为 2 条"))).toBe(true);
+
+    const badSlice: Scene = {
+      ...badRange1,
+      conditions: [{ ...badRange1.conditions![0]!, range: "3~3" }],
+    };
+    expect(validateScene(badSlice, 6).some((i) => i.level === "error" && i.text.includes("无效"))).toBe(true);
   });
 
   it("adapts custom 6-type scene to 13-type and 15-type automatically", () => {

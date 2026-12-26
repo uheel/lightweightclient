@@ -1,7 +1,31 @@
+import { api } from "@radar/core/runtime";
 import { getMasters, type Master } from "@radar/setup/api/master";
 import { getRadars, getRadarTypes, type Radar } from "@radar/setup/api/device";
 import { getRoomDesign, getRooms, type Room, type RoomDesign } from "@radar/setup/api/room";
+import { getDeviceScenes, type Scene } from "@radar/setup/api/scene";
 import { getSpaces, type BedRow, type Building, type Floor } from "@radar/setup/api/space";
+
+export interface CareMemberDevice {
+  deviceId: string;
+  sn: string;
+  deviceType?: number;
+  deviceName?: string;
+  isOnline?: boolean;
+  rangeName?: string;
+  qlWorkingType?: number;
+  sortOrder?: number;
+}
+
+export interface CareMember {
+  memberId: string;
+  realName: string;
+  age?: number;
+  /** 1 男，2 女 */
+  gender?: number;
+  bedName?: string;
+  focusLevel?: number;
+  devices?: CareMemberDevice[];
+}
 
 export interface SpaceSnapshot {
   buildings: Building[];
@@ -22,10 +46,12 @@ const PERSIST_PREFIX = "RC_MOB_CACHE_V1:";
 const TTL = {
   radars: 15_000,
   rooms: 60_000,
+  members: 60_000,
   spaces: 60_000,
   radarTypes: 10 * 60_000,
   masters: 5 * 60_000,
   roomDesign: 60_000,
+  deviceScenes: 30_000,
 };
 
 function readPersisted<T>(key: string): CacheEntry<T> | undefined {
@@ -158,6 +184,38 @@ export function fetchMastersCached(orgId: string, force = false) {
     () => getMasters(),
     { force, persist: false },
   );
+}
+
+export function peekMembers(orgId: string) {
+  return peekCache<CareMember[]>(k(orgId, "members"), true);
+}
+
+export function fetchMembersCached(orgId: string, force = false) {
+  return loadCached<CareMember[]>(
+    k(orgId, "members"),
+    TTL.members,
+    async () =>
+      (
+        await api.get<CareMember[]>("/api/room/member-panoramic", {
+          priority: "normal",
+          params: { pageSize: 500, pageIndex: 0 },
+        })
+      ).data ?? [],
+    { force, persist: true },
+  );
+}
+
+export function fetchDeviceScenesCached(orgId: string, deviceId: string, force = false) {
+  return loadCached<Scene[]>(
+    k(orgId, `scenes|${deviceId}`),
+    TTL.deviceScenes,
+    () => getDeviceScenes(deviceId, { priority: "normal" }),
+    { force, persist: false },
+  );
+}
+
+export function invalidateDeviceScenes(orgId: string, deviceId: string) {
+  mem.delete(k(orgId, `scenes|${deviceId}`));
 }
 
 export function fetchRoomDesignCached(orgId: string, roomId: string, force = false) {

@@ -22,7 +22,7 @@ export function RoleSelectPage({ onSelect }: { onSelect: (mode: AppRoleMode) => 
             <div className="m-role-icon simple">
               <HeartHandshake size={24} />
             </div>
-            <span className="m-role-pill simple">推荐新手</span>
+            <span className="m-role-pill simple">日常看护</span>
           </div>
           <div className="m-role-card-title">
             <b>普通用户 / 家属 / 护理人员</b>
@@ -30,13 +30,13 @@ export function RoleSelectPage({ onSelect }: { onSelect: (mode: AppRoleMode) => 
           </div>
           <ul className="m-role-bullets">
             <li>
-              <CheckCircle2 size={14} /> 一眼看懂在床、心率与呼吸状态
+              <CheckCircle2 size={14} /> 卡片滑动切房，一屏看清状态、体征与平面图
             </li>
             <li>
-              <CheckCircle2 size={14} /> 四步图文引导，不用懂专业参数
+              <CheckCircle2 size={14} /> 查看昨夜睡眠摘要与守护动态，支持列表/卡片切换
             </li>
             <li>
-              <CheckCircle2 size={14} /> 扫码即配，调正角度震动提醒
+              <CheckCircle2 size={14} /> 随时开启或关闭设备上已配置的告警提醒
             </li>
           </ul>
         </button>

@@ -1,31 +1,44 @@
 ﻿import { useEffect, useState } from "react";
-import { Bluetooth, Building2, HeartHandshake, LogOut, Moon, RotateCcw, Server, Smartphone, Sun, UserCircle2, Wrench } from "lucide-react";
-import { getOrgTree, serverDisplayName, session, signOut, switchOrg, type OrgNode, type Session } from "@radar/core/runtime";
+import {
+  Bluetooth,
+  Building2,
+  GalleryHorizontalEnd,
+  HeartHandshake,
+  LayoutList,
+  LogOut,
+  Moon,
+  RotateCcw,
+  Server,
+  Smartphone,
+  Sun,
+  Trash2,
+  UserCircle2,
+  Wifi,
+  Wrench,
+} from "lucide-react";
+import { serverDisplayName, session, signOut, type Session } from "@radar/core/runtime";
+import { getBleProvisioningAdapter } from "@radar/setup/provisioning";
 import {
   clearInstallerMemory,
   loadInstallerPrefs,
+  removeWifiProfile,
   saveInstallerPrefs,
   type AppRoleMode,
   type AppThemeMode,
   type InstallerPrefs,
+  type UserHomeViewMode,
 } from "../storage/installerPrefs";
-import { BottomSheet } from "../components/BottomSheet";
 import { useToast } from "../components/Toast";
-
-function flattenOrgs(nodes: OrgNode[], depth = 0): { node: OrgNode; depth: number }[] {
-  const out: { node: OrgNode; depth: number }[] = [];
-  for (const n of nodes) {
-    out.push({ node: n, depth });
-    if (n.children?.length) out.push(...flattenOrgs(n.children, depth + 1));
-  }
-  return out;
-}
 
 export function ProfileTab({
   s,
   roleMode,
   themeMode,
   onChangeThemeMode,
+  userHomeView = "card",
+  onChangeUserHomeView,
+  canSwitchOrg = false,
+  onOpenOrgPicker,
   inSheet,
   onChangeRoleMode,
   onSessionChange,
@@ -34,6 +47,10 @@ export function ProfileTab({
   roleMode: AppRoleMode;
   themeMode: AppThemeMode;
   onChangeThemeMode: (m: AppThemeMode) => void;
+  userHomeView?: UserHomeViewMode;
+  onChangeUserHomeView?: (m: UserHomeViewMode) => void;
+  canSwitchOrg?: boolean;
+  onOpenOrgPicker?: () => void;
   inSheet?: boolean;
   onChangeRoleMode: (m: AppRoleMode) => void;
   onSessionChange: (next: Session | null) => void;
@@ -41,43 +58,17 @@ export function ProfileTab({
   const isSimple = roleMode === "simple";
   const toast = useToast();
   const [prefs, setPrefs] = useState<InstallerPrefs>(() => loadInstallerPrefs());
-  const [orgSheet, setOrgSheet] = useState(false);
-  const [orgs, setOrgs] = useState<{ node: OrgNode; depth: number }[]>([]);
-  const [switching, setSwitching] = useState(false);
+  const [bleSupported, setBleSupported] = useState(false);
 
-  const rootOrgId = s.rawOrgId || s.orgId;
   useEffect(() => {
-    let active = true;
-    getOrgTree()
-      .then((tree) => {
-        if (active) setOrgs(flattenOrgs(tree));
-      })
-      .catch(() => {
-        if (active) setOrgs([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [s.server, s.userId, rootOrgId]);
+    const adapter = getBleProvisioningAdapter();
+    if (!adapter) return;
+    void adapter.isSupported().then(setBleSupported, () => setBleSupported(false));
+  }, []);
 
   function togglePref(key: "hapticOnAngleOk" | "soundOnAngleOk" | "autoScanNext") {
     const next = saveInstallerPrefs({ [key]: !prefs[key] });
     setPrefs(next);
-  }
-
-  async function pickOrg(org: OrgNode) {
-    if (org.value === s.orgId) return setOrgSheet(false);
-    setSwitching(true);
-    try {
-      await switchOrg(org);
-      onSessionChange(session.get());
-      setOrgSheet(false);
-      toast(`已切换到「${org.title}」`, "ok");
-    } catch (e) {
-      toast(`切换机构失败：${e instanceof Error ? e.message : String(e)}`, "err");
-    } finally {
-      setSwitching(false);
-    }
   }
 
   const btEntries = Object.entries(prefs.btCache)
@@ -117,8 +108,8 @@ export function ProfileTab({
         )}
         <div className="m-list-item" style={{ borderBottom: "none", paddingBottom: 0, marginTop: isSimple ? 10 : 0 }}>
           <div className="m-row small"><Building2 size={15} color="#5B6078" /> {isSimple ? "当前家庭 / 机构" : "当前机构"}</div>
-          {orgs.length > 1 ? (
-            <button type="button" className="m-btn m-btn-soft m-btn-sm" onClick={() => setOrgSheet(true)}>
+          {canSwitchOrg && onOpenOrgPicker ? (
+            <button type="button" className="m-btn m-btn-soft m-btn-sm" onClick={onOpenOrgPicker}>
               {s.orgName} · 切换
             </button>
           ) : (
@@ -139,7 +130,7 @@ export function ProfileTab({
             onClick={() => {
               if (!isSimple) {
                 onChangeRoleMode("simple");
-                toast("已切换为新手引导模式", "ok");
+                toast("已切换为用户看护模式", "ok");
               }
             }}
           >
@@ -147,7 +138,7 @@ export function ProfileTab({
               <HeartHandshake size={16} color={isSimple ? "var(--rc-primary)" : "var(--rc-text-secondary)"} />
               <b>普通用户 / 护理</b>
             </div>
-            <small>简单向导，日常查看</small>
+            <small>看护数据与告警开关</small>
           </button>
           <button
             type="button"
@@ -167,6 +158,37 @@ export function ProfileTab({
           </button>
         </div>
       </div>
+
+      {/* 用户端专属：首页展示方式（卡片式滑动 / 列表总览） */}
+      {isSimple && onChangeUserHomeView && (
+        <div className="m-card">
+          <div className="m-card-head">
+            <h3>首页展示方式</h3>
+            <span className="small muted">{userHomeView === "card" ? "卡片式滑动" : "列表总览"}</span>
+          </div>
+          <div className="m-seg">
+            {(
+              [
+                ["card", "卡片式", GalleryHorizontalEnd],
+                ["list", "列表式", LayoutList],
+              ] as const
+            ).map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                className={`m-seg-btn${userHomeView === key ? " active" : ""}`}
+                style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5 }}
+                onClick={() => {
+                  onChangeUserHomeView(key);
+                  toast(key === "card" ? "默认首页已设为卡片式" : "默认首页已设为列表式", "ok");
+                }}
+              >
+                <Icon size={14} /> {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 外观模式（浅色岩石蓝灰 / 深色夜间 / 跟随系统） */}
       <div className="m-card">
@@ -195,11 +217,11 @@ export function ProfileTab({
         </div>
       </div>
 
-      {/* 提醒偏好 */}
-      <div className="m-card">
-        <div className="m-card-head">
-          <h3>{isSimple ? "提示设置" : "现场装机偏好"}</h3>
-          {!isSimple && (
+      {/* 仅运维模式展示：现场装机偏好 */}
+      {!isSimple && (
+        <div className="m-card">
+          <div className="m-card-head">
+            <h3>现场装机偏好</h3>
             <button
               type="button"
               className="m-btn m-btn-ghost m-btn-sm"
@@ -211,24 +233,22 @@ export function ProfileTab({
             >
               <RotateCcw size={13} /> 清除默认记忆
             </button>
-          )}
-        </div>
+          </div>
 
-        <div className="m-list-item">
-          <div>
-            <b style={{ fontSize: 13 }}>{isSimple ? "摆正震动提醒" : "角度达标震动提醒"}</b>
-            <div className="small muted">{isSimple ? "圆点进入绿圈时手机自动震动" : "支架进入 ±2° 绿圈时手机自动震动"}</div>
+          <div className="m-list-item">
+            <div>
+              <b style={{ fontSize: 13 }}>角度达标震动提醒</b>
+              <div className="small muted">支架进入 ±2° 绿圈时手机自动震动</div>
+            </div>
+            <button type="button" className={`m-switch${prefs.hapticOnAngleOk ? " on" : ""}`} onClick={() => togglePref("hapticOnAngleOk")} aria-label="震动提醒" />
           </div>
-          <button type="button" className={`m-switch${prefs.hapticOnAngleOk ? " on" : ""}`} onClick={() => togglePref("hapticOnAngleOk")} aria-label="震动提醒" />
-        </div>
-        <div className="m-list-item" style={isSimple ? { borderBottom: "none", paddingBottom: 2 } : undefined}>
-          <div>
-            <b style={{ fontSize: 13 }}>{isSimple ? "摆正声音提示" : "角度达标提示音"}</b>
-            <div className="small muted">不盯屏幕也能听到合格提示</div>
+          <div className="m-list-item">
+            <div>
+              <b style={{ fontSize: 13 }}>角度达标提示音</b>
+              <div className="small muted">不盯屏幕也能听到合格提示</div>
+            </div>
+            <button type="button" className={`m-switch${prefs.soundOnAngleOk ? " on" : ""}`} onClick={() => togglePref("soundOnAngleOk")} aria-label="提示音" />
           </div>
-          <button type="button" className={`m-switch${prefs.soundOnAngleOk ? " on" : ""}`} onClick={() => togglePref("soundOnAngleOk")} aria-label="提示音" />
-        </div>
-        {!isSimple && (
           <div className="m-list-item" style={{ borderBottom: "none", paddingBottom: 2 }}>
             <div>
               <b style={{ fontSize: 13 }}>连拍自动拉起扫码</b>
@@ -236,21 +256,60 @@ export function ProfileTab({
             </div>
             <button type="button" className={`m-switch${prefs.autoScanNext ? " on" : ""}`} onClick={() => togglePref("autoScanNext")} aria-label="连拍自动扫码" />
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* 仅运维模式展示：二期 BLE 配网预留 */}
+      {/* 仅运维模式展示：内置蓝牙 BLE 配网与已存 Wi-Fi */}
       {!isSimple && (
         <div className="m-card">
           <div className="m-card-head">
-            <h3><Bluetooth size={16} color="var(--rc-primary)" /> 蓝牙配网模块（二期预留）</h3>
-            <span className="m-chip">已留接口</span>
+            <h3><Bluetooth size={16} color="var(--rc-primary)" /> 内置蓝牙 BLE 配网</h3>
+            <span className={`m-chip ${bleSupported ? "ok" : ""}`}>
+              {bleSupported ? "原生已就绪" : "App 内可用"}
+            </span>
           </div>
-          <div className="small muted" style={{ marginBottom: btEntries.length ? 10 : 0 }}>
-            第一期使用微信配网小程序引导；每次扫码已自动缓存设备的蓝牙名称和 MAC，二期接入硬件 BLE 协议后即可在 App 内一键配网。
+          <div className="small muted" style={{ marginBottom: prefs.wifiProfiles.length || btEntries.length ? 10 : 0 }}>
+            支持 App 内一键下发 2.4GHz Wi-Fi、企业认证、静态 IP 与 MQTT 服务器配置。
           </div>
+
+          {prefs.wifiProfiles.length > 0 && (
+            <div style={{ marginBottom: btEntries.length ? 10 : 0 }}>
+              <div className="small muted" style={{ marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
+                <Wifi size={13} /> 已记住的现场 Wi-Fi（{prefs.wifiProfiles.length}）
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {prefs.wifiProfiles.map((w) => (
+                  <div
+                    key={w.ssid}
+                    className="m-row"
+                    style={{ justifyContent: "space-between", fontSize: 12, padding: "6px 8px", background: "var(--rc-subtle-bg)", borderRadius: 8 }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <b style={{ display: "block" }}>{w.ssid}</b>
+                      <span className="muted" style={{ fontSize: 11 }}>
+                        {w.password ? w.security : "开放式（无密码）"} · {w.dhcpEnabled ? "DHCP" : `静态 ${w.localIp || ""}`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="m-icon-btn"
+                      aria-label={`删除 ${w.ssid}`}
+                      onClick={() => {
+                        setPrefs(removeWifiProfile(w.ssid));
+                        toast(`已移除 Wi-Fi「${w.ssid}」`, "ok");
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {btEntries.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div className="small muted">已缓存蓝牙信息的雷达（最近 {btEntries.length} 台）</div>
               {btEntries.map(([sn, info]) => (
                 <div key={sn} className="m-row" style={{ justifyContent: "space-between", fontSize: 12, padding: "6px 8px", background: "var(--rc-subtle-bg)", borderRadius: 8 }}>
                   <span className="mono">{sn}</span>
@@ -277,26 +336,6 @@ export function ProfileTab({
       <div className="small muted" style={{ textAlign: "center", marginTop: 14 }}>
         雷达快配 v0.1.0{!isSimple ? " · com.igoodlife.radar.setup" : ""}
       </div>
-
-      <BottomSheet open={orgSheet} title={isSimple ? "切换家庭 / 机构" : "切换机构（仅本级及下级）"} onClose={() => setOrgSheet(false)}>
-        {orgs.length === 0 ? (
-          <div className="small muted" style={{ textAlign: "center", padding: 16 }}>加载中…</div>
-        ) : (
-          orgs.map(({ node, depth }) => (
-            <button
-              key={node.value}
-              type="button"
-              disabled={switching}
-              className={`m-btn m-btn-block ${node.value === s.orgId ? "m-btn-soft" : ""}`}
-              style={{ justifyContent: "space-between", marginBottom: 6, paddingLeft: 12 + Math.min(depth, 4) * 14 }}
-              onClick={() => void pickOrg(node)}
-            >
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{node.title}</span>
-              {depth === 0 && <span className="m-chip primary" style={{ flexShrink: 0 }}>本级</span>}
-            </button>
-          ))
-        )}
-      </BottomSheet>
     </div>
   );
 }

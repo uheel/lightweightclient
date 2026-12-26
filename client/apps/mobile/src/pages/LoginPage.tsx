@@ -89,7 +89,7 @@ export function LoginPage({
           </div>
           <h1>雷达快配</h1>
         </div>
-        <p>{isSimple ? "轻松配置智能看护雷达，守护家人安全" : "现场装机工具 · 扫码配网、建房与调试"}</p>
+        <p>{isSimple ? "智慧康养守护 · 实时看护、睡眠数据与告警管理" : "现场装机工具 · 扫码配网、建房与调试"}</p>
       </div>
 
       <form className="m-login-card" onSubmit={handleSubmit}>

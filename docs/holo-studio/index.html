@@ -1,0 +1,1057 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gait Holo-Studio · Three.js + UnrealBloom 真实全息人影原型</title>
+<style>
+:root {
+  --cyan: #67e8f9;
+  --cyan-hi: #d8fbff;
+  --border: rgba(103, 232, 249, 0.25);
+  --panel: rgba(4, 14, 26, 0.74);
+  --ink: #e0f7ff;
+  --muted: #76a4be;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: #02070e; color: var(--ink);
+  font: 12.5px/1.45 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  user-select: none;
+}
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+
+#canvasWrap { position: fixed; inset: 0; }
+#canvasWrap canvas { display: block; width: 100%; height: 100%; }
+#hud2d { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 6; }
+
+.glass {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 36px rgba(0,0,0,0.55), inset 0 0 20px rgba(103,232,249,0.05);
+  border-radius: 10px;
+}
+
+.topbar {
+  position: fixed; left: 14px; right: 14px; top: 12px; z-index: 20;
+  padding: 8px 14px; display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--cyan-hi); letter-spacing: 0.04em; }
+.brand-mark {
+  width: 22px; height: 22px; border-radius: 6px;
+  border: 1px solid var(--cyan); background: rgba(103,232,249,0.14);
+  display: grid; place-items: center; font-size: 11px;
+  box-shadow: 0 0 12px rgba(103,232,249,0.45);
+}
+.sep { width: 1px; height: 18px; background: var(--border); }
+.sel {
+  border: 1px solid var(--border); background: #051322; padding: 4px 9px; border-radius: 6px; font-size: 12px; outline: none;
+}
+.btn {
+  border: 1px solid var(--border); background: rgba(103,232,249,0.06);
+  padding: 4px 10px; border-radius: 6px; font-size: 12px; transition: all .14s;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.btn:hover { border-color: var(--cyan); color: #fff; background: rgba(103,232,249,0.16); }
+.btn.on { background: rgba(14,165,233,0.34); border-color: var(--cyan); color: #fff; box-shadow: 0 0 12px rgba(103,232,249,0.28); }
+.btn.primary { background: linear-gradient(135deg, #0284c7, #2563eb); border-color: #7dd3fc; color: #fff; font-weight: 600; }
+
+.drawer {
+  position: fixed; right: 14px; top: 62px; width: 300px; max-height: calc(100vh - 134px); z-index: 25;
+  display: flex; flex-direction: column; overflow: hidden;
+  transition: transform .22s, opacity .22s;
+}
+.drawer.closed { transform: translateX(330px); opacity: 0; pointer-events: none; }
+.drawer-head {
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  display: flex; justify-content: space-between; align-items: center; font-weight: 600; color: var(--cyan-hi);
+}
+.drawer-body { overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; }
+.sec { font-size: 10.5px; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; margin-top: 2px; }
+.sw-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border-radius: 7px; background: rgba(103,232,249,0.045); cursor: pointer;
+}
+.sw-row:hover { background: rgba(103,232,249,0.11); }
+.sw-row b { display: block; font-size: 12px; font-weight: 500; }
+.sw-row small { font-size: 10.5px; color: var(--muted); }
+.switch { position: relative; width: 32px; height: 17px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.knob { position: absolute; inset: 0; border-radius: 99px; background: rgba(118,164,190,0.3); transition: .18s; }
+.knob::before { content: ""; position: absolute; left: 2px; top: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; transition: .18s; }
+.switch input:checked + .knob { background: #0ea5e9; box-shadow: 0 0 8px rgba(103,232,249,0.55); }
+.switch input:checked + .knob::before { transform: translateX(15px); }
+.slider-row { display: flex; flex-direction: column; gap: 3px; padding: 4px 8px; font-size: 11.5px; color: var(--muted); }
+.slider-row div { display: flex; justify-content: space-between; }
+.slider-row input { width: 100%; accent-color: var(--cyan); }
+
+.bottom-bar {
+  position: fixed; left: 14px; bottom: 12px; z-index: 20;
+  padding: 6px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  max-width: 520px;
+}
+.status-chip { font-size: 11.5px; color: var(--cyan-hi); font-variant-numeric: tabular-nums; }
+.loading {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 30;
+  padding: 12px 22px; font-size: 13px; color: var(--cyan-hi); letter-spacing: 0.04em;
+}
+.drop-hint {
+  position: fixed; inset: 16px; z-index: 40; display: none; place-items: center;
+  border: 2px dashed var(--cyan); border-radius: 16px; background: rgba(4, 18, 34, 0.86);
+  font-size: 18px; color: var(--cyan-hi); font-weight: 600;
+}
+.drop-hint.show { display: grid; }
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="canvasWrap"></div>
+<canvas id="hud2d"></canvas>
+<div class="glass loading" id="loadingTip">正在加载 3D 写实人体模型与全息着色器…</div>
+<div class="drop-hint" id="dropHint">松开鼠标即可将自定义 .glb 模型套上全息着色器预览</div>
+
+<header class="glass topbar" id="topBar">
+  <div class="brand">
+    <span class="brand-mark">◈</span>
+    <span>HOLO-GAIT 3D STUDIO</span>
+  </div>
+  <span class="sep"></span>
+
+  <select id="modelSel" class="sel" title="切换真实 .glb 人体模型">
+    <option value="athletic">模型：写实雕塑人体素模（18.9k面 · 最贴近参考图）</option>
+    <option value="xbot">模型：Xbot 骨骼步态模型（49k面 · 内置真实行走动画）</option>
+    <option value="asian">模型：写实亚裔人体模型（58.7k面 · 99骨骼）</option>
+    <option value="base">模型：轻量骨骼素模（1.8k面 · 极速加载）</option>
+  </select>
+
+  <select id="animSel" class="sel" title="切换骨骼步态动作（适用于带动画模型）" style="display:none">
+    <option value="walk">动作：步态行走 (Walk)</option>
+    <option value="idle">动作：静态体态扫描 (Idle)</option>
+    <option value="run">动作：快步态 (Run)</option>
+    <option value="sneak_pose">动作：微屈步态 (Sneak)</option>
+  </select>
+
+  <span style="flex:1"></span>
+  <button class="btn on" id="btnOrbit">⟳ 慢速环绕</button>
+  <button class="btn" id="btnFront">正面</button>
+  <button class="btn" id="btnSide">侧视</button>
+  <button class="btn" id="btnClean">⛶ 纯享(H)</button>
+  <button class="btn" id="btnSnap">📷 截屏</button>
+  <button class="btn primary" id="btnDrawer">⚙ 全息图层开关</button>
+</header>
+
+<footer class="glass bottom-bar" id="bottomBar">
+  <span class="status-chip" id="modelInfo">准备中…</span>
+  <span class="sep"></span>
+  <span style="font-size:11.5px;color:var(--muted)">左键拖拽旋转 · 滚轮缩放 · 支持直接拖入本地任意 .glb 模型</span>
+</footer>
+
+<aside class="glass drawer closed" id="drawer">
+  <div class="drawer-head">
+    <span>⚙ 全息着色与信息开关</span>
+    <button class="btn" id="btnCloseDrawer" style="padding:2px 8px">✕</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// =========================================================================
+// 1. 场景、渲染器、暗色科技实验室光影 & UnrealBloom 泛光管线
+// =========================================================================
+const wrap = document.getElementById('canvasWrap');
+const hudCanvas = document.getElementById('hud2d');
+const hudCtx = hudCanvas.getContext('2d');
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x030811);
+scene.fog = new THREE.FogExp2(0x030811, 0.085);
+
+const camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.05, 60);
+camera.position.set(0.55, 1.24, 3.82);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.96;
+wrap.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.target.set(0, 1.02, 0);
+controls.minDistance = 1.4;
+controls.maxDistance = 7.5;
+controls.maxPolarAngle = Math.PI * 0.495;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 0.42;
+
+// Post-Processing: UnrealBloomPass（高阈值精准泛光，只让冰蓝边缘与光核柔光，不冲淡五官与肌肉细节！）
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.42, 0.45, 0.58);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// 实验室灯光（突出金属底座倒角反光与暗色地面层次）
+scene.add(new THREE.AmbientLight(0x1b3a54, 0.95));
+const coreLight = new THREE.PointLight(0x5eeaff, 2.8, 5.5, 1.8);
+coreLight.position.set(0, 0.22, 0);
+scene.add(coreLight);
+
+const topSpot = new THREE.SpotLight(0x38bdf8, 3.6, 12, Math.PI * 0.28, 0.7, 1.2);
+topSpot.position.set(0, 4.8, 1.2);
+scene.add(topSpot);
+
+const rimLight = new THREE.DirectionalLight(0x88d8ff, 1.35);
+rimLight.position.set(-2.5, 2.8, -2.5);
+scene.add(rimLight);
+
+const rimLight2 = new THREE.DirectionalLight(0x1d4ed8, 0.9);
+rimLight2.position.set(2.5, 1.8, 2.2);
+scene.add(rimLight2);
+
+// =========================================================================
+// 2. 暗色实验室镜面地面 & 科幻工业金属倒角投影底座 & 体积光锥
+// =========================================================================
+function makeRadialGlowTex(innerColor, midColor, outerColor) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const rad = g.createRadialGradient(128, 128, 4, 128, 128, 128);
+  rad.addColorStop(0, innerColor);
+  rad.addColorStop(0.32, midColor);
+  rad.addColorStop(1, outerColor);
+  g.fillStyle = rad;
+  g.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeFloorTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#060c14';
+  g.fillRect(0, 0, 512, 512);
+  g.strokeStyle = 'rgba(72, 165, 220, 0.12)';
+  g.lineWidth = 1;
+  for (let i = 0; i <= 512; i += 64) {
+    g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 512); g.stroke();
+    g.beginPath(); g.moveTo(0, i); g.lineTo(512, i); g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(14, 14);
+  return tex;
+}
+
+const envGroup = new THREE.Group();
+scene.add(envGroup);
+
+// 暗色微反射科技实验室地板
+const floorMat = new THREE.MeshStandardMaterial({
+  map: makeFloorTexture(),
+  color: 0x0b1624,
+  metalness: 0.72,
+  roughness: 0.24
+});
+const floorMesh = new THREE.Mesh(new THREE.CircleGeometry(14, 72), floorMat);
+floorMesh.rotation.x = -Math.PI / 2;
+envGroup.add(floorMesh);
+
+// 地面同心暗色金属蚀刻环
+[1.18, 1.72].forEach((r, idx) => {
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(r, r + 0.012, 96),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: idx ? 0.14 : 0.28, side: THREE.DoubleSide })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.002;
+  envGroup.add(ring);
+});
+
+// 远处暗色实验室环形背景柱体（增加空间纵深感，不抢主体）
+const roomWalls = new THREE.Mesh(
+  new THREE.CylinderGeometry(7.2, 7.2, 5.2, 24, 1, true),
+  new THREE.MeshStandardMaterial({ color: 0x07101b, metalness: 0.5, roughness: 0.7, side: THREE.BackSide })
+);
+roomWalls.position.y = 2.6;
+envGroup.add(roomWalls);
+
+// 工业级科幻投影底座
+const pedestalGroup = new THREE.Group();
+scene.add(pedestalGroup);
+
+const metalDark = new THREE.MeshStandardMaterial({ color: 0x1a2431, metalness: 0.86, roughness: 0.28 });
+const metalTrim = new THREE.MeshStandardMaterial({ color: 0x2c3b4d, metalness: 0.90, roughness: 0.22 });
+const cyanEmit = new THREE.MeshBasicMaterial({ color: 0x8beeff, transparent: true, opacity: 0.95 });
+
+// 底座主斜坡圆盘
+const baseOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.74, 0.085, 48), metalDark);
+baseOuter.position.y = 0.042;
+pedestalGroup.add(baseOuter);
+
+// 底座顶阶环
+const baseUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.60, 0.032, 48), metalTrim);
+baseUpper.position.y = 0.095;
+pedestalGroup.add(baseUpper);
+
+// 8 组环绕式机械卡爪与发光灯槽（精准还原参考图底座工业结构）
+for (let i = 0; i < 8; i++) {
+  const ang = (i / 8) * Math.PI * 2;
+  const lug = new THREE.Group();
+  lug.rotation.y = ang;
+
+  const block = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.068, 0.16), metalTrim);
+  block.position.set(0, 0.068, 0.62);
+  block.rotation.x = 0.22;
+  lug.add(block);
+
+  const slit = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.014, 0.13), cyanEmit);
+  slit.position.set(0, 0.103, 0.61);
+  slit.rotation.x = 0.22;
+  lug.add(slit);
+
+  const frontLed = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.010, 0.010), cyanEmit);
+  frontLed.position.set(0, 0.034, 0.71);
+  lug.add(frontLed);
+
+  pedestalGroup.add(lug);
+}
+
+// 中心耀眼等离子光核与多层发光环
+const coreDisc = new THREE.Mesh(
+  new THREE.CircleGeometry(0.46, 64),
+  new THREE.MeshBasicMaterial({
+    map: makeRadialGlowTex('rgba(225,252,255,0.95)', 'rgba(65,205,255,0.62)', 'rgba(8,50,95,0.0)'),
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+  })
+);
+coreDisc.rotation.x = -Math.PI / 2;
+coreDisc.position.y = 0.114;
+pedestalGroup.add(coreDisc);
+
+// 地面柔和蓝光漫反射光斑
+const floorGlow = new THREE.Mesh(
+  new THREE.CircleGeometry(1.55, 64),
+  new THREE.MeshBasicMaterial({
+    map: makeRadialGlowTex('rgba(64,205,255,0.30)', 'rgba(20,115,195,0.12)', 'rgba(0,0,0,0)'),
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+  })
+);
+floorGlow.rotation.x = -Math.PI / 2;
+floorGlow.position.y = 0.004;
+pedestalGroup.add(floorGlow);
+
+[0.24, 0.36, 0.48, 0.55].forEach((r, idx) => {
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(r, r + (idx === 2 ? 0.011 : 0.006), 64),
+    new THREE.MeshBasicMaterial({ color: idx === 0 ? 0xb8f4ff : 0x45c8ff, transparent: true, opacity: idx === 0 ? 0.80 : 0.45, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.115 + idx * 0.001;
+  pedestalGroup.add(ring);
+});
+
+// 向上体积光锥 Shader（克制清透的空气光柱，绝不遮糊双腿与脚踝）
+const coneUniforms = { uTime: { value: 0 } };
+const coneMat = new THREE.ShaderMaterial({
+  uniforms: coneUniforms,
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    varying vec2 vUv;
+    varying vec3 vNorm;
+    varying vec3 vView;
+    void main() {
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vNorm = normalize(mat3(modelMatrix) * normal);
+      vView = normalize(cameraPosition - wp.xyz);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime;
+    varying vec2 vUv;
+    varying vec3 vNorm;
+    varying vec3 vView;
+    void main() {
+      float edge = pow(abs(dot(normalize(vNorm), normalize(vView))), 1.45);
+      float vFade = pow(1.0 - vUv.y, 2.2) * smoothstep(0.0, 0.06, vUv.y);
+      float rays = 0.72 + 0.28 * sin(vUv.x * 78.0 + uTime * 0.35) * cos(vUv.x * 32.0 - uTime * 0.25);
+      float a = edge * vFade * rays * 0.11;
+      gl_FragColor = vec4(vec3(0.24, 0.78, 1.0), a);
+    }
+  `
+});
+const lightCone = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 0.45, 2.35, 64, 1, true), coneMat);
+lightCone.position.y = 1.28;
+pedestalGroup.add(lightCone);
+
+// =========================================================================
+// 3. 3D 环绕全息轨道环 + 弯曲透明圆柱波形弧屏（精准还原参考图核心气质）
+// =========================================================================
+const orbitUiGroup = new THREE.Group();
+scene.add(orbitUiGroup);
+
+function makeCurvedHudTexture(variant) {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 192;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, c.width, c.height);
+
+  // 极细刻度尺上下边线
+  g.strokeStyle = 'rgba(110, 232, 255, 0.55)';
+  g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(0, 14); g.lineTo(1024, 14); g.moveTo(0, 178); g.lineTo(1024, 178); g.stroke();
+
+  for (let x = 0; x < 1024; x += 16) {
+    const tall = x % 64 === 0 ? 12 : 5;
+    g.strokeStyle = x % 64 === 0 ? 'rgba(180,248,255,0.8)' : 'rgba(90,210,255,0.35)';
+    g.beginPath(); g.moveTo(x, 14); g.lineTo(x, 14 + tall); g.moveTo(x, 178); g.lineTo(x, 178 - tall); g.stroke();
+  }
+
+  // 三段式弯曲半透明波形窗口（左右留空营造呼吸感，像参考图里的分段弧屏）
+  const panels = variant === 0 ? [[40, 320], [560, 360]] : [[140, 300], [640, 280]];
+  for (const [px, pw] of panels) {
+    g.fillStyle = 'rgba(20, 120, 185, 0.14)';
+    g.fillRect(px, 32, pw, 128);
+    g.strokeStyle = 'rgba(110, 230, 255, 0.45)';
+    g.strokeRect(px, 32, pw, 128);
+
+    // 网格线
+    g.strokeStyle = 'rgba(90, 210, 255, 0.14)';
+    for (let y = 58; y < 155; y += 26) { g.beginPath(); g.moveTo(px, y); g.lineTo(px + pw, y); g.stroke(); }
+
+    // 波形填充与发光线
+    g.beginPath();
+    g.moveTo(px + 8, 146);
+    for (let dx = 8; dx <= pw - 8; dx += 4) {
+      const t = dx / pw;
+      const peak = Math.sin(t * Math.PI * 5) * 28 + Math.cos(t * Math.PI * 13) * 14;
+      const y = 112 - Math.abs(peak);
+      g.lineTo(px + dx, y);
+    }
+    g.lineTo(px + pw - 8, 146);
+    g.closePath();
+    g.fillStyle = 'rgba(92, 225, 255, 0.25)';
+    g.fill();
+
+    g.beginPath();
+    for (let dx = 8; dx <= pw - 8; dx += 4) {
+      const t = dx / pw;
+      const y = 112 - Math.abs(Math.sin(t * Math.PI * 5) * 28 + Math.cos(t * Math.PI * 13) * 14);
+      dx === 8 ? g.moveTo(px + dx, y) : g.lineTo(px + dx, y);
+    }
+    g.strokeStyle = '#9ef4ff';
+    g.lineWidth = 2;
+    g.stroke();
+
+    // 迷你柱谱与文字
+    g.fillStyle = 'rgba(180, 245, 255, 0.82)';
+    g.font = '600 13px Consolas, monospace';
+    g.fillText(variant === 0 ? 'GAIT_KINEMATICS // L-R SYMMETRY 94.2%' : 'IMU_FORCE_SPECTRUM // 1024 Hz', px + 10, 50);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+const orbitalRings = [];
+function addOrbitRing(y, radius, speed, opacity = 0.55, dashed = false) {
+  const pts = [];
+  const segs = 128;
+  for (let i = 0; i <= segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(a) * radius, 0, Math.sin(a) * radius));
+  }
+  const geo = new THREE.BufferGeometry().setFromPoints(pts);
+  const mat = dashed
+    ? new THREE.LineDashedMaterial({ color: 0x7ae8ff, dashSize: 0.08, gapSize: 0.05, transparent: true, opacity })
+    : new THREE.LineBasicMaterial({ color: 0x7ae8ff, transparent: true, opacity, blending: THREE.AdditiveBlending });
+  const line = new THREE.Line(geo, mat);
+  if (dashed) line.computeLineDistances();
+  line.position.y = y;
+  orbitUiGroup.add(line);
+  orbitalRings.push({ obj: line, speed });
+}
+
+// 胸 / 腰 / 踝多层细轨道环
+addOrbitRing(1.44, 0.68,  0.22, 0.65, false);
+addOrbitRing(1.42, 0.74, -0.15, 0.35, true);
+addOrbitRing(1.06, 0.88, -0.18, 0.62, false);
+addOrbitRing(1.02, 0.96,  0.14, 0.38, true);
+addOrbitRing(0.38, 0.50,  0.28, 0.55, false);
+
+// 两层真正弯曲在 3D 空间里的全息透明波形弧屏（轻薄通透，不抢人体视觉焦点）
+const arc1 = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.92, 0.92, 0.30, 72, 1, true),
+  new THREE.MeshBasicMaterial({ map: makeCurvedHudTexture(0), transparent: true, opacity: 0.34, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
+);
+arc1.position.y = 1.02;
+orbitUiGroup.add(arc1);
+orbitalRings.push({ obj: arc1, speed: 0.09 });
+
+const arc2 = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.71, 0.71, 0.20, 64, 1, true),
+  new THREE.MeshBasicMaterial({ map: makeCurvedHudTexture(1), transparent: true, opacity: 0.26, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
+);
+arc2.position.y = 1.42;
+orbitUiGroup.add(arc2);
+orbitalRings.push({ obj: arc2, speed: -0.12 });
+
+// =========================================================================
+// 4. 上升全息星尘能量微粒（环绕人体的空气漂浮光点）
+// =========================================================================
+const PARTICLE_N = 320;
+const pPos = new Float32Array(PARTICLE_N * 3);
+const pVel = new Float32Array(PARTICLE_N);
+for (let i = 0; i < PARTICLE_N; i++) {
+  const a = Math.random() * Math.PI * 2;
+  const r = 0.22 + Math.random() * 0.95;
+  pPos[i*3] = Math.cos(a) * r;
+  pPos[i*3+1] = 0.12 + Math.random() * 2.05;
+  pPos[i*3+2] = Math.sin(a) * r;
+  pVel[i] = 0.09 + Math.random() * 0.22;
+}
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+const pMat = new THREE.PointsMaterial({
+  size: 0.032,
+  map: makeRadialGlowTex('rgba(230,254,255,1)', 'rgba(100,228,255,0.75)', 'rgba(0,0,0,0)'),
+  transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false
+});
+const airParticles = new THREE.Points(pGeo, pMat);
+scene.add(airParticles);
+
+// =========================================================================
+// 5. 核心：支持 SkinnedMesh 的解剖明暗 + Fresnel 边缘全息着色器 + 纤细三角网叠加
+// =========================================================================
+const holoUniforms = {
+  uTime: { value: 0 },
+  uScanOn: { value: 1.0 },
+  uInnerColor: { value: new THREE.Color(0x072d4d) },
+  uMidColor:   { value: new THREE.Color(0x1f7db8) },
+  uRimColor:   { value: new THREE.Color(0x9cf2ff) },
+  uAlpha: { value: 0.88 }
+};
+
+function createFresnelHoloMaterial(isSkinned) {
+  return new THREE.ShaderMaterial({
+    uniforms: holoUniforms,
+    transparent: true,
+    depthWrite: true,
+    side: THREE.FrontSide,
+    blending: THREE.NormalBlending,
+    vertexShader: `
+      #include <common>
+      ${isSkinned ? '#include <skinning_pars_vertex>' : ''}
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+      void main() {
+        vec3 objectNormal = vec3(normal);
+        vec3 transformed = vec3(position);
+        ${isSkinned ? `
+          #include <skinbase_vertex>
+          #include <skinnormal_vertex>
+          #include <skinning_vertex>
+        ` : ''}
+        vec4 wp = modelMatrix * vec4(transformed, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uScanOn;
+      uniform vec3 uInnerColor;
+      uniform vec3 uMidColor;
+      uniform vec3 uRimColor;
+      uniform float uAlpha;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+      void main() {
+        vec3 N = normalize(vWorldNorm);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        // 解剖级三点软雕塑明暗：清晰勾勒眼眶、鼻梁、锁骨、胸腹肌与股四头肌起伏！
+        float ndv = clamp(dot(N, V), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndv, 2.35);
+        float key = max(0.0, dot(N, normalize(vec3(0.45, 0.72, 0.55))));
+        float fill = max(0.0, dot(N, normalize(vec3(-0.6, 0.2, 0.45)))) * 0.45;
+        float sculpt = clamp(0.18 + key * 0.62 + fill, 0.0, 1.0);
+
+        float fineLines = 0.92 + 0.08 * sin(vWorldPos.y * 185.0 - uTime * 3.8);
+        float scanY = 0.14 + mod(uTime * 0.36, 1.85);
+        float beam = uScanOn * exp(-pow((vWorldPos.y - scanY) * 18.0, 2.0));
+        float footGlow = exp(-max(0.0, vWorldPos.y - 0.12) * 4.5) * 0.28;
+
+        vec3 baseCol = mix(uInnerColor, uMidColor, sculpt);
+        vec3 col = mix(baseCol, uRimColor * 1.35, fresnel) * fineLines + vec3(0.55, 0.94, 1.0) * (beam * 0.42 + footGlow);
+        float a = (0.34 + fresnel * 0.58 + beam * 0.22) * uAlpha;
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.94));
+      }
+    `
+  });
+}
+
+function createWireHoloMaterial(isSkinned) {
+  return new THREE.MeshBasicMaterial({
+    color: 0x62d8ff,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.FrontSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+}
+
+// =========================================================================
+// 6. 模型加载管线（自动归一化身高 1.78m、接地、套三层全息材质 & 动画）
+// =========================================================================
+const MODEL_MAP = {
+  athletic: { url: '/models/athletic_male_cc0.glb', label: '写实雕塑人体素模 (18,900 三角面 · CC0)' },
+  xbot:     { url: '/models/Xbot.glb',              label: 'Xbot 骨骼步态模型 (49,112 三角面 · 67 骨骼)' },
+  asian:    { url: '/models/Asian_M_1_Default.glb', label: '写实亚裔人体模型 (58,724 三角面 · 99 骨骼)' },
+  base:     { url: '/models/male_base_mesh.glb',    label: '轻量骨骼素模 (1,804 三角面 · 56 骨骼)' }
+};
+
+const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
+let avatarRoot = null;
+let mixer = null;
+let actions = {};
+let wireMeshes = [];
+let fresnelMeshes = [];
+let nodePointClouds = [];
+let currentModelMeta = '';
+
+const uiState = {
+  fresnel: true,
+  wire: true,
+  nodes: true,
+  scanBeam: true,
+  pedestal: true,
+  orbitUi: true,
+  particles: true,
+  callouts: true,
+  cleanMode: false,
+  bloomStrength: 0.42,
+  wireOpacity: 0.14
+};
+
+function clearAvatar() {
+  if (avatarRoot) {
+    scene.remove(avatarRoot);
+    avatarRoot = null;
+  }
+  if (mixer) { mixer.stopAllAction(); mixer = null; }
+  actions = {};
+  wireMeshes = [];
+  fresnelMeshes = [];
+  nodePointClouds = [];
+}
+
+function applyHologramToGltf(gltf, label) {
+  clearAvatar();
+  const root = new THREE.Group();
+  const model = gltf.scene;
+  root.add(model);
+
+  // 收集原始网格，先更新矩阵计算包围盒并自动缩放到 1.78m、脚底对齐底座顶面 y = 0.115
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  const scale = size.y > 0.001 ? 1.78 / size.y : 1;
+  model.scale.setScalar(scale);
+  model.position.set(-center.x * scale, -box.min.y * scale + 0.115, -center.z * scale);
+  model.updateMatrixWorld(true);
+
+  const origMeshes = [];
+  model.traverse((obj) => {
+    if (obj.isMesh) origMeshes.push(obj);
+  });
+
+  const nodeGlowTex = makeRadialGlowTex('rgba(240,254,255,1)', 'rgba(105,232,255,0.85)', 'rgba(0,0,0,0)');
+  let totalTris = 0;
+
+  for (const m of origMeshes) {
+    const geo = m.geometry;
+    const isSkinned = !!m.isSkinnedMesh;
+    if (geo.index) totalTris += geo.index.count / 3;
+    else if (geo.attributes.position) totalTris += geo.attributes.position.count / 3;
+
+    // 1) 主体：Fresnel 体积辉光全息皮肤
+    m.material = createFresnelHoloMaterial(isSkinned);
+    m.frustumCulled = false;
+    fresnelMeshes.push(m);
+
+    // 2) 叠加层：三角网格线框（若为 SkinnedMesh 则绑定同一骨架同步变形！）
+    const wMat = createWireHoloMaterial(isSkinned);
+    wMat.opacity = uiState.wireOpacity;
+    let wMesh;
+    if (isSkinned) {
+      wMesh = new THREE.SkinnedMesh(geo, wMat);
+      wMesh.bind(m.skeleton, m.bindMatrix);
+    } else {
+      wMesh = new THREE.Mesh(geo, wMat);
+    }
+    wMesh.position.copy(m.position);
+    wMesh.quaternion.copy(m.quaternion);
+    wMesh.scale.copy(m.scale);
+    wMesh.frustumCulled = false;
+    wMesh.visible = uiState.wire;
+    m.parent.add(wMesh);
+    wireMeshes.push(wMesh);
+
+    // 3) 静态或顶点数适中网格：抽取星尘交点微光（每间隔数个顶点采样一次，打造参考图里的网格亮星点）
+    if (!isSkinned && geo.attributes.position) {
+      const src = geo.attributes.position;
+      const stride = Math.max(1, Math.floor(src.count / 650));
+      const pts = [];
+      for (let i = 0; i < src.count; i += stride) {
+        pts.push(src.getX(i), src.getY(i), src.getZ(i));
+      }
+      const pG = new THREE.BufferGeometry();
+      pG.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      const pM = new THREE.PointsMaterial({
+        size: 0.017, map: nodeGlowTex, transparent: true, opacity: 0.88,
+        blending: THREE.AdditiveBlending, depthWrite: false
+      });
+      const pc = new THREE.Points(pG, pM);
+      pc.position.copy(m.position);
+      pc.quaternion.copy(m.quaternion);
+      pc.scale.copy(m.scale);
+      pc.visible = uiState.nodes;
+      m.parent.add(pc);
+      nodePointClouds.push(pc);
+    }
+  }
+
+  // 绑定骨骼动画（如 Xbot.glb 自带的 walk / idle / run）
+  const animSel = document.getElementById('animSel');
+  if (gltf.animations && gltf.animations.length) {
+    mixer = new THREE.AnimationMixer(model);
+    gltf.animations.forEach((clip) => {
+      actions[clip.name] = mixer.clipAction(clip);
+    });
+    animSel.style.display = '';
+    const defaultAnim = actions.walk ? 'walk' : gltf.animations[0].name;
+    animSel.value = defaultAnim;
+    actions[defaultAnim].play();
+  } else {
+    animSel.style.display = 'none';
+  }
+
+  avatarRoot = root;
+  scene.add(root);
+  currentModelMeta = `${label} · 实测 ${Math.round(totalTris).toLocaleString()} 三角面`;
+  document.getElementById('modelInfo').textContent = currentModelMeta;
+  document.getElementById('loadingTip').style.display = 'none';
+}
+
+function loadModelKey(key) {
+  const info = MODEL_MAP[key];
+  const tip = document.getElementById('loadingTip');
+  tip.textContent = `正在加载 ${info.label}…`;
+  tip.style.display = 'block';
+  loader.load(
+    info.url,
+    (gltf) => applyHologramToGltf(gltf, info.label),
+    undefined,
+    (err) => {
+      tip.textContent = `模型加载失败：${err.message || err}`;
+    }
+  );
+}
+
+// =========================================================================
+// 7. 纤细透明科幻 3D 牵引线仪表卡（贴合参考图悬浮 HUD 美学）
+// =========================================================================
+const CALLOUTS = [
+  { p: new THREE.Vector3(-0.18, 1.56, 0.05), side: -1, dx: -165, dy: -46, title: 'NEURO BALANCE', val: '94.2%', kind: 'bars' },
+  { p: new THREE.Vector3( 0.16, 1.54, 0.04), side:  1, dx:  165, dy: -48, title: 'GAIT SCORE',    val: '88 / 100', kind: 'ring', pct: 0.88 },
+  { p: new THREE.Vector3( 0.24, 1.18, 0.06), side:  1, dx:  188, dy:  -6, title: 'STRIDE CADENCE',val: '108 / min', kind: 'wave' },
+  { p: new THREE.Vector3(-0.22, 0.90, 0.04), side: -1, dx: -182, dy:  16, title: 'L/R SYMMETRY',  val: '92.6%', kind: 'ring', pct: 0.926 },
+  { p: new THREE.Vector3( 0.16, 0.62, 0.05), side:  1, dx:  176, dy:  24, title: 'CLEARANCE',     val: '4.8 cm', kind: 'wave' },
+  { p: new THREE.Vector3( 0.14, 0.42, 0.06), side:  1, dx:  165, dy:  68, title: 'IMPACT FORCE',  val: '972 N',  kind: 'bars' }
+];
+
+function drawCallouts(t) {
+  const w = window.innerWidth, h = window.innerHeight;
+  hudCtx.clearRect(0, 0, w, h);
+  if (!uiState.callouts || uiState.cleanMode) return;
+
+  hudCtx.save();
+  for (const c of CALLOUTS) {
+    const v = c.p.clone().project(camera);
+    if (v.z > 1) continue;
+    const sx = (v.x * 0.5 + 0.5) * w;
+    const sy = (0.5 - v.y * 0.5) * h;
+
+    const cw = 132, ch = 46;
+    const elbowX = sx + c.side * 46;
+    const elbowY = sy + c.dy * 0.65;
+    const bx = Math.max(16, Math.min(w - cw - 16, sx + c.dx - (c.side < 0 ? cw : 0)));
+    const by = Math.max(70, Math.min(h - ch - 70, sy + c.dy - ch * 0.5));
+    const ax = c.side < 0 ? bx + cw : bx;
+    const ay = by + ch * 0.5;
+
+    // 发光锚点 + 极细 1px 科幻折线
+    hudCtx.beginPath();
+    hudCtx.arc(sx, sy, 2.8, 0, Math.PI * 2);
+    hudCtx.fillStyle = '#e0fbff';
+    hudCtx.shadowColor = '#38bdf8'; hudCtx.shadowBlur = 10;
+    hudCtx.fill();
+    hudCtx.shadowBlur = 0;
+
+    hudCtx.beginPath();
+    hudCtx.moveTo(sx, sy);
+    hudCtx.lineTo(elbowX, elbowY);
+    hudCtx.lineTo(ax, ay);
+    hudCtx.strokeStyle = 'rgba(130, 232, 255, 0.62)';
+    hudCtx.lineWidth = 1;
+    hudCtx.stroke();
+
+    // 极通透科幻数据框（不遮挡后方全息光影）
+    hudCtx.fillStyle = 'rgba(8, 36, 62, 0.34)';
+    hudCtx.strokeStyle = 'rgba(118, 232, 255, 0.48)';
+    hudCtx.lineWidth = 1;
+    hudCtx.beginPath();
+    hudCtx.roundRect(bx, by, cw, ch, 4);
+    hudCtx.fill();
+    hudCtx.stroke();
+
+    // 顶部细高光装饰条
+    hudCtx.fillStyle = 'rgba(145, 240, 255, 0.85)';
+    hudCtx.fillRect(bx + 6, by, 28, 1.5);
+
+    hudCtx.fillStyle = 'rgba(155, 228, 255, 0.82)';
+    hudCtx.font = '600 9px Consolas, "Segoe UI", sans-serif';
+    hudCtx.fillText(c.title, bx + 8, by + 13);
+
+    hudCtx.fillStyle = '#ebfcff';
+    hudCtx.font = '700 12px "Segoe UI", sans-serif';
+    hudCtx.fillText(c.val, bx + 8, by + 31);
+
+    // 右侧微图
+    if (c.kind === 'ring') {
+      const rx = bx + cw - 20, ry = by + 24, rr = 12;
+      hudCtx.beginPath(); hudCtx.arc(rx, ry, rr, 0, Math.PI * 2);
+      hudCtx.strokeStyle = 'rgba(110, 230, 255, 0.22)'; hudCtx.lineWidth = 2.4; hudCtx.stroke();
+      hudCtx.beginPath(); hudCtx.arc(rx, ry, rr, -Math.PI/2, -Math.PI/2 + Math.PI*2*c.pct);
+      hudCtx.strokeStyle = '#7ceeff'; hudCtx.lineWidth = 2.4; hudCtx.stroke();
+    } else if (c.kind === 'wave') {
+      hudCtx.beginPath();
+      for (let x = 0; x <= 42; x += 2) {
+        const wy = by + 35 - Math.abs(Math.sin(x * 0.22 + t * 3.5)) * 16;
+        x === 0 ? hudCtx.moveTo(bx + cw - 48 + x, wy) : hudCtx.lineTo(bx + cw - 48 + x, wy);
+      }
+      hudCtx.strokeStyle = '#7ceeff'; hudCtx.lineWidth = 1.3; hudCtx.stroke();
+    } else {
+      for (let i = 0; i < 5; i++) {
+        const bh = 6 + ((Math.sin(t * 2.5 + i * 1.3) + 1) * 0.5) * 16;
+        hudCtx.fillStyle = i % 2 === 0 ? 'rgba(124,238,255,0.85)' : 'rgba(56,189,248,0.55)';
+        hudCtx.fillRect(bx + cw - 44 + i * 7, by + 38 - bh, 4, bh);
+      }
+    }
+  }
+  hudCtx.restore();
+}
+
+// =========================================================================
+// 8. 开关抽屉、拖放 .glb 预览与事件绑定
+// =========================================================================
+const SW_DEFS = [
+  { key: 'fresnel',   name: 'Fresnel 边缘辉光皮肤',  desc: '正视通透 + 边缘亮冰蓝轮廓光' },
+  { key: 'wire',      name: '高密三角网线框 (Plexus)', desc: '覆盖真实人体拓扑的发光三角网' },
+  { key: 'nodes',     name: '网格交点星尘微光',       desc: '人体表面闪烁的拓扑星尘节点' },
+  { key: 'scanBeam',  name: '全息动态扫描光束',       desc: '沿全身上下巡扫的激光亮带' },
+  { key: 'pedestal',  name: '金属投影底座与光锥',     desc: '8卡爪工业底座 + 体积上升光柱' },
+  { key: 'orbitUi',   name: '3D 弯曲全息弧屏与轨道',  desc: '环绕胸/腰/踝的透明波形弧屏' },
+  { key: 'particles', name: '上升全息光点尘埃',       desc: '空气中漂浮上升的 320 颗光粒' },
+  { key: 'callouts',  name: '关节 3D 牵引线仪表卡',   desc: '6 组纤细透明科幻指示卡' }
+];
+
+function buildDrawer() {
+  document.getElementById('drawerBody').innerHTML = `
+    <div class="sec">图层与数据开关</div>
+    ${SW_DEFS.map(d => `
+      <label class="sw-row">
+        <div><b>${d.name}</b><small>${d.desc}</small></div>
+        <span class="switch"><input type="checkbox" data-k="${d.key}" ${uiState[d.key] ? 'checked' : ''}><span class="knob"></span></span>
+      </label>
+    `).join('')}
+    <div class="sec">全息光影微调</div>
+    <div class="slider-row">
+      <div><span>Bloom 光学泛光强度</span><b id="valBloom">${uiState.bloomStrength.toFixed(2)}</b></div>
+      <input type="range" id="rngBloom" min="0" max="1.6" step="0.02" value="${uiState.bloomStrength}">
+    </div>
+    <div class="slider-row">
+      <div><span>三角网线框透明度</span><b id="valWire">${uiState.wireOpacity.toFixed(2)}</b></div>
+      <input type="range" id="rngWire" min="0.05" max="0.65" step="0.01" value="${uiState.wireOpacity}">
+    </div>
+  `;
+}
+buildDrawer();
+
+document.getElementById('drawerBody').addEventListener('change', (e) => {
+  const k = e.target.dataset.k;
+  if (!k) return;
+  uiState[k] = e.target.checked;
+  if (k === 'fresnel') fresnelMeshes.forEach(m => m.visible = uiState.fresnel);
+  if (k === 'wire') wireMeshes.forEach(m => m.visible = uiState.wire);
+  if (k === 'nodes') nodePointClouds.forEach(p => p.visible = uiState.nodes);
+  if (k === 'scanBeam') holoUniforms.uScanOn.value = uiState.scanBeam ? 1 : 0;
+  if (k === 'pedestal') pedestalGroup.visible = uiState.pedestal;
+  if (k === 'orbitUi') orbitUiGroup.visible = uiState.orbitUi;
+  if (k === 'particles') airParticles.visible = uiState.particles;
+});
+
+document.getElementById('drawerBody').addEventListener('input', (e) => {
+  if (e.target.id === 'rngBloom') {
+    uiState.bloomStrength = Number(e.target.value);
+    bloomPass.strength = uiState.bloomStrength;
+    document.getElementById('valBloom').textContent = uiState.bloomStrength.toFixed(2);
+  } else if (e.target.id === 'rngWire') {
+    uiState.wireOpacity = Number(e.target.value);
+    wireMeshes.forEach(m => { m.material.opacity = uiState.wireOpacity; });
+    document.getElementById('valWire').textContent = uiState.wireOpacity.toFixed(2);
+  }
+});
+
+document.getElementById('modelSel').addEventListener('change', (e) => loadModelKey(e.target.value));
+document.getElementById('animSel').addEventListener('change', (e) => {
+  Object.values(actions).forEach(a => a.stop());
+  if (actions[e.target.value]) actions[e.target.value].reset().play();
+});
+document.getElementById('btnOrbit').addEventListener('click', (e) => {
+  controls.autoRotate = !controls.autoRotate;
+  e.target.classList.toggle('on', controls.autoRotate);
+});
+document.getElementById('btnFront').addEventListener('click', () => { camera.position.set(0, 1.24, 3.85); controls.target.set(0, 1.02, 0); });
+document.getElementById('btnSide').addEventListener('click', () => { camera.position.set(3.80, 1.22, 0.15); controls.target.set(0, 1.02, 0); });
+document.getElementById('btnDrawer').addEventListener('click', () => document.getElementById('drawer').classList.toggle('closed'));
+document.getElementById('btnCloseDrawer').addEventListener('click', () => document.getElementById('drawer').classList.add('closed'));
+document.getElementById('btnClean').addEventListener('click', (e) => {
+  uiState.cleanMode = !uiState.cleanMode;
+  e.target.classList.toggle('on', uiState.cleanMode);
+  document.getElementById('bottomBar').style.opacity = uiState.cleanMode ? '0' : '1';
+});
+document.getElementById('btnSnap').addEventListener('click', () => {
+  composer.render();
+  const a = document.createElement('a');
+  a.href = renderer.domElement.toDataURL('image/png');
+  a.download = `holo-human-threejs-${Date.now()}.png`;
+  a.click();
+});
+
+// 支持直接拖入本地任意 .glb 文件实时套上全息 Shader 预览
+const dropHint = document.getElementById('dropHint');
+window.addEventListener('dragover', (e) => { e.preventDefault(); dropHint.classList.add('show'); });
+window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) dropHint.classList.remove('show'); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropHint.classList.remove('show');
+  const file = e.dataTransfer?.files?.[0];
+  if (!file || !/\.gl(b|tf)$/i.test(file.name)) return;
+  const url = URL.createObjectURL(file);
+  document.getElementById('loadingTip').textContent = `正在加载自定义模型 ${file.name}…`;
+  document.getElementById('loadingTip').style.display = 'block';
+  loader.load(url, (gltf) => {
+    applyHologramToGltf(gltf, `自定义模型 (${file.name})`);
+    URL.revokeObjectURL(url);
+  });
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() === 'h' && e.target.tagName !== 'INPUT' && e.target.tagName !== 'SELECT') {
+    document.getElementById('btnClean').click();
+  }
+});
+
+function onResize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const dpr = Math.min(window.devicePixelRatio, 2);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  hudCanvas.width = Math.round(w * dpr);
+  hudCanvas.height = Math.round(h * dpr);
+  hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', onResize);
+onResize();
+
+// =========================================================================
+// 9. 主渲染循环
+// =========================================================================
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  const elapsed = clock.elapsedTime;
+
+  holoUniforms.uTime.value = elapsed;
+  coneUniforms.uTime.value = elapsed;
+  if (mixer) mixer.update(dt);
+
+  for (const r of orbitalRings) r.obj.rotation.y += dt * r.speed;
+
+  // 上升全息微粒
+  if (uiState.particles) {
+    const arr = pGeo.attributes.position.array;
+    for (let i = 0; i < PARTICLE_N; i++) {
+      arr[i*3 + 1] += pVel[i] * dt;
+      if (arr[i*3 + 1] > 2.2) arr[i*3 + 1] = 0.12;
+    }
+    pGeo.attributes.position.needsUpdate = true;
+  }
+
+  // 轻微呼吸光强
+  coreLight.intensity = 3.8 + Math.sin(elapsed * 2.4) * 0.45;
+
+  controls.update();
+  composer.render();
+  drawCallouts(elapsed);
+}
+
+loadModelKey('athletic');
+animate();
+</script>
+</body>
+</html>

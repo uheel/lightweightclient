@@ -23,12 +23,16 @@ import {
   getDeviceReport,
   getRadars,
   getRadarTypes,
+  getStoredProperties,
+  isSlim,
+  isUltraTtsType,
   supportsCall,
+  supportsTts,
   WORKING_TYPE,
   type DeviceReport,
   type Radar,
 } from "../api/device";
-import { getAlertTypes, type AlertType } from "../api/alertType";
+import { DEFAULT_TTS_TEMPLATE, getAlertTypes, TTS_PHONE, type AlertType } from "../api/alertType";
 import { getMasters, type MasterOption } from "../api/master";
 import { getRoomDesign, radarElements, roomSize, type Room } from "../api/room";
 import type { LayoutRange, Scene } from "../api/scene";
@@ -52,6 +56,13 @@ import {
 } from "./engine";
 import MiniRoomCanvas from "./MiniRoomCanvas";
 import { buildPresetConfig, enforceFixedSupervision, inferPreset, SCENE_PRESET_LIST, SCENE_PRESETS, type ScenePresetKey } from "./presets";
+import {
+  ALARM_SENSITIVITY_OPTIONS,
+  DEFAULT_ALARM_SENSITIVITY,
+  extractSensitivityFromProperties,
+  supportsAlarmSensitivity,
+  type AlarmSensitivity,
+} from "./sensitivity";
 import provisioningQr from "./assets/provisioning-qr.jpg";
 import "./setup.css";
 
@@ -166,6 +177,8 @@ export default function RadarSetupWizard({
   // Step 4: 告警、通话、长者
   const [alarms, setAlarms] = useState<AlarmSelection[]>([]);
   const [callable, setCallable] = useState(false);
+  const [ttsSupported, setTtsSupported] = useState(false);
+  const [hadExistingTts, setHadExistingTts] = useState(false);
   const [callCfg, setCallCfg] = useState<CallSetupConfig>({ mode: "none" });
   const [memberCfg, setMemberCfg] = useState<MemberSetupConfig>({ enabled: false, realName: "", phoneNumber: "" });
 
@@ -184,7 +197,6 @@ export default function RadarSetupWizard({
   const activeSn = (activeDevice?.sn || sn).trim();
   const activeType = activeDevice?.deviceType ?? deviceType;
   const hasZones = ZONE_TYPES.has(activeType);
-  const is13 = activeType === 13;
 
   // 订阅当前设备的实时 SignalR 数据（用于 Step 2 秒级上线检测 + Step 5 实时验收）
   const liveMap = useLiveMap(open && activeSn ? [activeSn] : []);
@@ -196,22 +208,23 @@ export default function RadarSetupWizard({
     setOnlineState((cur) => ({ ...cur, online: true, lastAt: live.updatedAt }));
   }, [live?.updatedAt]);
 
-  // 型号变化时检查是否支持通话
+  // 型号变化时检查是否支持通话 / TTS
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    supportsCall(activeType).then(
-      (ok) => {
-        if (!alive) return;
-        setCallable(ok);
-        setCallCfg((cur) => {
-          if (!ok && (cur.mode === "master" || cur.mode === "phone")) return { mode: "none" };
-          if (ok && cur.mode === "tts") return { mode: "none" };
-          return cur;
-        });
-      },
-      () => alive && setCallable(false),
-    );
+    Promise.all([
+      supportsCall(activeType).catch(() => false),
+      supportsTts(activeType).catch(() => isUltraTtsType(activeType)),
+    ]).then(([canCall, canTts]) => {
+      if (!alive) return;
+      setCallable(canCall);
+      setTtsSupported(canTts);
+      setCallCfg((cur) => {
+        if (!canCall && (cur.mode === "master" || cur.mode === "phone")) return { mode: "none" };
+        if (cur.mode === "tts" && (!canTts || (canCall && !isSlim(activeType)))) return { mode: "none" };
+        return cur;
+      });
+    });
     return () => {
       alive = false;
     };
@@ -226,9 +239,49 @@ export default function RadarSetupWizard({
         enabled: item.defaultOn,
         minutes: item.leaveDelay ?? (item.duration ? Math.min(item.duration, maxMinutes(activeType)) : undefined),
         callMaster: item.defaultCall,
+        sensitivity: supportsAlarmSensitivity(activeType, item.recipeId)
+          ? (item.defaultSensitivity ?? DEFAULT_ALARM_SENSITIVITY)
+          : undefined,
       })),
     );
   }, [preset, activeType]);
+
+  // 已有设备回显平台保存的跌倒/坐地灵敏度判定时间与 TTS 语音留言电话
+  useEffect(() => {
+    if (!open || deviceMode !== "existing" || !activeDevice?.sn) {
+      setHadExistingTts(false);
+      return;
+    }
+    let alive = true;
+    getStoredProperties(activeDevice.sn)
+      .then((stored) => {
+        if (!alive) return;
+        const rawPhone = stored[TTS_PHONE]?.value;
+        const ttsPhone = typeof rawPhone === "string" || typeof rawPhone === "number" ? String(rawPhone).trim() : "";
+        setHadExistingTts(!!ttsPhone);
+        if (ttsPhone && !callable && ttsSupported) {
+          setCallCfg((cur) => (cur.mode === "none" ? { mode: "tts", phone: ttsPhone } : cur));
+        }
+        const sensMap = extractSensitivityFromProperties(activeType, stored);
+        if (!Object.keys(sensMap).length) return;
+        setAlarms((list) =>
+          list.map((a) => {
+            if (!supportsAlarmSensitivity(activeType, a.item.recipeId)) return a;
+            const info = sensMap[a.item.recipeId];
+            if (!info) return a;
+            return {
+              ...a,
+              sensitivity: info.level ?? (a.enabled ? undefined : (a.sensitivity ?? DEFAULT_ALARM_SENSITIVITY)),
+              deviceSeconds: info.seconds,
+            };
+          }),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [open, deviceMode, activeDevice?.sn, activeType, preset, callable, ttsSupported]);
 
   // 初始化加载机构数据
   useEffect(() => {
@@ -610,6 +663,10 @@ export default function RadarSetupWizard({
 
   async function executePipeline() {
     const dev = activeDevice;
+    const effectiveCall: CallSetupConfig = {
+      ...callCfg,
+      ...(callCfg.mode === "none" && hadExistingTts ? { disableTts: true } : {}),
+    };
     const plan = {
       orgId: s.orgId,
       deviceMode: dev ? ("existing" as const) : deviceMode,
@@ -633,17 +690,27 @@ export default function RadarSetupWizard({
       qlConfig: hasZones ? qlConfig : undefined,
       alarms,
       customScenes,
-      call: callCfg,
+      call: effectiveCall,
       member: memberCfg,
     };
 
     setRunning(true);
     setFatalError(undefined);
     setResult(undefined);
-    setTasks(initialTasks(plan));
+    let latestTasks = initialTasks(plan);
+    setTasks(latestTasks);
     try {
-      const res = await runAutoSetup(plan, (next) => setTasks(next));
+      const res = await runAutoSetup(plan, (next) => {
+        latestTasks = next;
+        setTasks(next);
+      });
       setResult(res);
+      const callTask = latestTasks.find((t) => t.key === "call");
+      if (effectiveCall.mode === "tts" && (callTask?.status === "ok" || callTask?.status === "warn")) {
+        setHadExistingTts(true);
+      } else if (effectiveCall.mode === "none" && callTask?.status === "ok") {
+        setHadExistingTts(false);
+      }
       // 执行后锁定已建/已绑的房间与设备，点「重试失败项」时直接复用，不重复建房
       if (res.roomId) {
         setRoomMode("existing");
@@ -678,6 +745,7 @@ export default function RadarSetupWizard({
   /** 继续配置下一台雷达：保留楼栋、楼层与通话选择，清空 SN 和房间号 */
   function startNextRadar() {
     setDeviceMode("new");
+    setHadExistingTts(false);
     setSelectedDeviceId(undefined);
     setRegisteredDevice(undefined);
     setSn("");
@@ -1328,15 +1396,30 @@ export default function RadarSetupWizard({
                     const isLeave = a.item.leaveDelay !== undefined;
                     const isStay = a.item.duration !== undefined;
                     const delaySupported = isLeave ? supportsLeaveDelay(activeType) : true;
+                    const sensKind = supportsAlarmSensitivity(activeType, a.item.recipeId) ? a.item.recipeId : undefined;
+                    const sensOptions = sensKind ? ALARM_SENSITIVITY_OPTIONS[sensKind] : undefined;
                     return (
                       <div key={a.item.label} className={`setup-alarm-row${a.enabled && supported ? " on" : ""}${!supported ? " disabled" : ""}`}>
                         <Tooltip title={!supported ? compat.reason : undefined}>
                           <Checkbox
                             checked={a.enabled && supported}
                             disabled={!supported}
-                            onChange={(e) =>
-                              setAlarms((list) => list.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)))
-                            }
+                            onChange={(e) => {
+                              const nextOn = e.target.checked;
+                              setAlarms((list) =>
+                                list.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        enabled: nextOn,
+                                        ...(nextOn && sensKind && !x.sensitivity
+                                          ? { sensitivity: x.item.defaultSensitivity ?? DEFAULT_ALARM_SENSITIVITY }
+                                          : {}),
+                                      }
+                                    : x,
+                                ),
+                              );
+                            }}
                           />
                         </Tooltip>
                         <div className="setup-alarm-main">
@@ -1356,6 +1439,37 @@ export default function RadarSetupWizard({
                         </div>
                         {a.enabled && supported && (
                           <div className="setup-alarm-ctrl">
+                            {sensOptions && (
+                              <Space size={6}>
+                                <span className="muted small">灵敏度</span>
+                                <Radio.Group
+                                  size="small"
+                                  optionType="button"
+                                  buttonStyle="solid"
+                                  value={a.sensitivity ?? ""}
+                                  onChange={(e) => {
+                                    const val = e.target.value as AlarmSensitivity;
+                                    const hit = sensOptions.find((o) => o.level === val);
+                                    setAlarms((list) =>
+                                      list.map((x, i) =>
+                                        i === idx ? { ...x, sensitivity: val, deviceSeconds: hit?.seconds } : x,
+                                      ),
+                                    );
+                                  }}
+                                >
+                                  {sensOptions.map((opt) => (
+                                    <Radio.Button key={opt.level} value={opt.level}>
+                                      {opt.label} {opt.seconds}s
+                                    </Radio.Button>
+                                  ))}
+                                </Radio.Group>
+                                {!a.sensitivity && a.deviceSeconds !== undefined && (
+                                  <Tag color="warning" bordered={false} style={{ margin: 0 }}>
+                                    当前 {a.deviceSeconds}s
+                                  </Tag>
+                                )}
+                              </Space>
+                            )}
                             {isLeave && delaySupported && (
                               <Space size={4}>
                                 <span className="muted small">离开</span>
@@ -1448,7 +1562,7 @@ export default function RadarSetupWizard({
               <div className="setup-card">
                 <div className="setup-card-title">
                   <span>2. 紧急呼叫 / 电话提醒</span>
-                  <small>{callable ? "自动分配云对讲 SIP 账号，无需手动配服务器" : is13 ? "13 型支持平台电话语音留言（TTS）" : "当前型号不支持语音通话"}</small>
+                  <small>{callable ? "自动分配云对讲 SIP 账号，无需手动配服务器" : ttsSupported ? "支持平台电话语音留言（TTS，空文案自动按平台标准格式补齐）" : "当前型号不支持语音通话"}</small>
                 </div>
                 {callable ? (
                   <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -1497,7 +1611,7 @@ export default function RadarSetupWizard({
                       </div>
                     )}
                   </Space>
-                ) : is13 ? (
+                ) : ttsSupported ? (
                   <Space direction="vertical" size={10} style={{ width: "100%" }}>
                     <Radio.Group
                       value={callCfg.mode}
@@ -1518,7 +1632,13 @@ export default function RadarSetupWizard({
                           onChange={(e) => setCallCfg((cur) => ({ ...cur, phone: e.target.value }))}
                           placeholder="例如 13800138000"
                         />
+                        <span className="muted small">
+                          若机构对应告警尚未配置留言文案，下发时自动按平台格式「{DEFAULT_TTS_TEMPLATE.replace("#AlertName#", "告警名称")}」补齐；已有文案自动保留。
+                        </span>
                       </div>
+                    )}
+                    {callCfg.mode === "none" && hadExistingTts && (
+                      <span className="muted small">下发后将清空本机语音留言电话（仅本机生效，不改动机构级告警留言开关）。</span>
                     )}
                   </Space>
                 ) : (

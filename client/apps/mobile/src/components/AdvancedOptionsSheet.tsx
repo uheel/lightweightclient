@@ -1,14 +1,26 @@
 import { useState } from "react";
-import { Check } from "lucide-react";
-import { WORKING_TYPE } from "@radar/setup/api/device";
+import { Check, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
+import {
+  DEFAULT_TTS_TEMPLATE,
+  renderTtsVoiceMessage,
+  TTS_ALERT_NAME_TOKEN,
+  TTS_MAX_LENGTH,
+  TTS_VARIABLES,
+} from "@radar/setup/api/alertType";
+import { isSlim, isUltraTtsType, WORKING_TYPE } from "@radar/setup/api/device";
 import type { MasterOption } from "@radar/setup/api/master";
 import { CHECKOUT_REASONS } from "@radar/setup/api/member";
 import type { LayoutRange } from "@radar/setup/api/scene";
-import { getDeviceSceneProfile } from "@radar/setup/scenes/catalog";
+import { DEFAULT_ALERT_TYPE_NAMES, getDeviceSceneProfile } from "@radar/setup/scenes/catalog";
 import { maxMinutes } from "@radar/setup/scenes/plan";
-import { checkRecipeCompatibility, recipesForDeviceType, supportsLeaveDelay } from "@radar/setup/scenes/synthesizer";
+import { checkRecipeCompatibility, getRecipe, recipesForDeviceType, supportsLeaveDelay } from "@radar/setup/scenes/synthesizer";
 import type { AlarmSelection, CallSetupConfig, MemberSetupConfig } from "@radar/setup/setup/engine";
 import { SCENE_PRESETS, type ScenePresetKey } from "@radar/setup/setup/presets";
+import {
+  ALARM_SENSITIVITY_OPTIONS,
+  DEFAULT_ALARM_SENSITIVITY,
+  supportsAlarmSensitivity,
+} from "@radar/setup/setup/sensitivity";
 import { SelectField } from "./OptionPickerSheet";
 import { useToast } from "./Toast";
 
@@ -24,6 +36,8 @@ export function AdvancedOptionsContent({
   configSyncStatus,
   otherSceneNames,
   callable,
+  ttsSupported,
+  hadExistingTts,
   masters,
   callCfg,
   onCallCfgChange,
@@ -45,6 +59,8 @@ export function AdvancedOptionsContent({
   configSyncStatus?: "idle" | "loading" | "synced";
   otherSceneNames?: string[];
   callable: boolean;
+  ttsSupported?: boolean;
+  hadExistingTts?: boolean;
   masters: MasterOption[];
   callCfg: CallSetupConfig;
   onCallCfgChange: (next: CallSetupConfig) => void;
@@ -102,9 +118,140 @@ export function AdvancedOptionsContent({
     }
   }
 
-  const is13 = activeType === 13;
+  const canTts = ttsSupported ?? isUltraTtsType(activeType);
+  const showTtsWithCall = callable && canTts && isSlim(activeType);
+  const [ttsEditorOpen, setTtsEditorOpen] = useState(false);
   const supportsArea = getDeviceSceneProfile(activeType).supportsArea;
   const hasBedZone = !!zones?.some((z) => z.type === 5);
+
+  const ttsPreviewItems = alarms
+    .filter(
+      (a) =>
+        a.enabled &&
+        checkRecipeCompatibility(a.item.recipeId, {
+          deviceType: activeType,
+          workingType: supportsArea ? workingType : undefined,
+          zones: supportsArea ? zones : undefined,
+          areaMode: "auto",
+        }).ok,
+    )
+    .map((a) => {
+      const tid = getRecipe(a.item.recipeId)?.defaultAlertTypeId;
+      const alertName = (tid && DEFAULT_ALERT_TYPE_NAMES[tid]) || a.item.label;
+      return {
+        key: tid || a.item.recipeId,
+        alertName,
+        text: renderTtsVoiceMessage(callCfg.ttsTemplate, alertName),
+      };
+    })
+    .filter((item, index, arr) => arr.findIndex((x) => x.key === item.key) === index);
+
+  const isCustomTtsTemplate = !!callCfg.ttsTemplate?.trim();
+
+  function appendTtsToken(token: string) {
+    const base = callCfg.ttsTemplate ?? DEFAULT_TTS_TEMPLATE;
+    onCallCfgChange({ ...callCfg, ttsTemplate: `${base}${token}`.slice(0, TTS_MAX_LENGTH) });
+  }
+
+  const renderTtsFields = () => (
+    <>
+      <input
+        className="m-input mono"
+        inputMode="tel"
+        maxLength={11}
+        value={callCfg.phone ?? ""}
+        onChange={(e) => onCallCfgChange({ ...callCfg, phone: e.target.value })}
+        placeholder="接收告警外呼的 11 位手机号"
+      />
+      <div className="m-tts-tpl-box">
+        <button
+          type="button"
+          className="m-tts-tpl-head"
+          onClick={() => setTtsEditorOpen((v) => !v)}
+          aria-expanded={ttsEditorOpen}
+        >
+          <div className="m-row" style={{ gap: 6, minWidth: 0 }}>
+            <b style={{ fontSize: 12.5 }}>自动语音留言文案</b>
+            <span className={`m-chip ${isCustomTtsTemplate ? "primary" : "ok"}`}>
+              {isCustomTtsTemplate ? "已自定义" : "平台标准格式"}
+            </span>
+          </div>
+          <span className="m-tts-tpl-toggle">
+            {ttsEditorOpen ? "收起" : "预览 / 修改"}
+            {ttsEditorOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </span>
+        </button>
+
+        {!ttsEditorOpen ? (
+          <div className="m-tts-tpl-sample">
+            {ttsPreviewItems[0]?.text ?? renderTtsVoiceMessage(callCfg.ttsTemplate, "跌倒告警")}
+          </div>
+        ) : (
+          <div className="m-tts-tpl-body">
+            {ttsPreviewItems.length > 0 && (
+              <div className="m-tts-preview-list">
+                {ttsPreviewItems.slice(0, 4).map((p) => (
+                  <div key={p.key} className="m-tts-preview-item">
+                    <span className="m-tts-preview-name">{p.alertName}</span>
+                    <span className="m-tts-preview-text">{p.text}</span>
+                  </div>
+                ))}
+                {ttsPreviewItems.length > 4 && (
+                  <div className="small muted">另有 {ttsPreviewItems.length - 4} 项已启用告警将按同一模板自动生成</div>
+                )}
+              </div>
+            )}
+
+            <textarea
+              className="m-input m-tts-textarea"
+              rows={3}
+              maxLength={TTS_MAX_LENGTH}
+              value={callCfg.ttsTemplate ?? DEFAULT_TTS_TEMPLATE}
+              onChange={(e) => onCallCfgChange({ ...callCfg, ttsTemplate: e.target.value })}
+              placeholder={DEFAULT_TTS_TEMPLATE}
+            />
+
+            <div className="m-tts-vars" aria-label="插入平台变量">
+              <button
+                type="button"
+                className="m-tts-var-btn primary"
+                onClick={() => appendTtsToken(TTS_ALERT_NAME_TOKEN)}
+              >
+                + 告警名称
+              </button>
+              {TTS_VARIABLES.map((v) => (
+                <button
+                  key={v.token}
+                  type="button"
+                  className="m-tts-var-btn"
+                  onClick={() => appendTtsToken(v.token)}
+                >
+                  + {v.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="m-tts-tpl-foot">
+              <span className="small muted">
+                {isCustomTtsTemplate
+                  ? "已修改模板，下发后将更新本机构对应告警类型的语音留言文案（同机构设备共用）。"
+                  : "默认仅在机构留言为空时按平台标准格式自动补齐；如机构已有文案会自动保留。"}
+              </span>
+              {isCustomTtsTemplate && (
+                <button
+                  type="button"
+                  className="m-tts-reset-btn"
+                  onClick={() => onCallCfgChange({ ...callCfg, ttsTemplate: undefined })}
+                >
+                  <RotateCcw size={12} /> 恢复自动默认
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
   const existingIds = new Set(alarms.map((a) => a.item.recipeId));
   const extraRecipes = recipesForDeviceType(activeType)
     .filter((r) => !existingIds.has(r.id))
@@ -160,7 +307,13 @@ export function AdvancedOptionsContent({
           const isLeave = a.item.leaveDelay !== undefined;
           const isStay = a.item.duration !== undefined;
           const delaySupported = isLeave ? supportsLeaveDelay(activeType) : true;
+          const sensKind = supportsAlarmSensitivity(activeType, a.item.recipeId) ? a.item.recipeId : undefined;
+          const sensOptions = sensKind ? ALARM_SENSITIVITY_OPTIONS[sensKind] : undefined;
           const enabled = a.enabled && supported;
+          const hasInlineRow =
+            (isLeave && delaySupported) ||
+            isStay ||
+            (callable && (callCfg.mode === "master" || callCfg.mode === "phone"));
           return (
             <div
               key={a.item.label}
@@ -193,13 +346,60 @@ export function AdvancedOptionsContent({
                       toast(compat.reason || "当前模式或区域不支持此告警", "warn");
                       return;
                     }
-                    onAlarmsChange(alarms.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x)));
+                    onAlarmsChange(
+                      alarms.map((x, i) => {
+                        if (i !== idx) return x;
+                        const nextOn = !x.enabled;
+                        return {
+                          ...x,
+                          enabled: nextOn,
+                          ...(nextOn && sensKind && !x.sensitivity
+                            ? { sensitivity: x.item.defaultSensitivity ?? DEFAULT_ALARM_SENSITIVITY }
+                            : {}),
+                        };
+                      }),
+                    );
                   }}
                   aria-label={a.item.label}
                 />
               </div>
 
-              {enabled && (isLeave && delaySupported || isStay || (callable && (callCfg.mode === "master" || callCfg.mode === "phone"))) && (
+              {enabled && sensOptions && (
+                <div className="m-alarm-sens">
+                  <div className="m-row" style={{ justifyContent: "space-between", gap: 6 }}>
+                    <span className="small muted">灵敏度</span>
+                    {!a.sensitivity && a.deviceSeconds !== undefined && (
+                      <span className="small" style={{ color: "var(--md-warn-fg)" }}>
+                        设备当前 {a.deviceSeconds}s（点选可改）
+                      </span>
+                    )}
+                  </div>
+                  <div className="m-seg m-seg-sm" role="group" aria-label={`${a.item.label}灵敏度`}>
+                    {sensOptions.map((opt) => {
+                      const active = a.sensitivity === opt.level;
+                      return (
+                        <button
+                          key={opt.level}
+                          type="button"
+                          aria-pressed={active}
+                          className={`m-seg-btn${active ? " active" : ""}`}
+                          onClick={() =>
+                            onAlarmsChange(
+                              alarms.map((x, i) =>
+                                i === idx ? { ...x, sensitivity: opt.level, deviceSeconds: opt.seconds } : x,
+                              ),
+                            )
+                          }
+                        >
+                          {opt.label} {opt.seconds}s
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {enabled && hasInlineRow && (
                 <div className="m-row" style={{ justifyContent: "space-between", paddingTop: 2 }}>
                   {isLeave && delaySupported && (
                     <div className="m-row" style={{ gap: 6 }}>
@@ -257,7 +457,7 @@ export function AdvancedOptionsContent({
             title="追加更多自定义告警"
             zIndex={130}
             value=""
-            placeholder="+ 追加更多告警（体征 / 夜间出没 / 滞留 / 语音等）"
+            placeholder="+ 追加更多告警（疑似跌倒 / 疑似坐地 / 体征 / 滞留等）"
             options={extraRecipes.map(({ recipe: r, compat }) => ({
               value: r.id,
               label: compat.ok ? `${r.name}（${r.category}）` : `${r.name}（${compat.shortTag ?? "不可用"}）`,
@@ -268,6 +468,7 @@ export function AdvancedOptionsContent({
               const hit = extraRecipes.find((x) => x.recipe.id === id);
               if (!hit || !hit.compat.ok) return;
               const r = hit.recipe;
+              const hasSens = supportsAlarmSensitivity(activeType, r.id);
               onAlarmsChange([
                 ...alarms,
                 {
@@ -281,10 +482,12 @@ export function AdvancedOptionsContent({
                     leaveDelay: r.leaveDelay?.defaultMin,
                     timeRange: r.defaultTimeRange,
                     defaultOn: true,
+                    ...(hasSens ? { defaultSensitivity: DEFAULT_ALARM_SENSITIVITY } : {}),
                   },
                   enabled: true,
                   minutes: r.leaveDelay?.defaultMin ?? (r.stayDuration ? Math.min(r.stayDuration.defaultMin, maxMinutes(activeType)) : undefined),
                   timeRange: r.defaultTimeRange,
+                  ...(hasSens ? { sensitivity: DEFAULT_ALARM_SENSITIVITY } : {}),
                 },
               ]);
             }}
@@ -304,6 +507,7 @@ export function AdvancedOptionsContent({
                 { v: "none" as const, l: "暂不配置" },
                 { v: "master" as const, l: "呼叫主机" },
                 { v: "phone" as const, l: "拨手机号" },
+                ...(showTtsWithCall ? [{ v: "tts" as const, l: "TTS留言" }] : []),
               ].map((o) => (
                 <button
                   key={o.v}
@@ -346,8 +550,14 @@ export function AdvancedOptionsContent({
                 placeholder="输入 11 位紧急联系手机号"
               />
             )}
+            {showTtsWithCall && callCfg.mode === "tts" && renderTtsFields()}
+            {showTtsWithCall && callCfg.mode === "none" && hadExistingTts && (
+              <div className="m-info-banner" style={{ marginTop: 4 }}>
+                下发配置后将自动清空本机语音留言电话，本机不再外呼（不影响机构级告警语音留言开关）。
+              </div>
+            )}
           </>
-        ) : is13 ? (
+        ) : canTts ? (
           <>
             <div className="m-seg" style={{ marginBottom: 10 }}>
               <button
@@ -365,15 +575,11 @@ export function AdvancedOptionsContent({
                 语音留言电话（TTS）
               </button>
             </div>
-            {callCfg.mode === "tts" && (
-              <input
-                className="m-input mono"
-                inputMode="tel"
-                maxLength={11}
-                value={callCfg.phone ?? ""}
-                onChange={(e) => onCallCfgChange({ ...callCfg, phone: e.target.value })}
-                placeholder="接收告警外呼的 11 位手机号"
-              />
+            {callCfg.mode === "tts" && renderTtsFields()}
+            {callCfg.mode === "none" && hadExistingTts && (
+              <div className="m-info-banner" style={{ marginTop: 4 }}>
+                下发配置后将自动清空本机语音留言电话，本机不再外呼（不影响机构级告警语音留言开关）。
+              </div>
             )}
           </>
         ) : (

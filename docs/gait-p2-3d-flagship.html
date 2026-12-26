@@ -1,0 +1,1623 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>步态轨迹回放 · 旗舰级 3D 交互原型（多图层与信息开关中心）</title>
+<style>
+:root {
+  --bg: #050a18;
+  --panel: rgba(11, 20, 44, 0.78);
+  --panel-solid: #0c1632;
+  --border: rgba(110, 150, 255, 0.22);
+  --ink: #eaf0ff;
+  --muted: #8ea0cc;
+  --accent: #4f7cff;
+  --left: #38bdf8;
+  --right: #c084fc;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --err: #ef4444;
+  --glass-blur: blur(14px);
+}
+body.theme-medical {
+  --bg: #07141b;
+  --panel: rgba(10, 29, 39, 0.80);
+  --panel-solid: #0b222e;
+  --border: rgba(56, 189, 248, 0.22);
+  --accent: #0ea5e9;
+  --left: #2dd4bf;
+  --right: #60a5fa;
+}
+body.theme-studio {
+  --bg: #eef2f9;
+  --panel: rgba(255, 255, 255, 0.84);
+  --panel-solid: #ffffff;
+  --border: rgba(25, 38, 86, 0.12);
+  --ink: #161b33;
+  --muted: #64708f;
+  --accent: #3b4fd8;
+  --left: #3b4fd8;
+  --right: #0f8a72;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  font: 12.5px/1.45 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: var(--ink); background: var(--bg);
+  user-select: none;
+}
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+
+/* 全屏 3D 舞台 */
+#stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#stage:active { cursor: grabbing; }
+
+/* 玻璃拟态公共容器 */
+.hud {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+  border-radius: 12px;
+  transition: opacity .22s, transform .22s;
+}
+body.theme-studio .hud { box-shadow: 0 10px 30px rgba(20, 32, 82, 0.08); }
+.hud.hidden { opacity: 0; pointer-events: none; transform: scale(0.98); }
+
+/* 顶部主导航条 */
+.top-bar {
+  position: fixed; left: 14px; right: 14px; top: 12px; z-index: 20;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 14px;
+}
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 14px; letter-spacing: 0.02em; }
+.brand-dot {
+  width: 24px; height: 24px; border-radius: 7px;
+  background: linear-gradient(135deg, var(--left), var(--accent));
+  display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 800;
+  box-shadow: 0 0 14px rgba(79, 124, 255, 0.45);
+}
+.divider { width: 1px; height: 18px; background: var(--border); }
+
+.chip-btn {
+  border: 1px solid var(--border); background: rgba(255,255,255,0.04);
+  padding: 4px 10px; border-radius: 7px; font-size: 12px;
+  display: inline-flex; align-items: center; gap: 5px; transition: all .14s;
+}
+body.theme-studio .chip-btn { background: rgba(20,30,70,0.03); }
+.chip-btn:hover { border-color: var(--accent); color: var(--accent); }
+.chip-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.chip-btn.glow {
+  background: linear-gradient(135deg, var(--accent), #7c5cff);
+  border-color: transparent; color: #fff; font-weight: 600;
+  box-shadow: 0 4px 14px rgba(79, 124, 255, 0.35);
+}
+
+.select-pill {
+  border: 1px solid var(--border); background: var(--panel-solid);
+  padding: 4px 9px; border-radius: 7px; font-size: 12px; outline: none;
+}
+
+/* 顶部悬浮核心 KPI 条 */
+.kpi-bar {
+  position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 15;
+  display: flex; align-items: stretch; padding: 6px 8px; gap: 2px;
+  max-width: calc(100vw - 560px); overflow-x: auto;
+}
+.kpi-item {
+  padding: 3px 13px; border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; min-width: 86px; font-variant-numeric: tabular-nums;
+}
+.kpi-item:last-child { border-right: 0; }
+.kpi-item small { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.kpi-item b { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.kpi-item b.warn { color: var(--warn); }
+.kpi-item b.ok { color: var(--ok); }
+.kpi-item b.err { color: var(--err); }
+
+/* 左侧面板：单步时间轴 & 异常摘要 */
+.left-dock {
+  position: fixed; left: 14px; top: 66px; bottom: 108px; width: 256px; z-index: 16;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.dock-head {
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.dock-head b { font-size: 12.5px; }
+.case-meta {
+  padding: 8px 12px; border-bottom: 1px solid var(--border);
+  font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 4px;
+}
+.case-tags { display: flex; gap: 5px; flex-wrap: wrap; }
+.tag {
+  padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600;
+  background: rgba(79,124,255,0.16); color: var(--accent);
+}
+.tag.ok { background: rgba(34,197,94,0.16); color: var(--ok); }
+.tag.warn { background: rgba(245,158,11,0.18); color: var(--warn); }
+.tag.err { background: rgba(239,68,68,0.18); color: var(--err); }
+
+.step-scroll { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.step-card {
+  padding: 8px 10px; border-radius: 8px; border: 1px solid transparent;
+  background: rgba(255,255,255,0.04); cursor: pointer; transition: all .14s;
+}
+body.theme-studio .step-card { background: rgba(20,30,70,0.035); }
+.step-card:hover { border-color: var(--border); }
+.step-card.active { border-color: var(--accent); background: rgba(79,124,255,0.16); }
+.step-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; font-weight: 600; font-size: 12px; }
+.step-vals { display: flex; gap: 8px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+
+/* 右侧多维遥测面板 */
+.right-dock {
+  position: fixed; right: 14px; top: 66px; bottom: 108px; width: 292px; z-index: 16;
+  display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding-right: 2px;
+  pointer-events: none;
+}
+.right-dock > * { pointer-events: auto; }
+.telemetry-card { padding: 10px 12px; }
+.telemetry-card.collapsed { display: none; }
+.tc-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.tc-head h4 { margin: 0; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.tc-head span { font-size: 10.5px; color: var(--muted); }
+
+/* 实时异常弹窗气泡 */
+.alert-toast {
+  position: fixed; left: 50%; bottom: 118px; transform: translateX(-50%); z-index: 18;
+  padding: 6px 14px; border-radius: 99px; font-size: 12px; font-weight: 600;
+  background: rgba(245, 158, 11, 0.22); border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fde68a; backdrop-filter: blur(10px);
+  display: flex; align-items: center; gap: 8px; transition: opacity .25s;
+}
+body.theme-studio .alert-toast { background: #fffbeb; color: #9a5b00; border-color: #f59e0b; }
+.alert-toast.hidden { opacity: 0; pointer-events: none; }
+
+/* 画中画辅助正交视口（侧视步高 + 俯视足迹） */
+.pip-panel {
+  position: fixed; left: 282px; bottom: 114px; z-index: 16;
+  padding: 8px; display: flex; gap: 8px;
+}
+.pip-box { display: flex; flex-direction: column; gap: 3px; }
+.pip-box span { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; }
+.pip-canvas { width: 174px; height: 92px; border-radius: 7px; border: 1px solid var(--border); background: rgba(0,0,0,0.22); }
+body.theme-studio .pip-canvas { background: #f8faff; }
+
+/* 底部多轨相位条 + 播放主控舱 */
+.bottom-dock {
+  position: fixed; left: 14px; right: 14px; bottom: 12px; z-index: 20;
+  padding: 8px 14px 10px; display: flex; flex-direction: column; gap: 7px;
+}
+.phase-wrap { display: flex; flex-direction: column; gap: 3px; }
+.phase-wrap.hidden { display: none; }
+.phase-row { display: grid; grid-template-columns: 42px minmax(0, 1fr) 86px; align-items: center; gap: 8px; font-size: 11px; }
+.phase-track { position: relative; height: 10px; border-radius: 5px; background: rgba(140,160,210,0.16); overflow: hidden; }
+.phase-seg { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+.phase-ds { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, rgba(245,158,11,0.45) 0 3px, transparent 3px 6px); }
+.phase-cur { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; box-shadow: 0 0 8px #fff; z-index: 3; }
+body.theme-studio .phase-cur { background: #ef4444; box-shadow: none; }
+
+.play-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.play-row input[type="range"] { flex: 1; min-width: 160px; accent-color: var(--accent); }
+.cam-pills { display: flex; gap: 4px; }
+
+/* 图层与信息开关控制中心（抽屉浮窗） */
+.control-drawer {
+  position: fixed; right: 14px; top: 64px; width: 344px; max-height: calc(100vh - 180px); z-index: 35;
+  display: flex; flex-direction: column; overflow: hidden;
+  transform: translateX(0); transition: transform .22s, opacity .22s;
+}
+.control-drawer.closed { transform: translateX(380px); opacity: 0; pointer-events: none; }
+.cd-body { overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+.cd-section h5 {
+  margin: 0 0 7px; font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em;
+  display: flex; justify-content: space-between; align-items: center;
+}
+.preset-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.preset-card {
+  border: 1px solid var(--border); background: rgba(255,255,255,0.04); border-radius: 8px;
+  padding: 7px 9px; text-align: left; transition: all .14s;
+}
+.preset-card:hover, .preset-card.on { border-color: var(--accent); background: rgba(79,124,255,0.18); }
+.preset-card b { display: block; font-size: 12px; }
+.preset-card small { font-size: 10.5px; color: var(--muted); }
+
+/* 精美 Toggle Switch 开关行 */
+.sw-list { display: flex; flex-direction: column; gap: 6px; }
+.sw-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 5px 8px; border-radius: 7px; background: rgba(255,255,255,0.035); cursor: pointer;
+}
+body.theme-studio .sw-row { background: rgba(20,30,70,0.03); }
+.sw-row:hover { background: rgba(79,124,255,0.10); }
+.sw-info b { display: block; font-size: 12px; font-weight: 500; }
+.sw-info small { font-size: 10.5px; color: var(--muted); }
+.switch {
+  position: relative; width: 34px; height: 19px; flex: none;
+}
+.switch input { opacity: 0; width: 0; height: 0; }
+.slider {
+  position: absolute; inset: 0; border-radius: 99px; background: rgba(140,160,210,0.32); transition: .18s;
+}
+.slider::before {
+  content: ""; position: absolute; left: 2.5px; top: 2.5px; width: 14px; height: 14px;
+  border-radius: 50%; background: #fff; transition: .18s;
+}
+.switch input:checked + .slider { background: var(--accent); }
+.switch input:checked + .slider::before { transform: translateX(15px); }
+
+/* 滚动条微调 */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-thumb { background: rgba(140,160,210,0.32); border-radius: 99px; }
+
+@media (max-width: 1180px) {
+  .kpi-bar { display: none; }
+  .pip-panel { display: none !important; }
+}
+@media (max-width: 900px) {
+  .left-dock, .right-dock { width: 220px; }
+}
+</style>
+</head>
+<body>
+
+<canvas id="stage"></canvas>
+
+<!-- 1. 顶部主控条 -->
+<header class="hud top-bar">
+  <div class="brand">
+    <span class="brand-dot">3D</span>
+    <span>GaitLab 3D · 步态轨迹全景回放</span>
+  </div>
+  <span class="divider"></span>
+
+  <select id="caseSel" class="select-pill" title="切换不同临床步态样本">
+    <option value="risk">病例 1：张某（低速短步 · 跌倒中风险 62分）</option>
+    <option value="healthy">病例 2：李某（健康步态对照 · 优质 94分）</option>
+    <option value="hemi">病例 3：陈某（左右不对称 · 偏瘫康复监测 54分）</option>
+  </select>
+
+  <select id="avatarSel" class="select-pill" title="切换 3D 人体模型形态">
+    <option value="holoXray">模型：3D 全息人影 + 透视骨骼</option>
+    <option value="holo">模型：3D 真实全息人影</option>
+    <option value="skeleton">模型：纯生物力学骨架</option>
+    <option value="shoes">模型：仅 3D 立体双足</option>
+  </select>
+
+  <select id="themeSel" class="select-pill" title="切换影棚视觉主题">
+    <option value="holo">主题：全息深空影棚</option>
+    <option value="medical">主题：医疗钛蓝影像</option>
+    <option value="studio">主题：明亮科研实验室</option>
+  </select>
+
+  <select id="floorSel" class="select-pill" title="切换地面材质">
+    <option value="grid">地面：全息坐标网格</option>
+    <option value="forceplate">地面：智能测力跑道</option>
+    <option value="wood">地面：康复实木步道</option>
+    <option value="mirror">地面：纯净镜面影棚</option>
+  </select>
+
+  <span style="flex:1"></span>
+
+  <button class="chip-btn" id="btnOrbit" title="开启自动360°环绕展厅巡航">⟳ 自动环绕</button>
+  <button class="chip-btn on" id="btnFollow" title="相机自动跟随足部前行">◎ 智能跟拍</button>
+  <button class="chip-btn" id="btnClean" title="快捷键 H：隐藏周围面板进入纯享大屏">⛶ 纯享模式</button>
+  <button class="chip-btn" id="btnSnap" title="导出当前 3D 视口高清 PNG 截图">📷 截屏</button>
+  <button class="chip-btn glow" id="btnDrawer">⚙ 图层与信息开关 <span id="activeCount">14</span></button>
+</header>
+
+<!-- 2. 顶部核心 KPI 悬浮条 -->
+<section class="hud kpi-bar" id="hudKpi"></section>
+
+<!-- 3. 左侧单步时间轴面板 -->
+<aside class="hud left-dock" id="hudLeft">
+  <div class="dock-head">
+    <b>单步步态时间轴</b>
+    <div style="display:flex;gap:4px">
+      <button class="chip-btn on" data-foot="both" style="padding:2px 6px;font-size:11px">双</button>
+      <button class="chip-btn" data-foot="0" style="padding:2px 6px;font-size:11px">左</button>
+      <button class="chip-btn" data-foot="1" style="padding:2px 6px;font-size:11px">右</button>
+    </div>
+  </div>
+  <div class="case-meta" id="caseMeta"></div>
+  <div class="step-scroll" id="stepScroll"></div>
+</aside>
+
+<!-- 4. 右侧多维遥测面板（4 张独立可开关卡片） -->
+<aside class="right-dock" id="hudRight">
+  <!-- 卡片 1：实时 IMU 波形示波器 -->
+  <div class="hud telemetry-card" id="cardImu">
+    <div class="tc-head">
+      <h4>📈 实时 IMU 动力学波形</h4>
+      <span>垂直加速度 / 冲击力</span>
+    </div>
+    <canvas id="imuCanvas" width="266" height="86" style="width:100%;height:86px;display:block;border-radius:6px"></canvas>
+  </div>
+
+  <!-- 卡片 2：左右脚对称性雷达图 -->
+  <div class="hud telemetry-card" id="cardRadar">
+    <div class="tc-head">
+      <h4>🧭 左右脚多维对称雷达</h4>
+      <span id="symBadge">对称性 78.6%</span>
+    </div>
+    <svg id="radarSvg" viewBox="0 0 266 154" style="width:100%;height:154px;display:block"></svg>
+  </div>
+
+  <!-- 卡片 3：足底压力分布热图 + 实时姿态 -->
+  <div class="hud telemetry-card" id="cardPlantar">
+    <div class="tc-head">
+      <h4>🦶 足底着地压力热图 &amp; 姿态</h4>
+      <span id="phaseMiniBadge">双脚支撑</span>
+    </div>
+    <canvas id="plantarCanvas" width="266" height="110" style="width:100%;height:110px;display:block"></canvas>
+  </div>
+
+  <!-- 卡片 4：智能临床异常解读 -->
+  <div class="hud telemetry-card" id="cardEvents">
+    <div class="tc-head">
+      <h4>⚡ 实时异常事件捕获</h4>
+      <span id="evtCount">3 项提示</span>
+    </div>
+    <div id="evtList" style="display:flex;flex-direction:column;gap:5px;font-size:11.5px"></div>
+  </div>
+</aside>
+
+<!-- 5. 实时异常浮条 -->
+<div class="alert-toast hidden" id="alertToast"></div>
+
+<!-- 6. 画中画同步正交视口（侧视步高 + 俯视足迹） -->
+<section class="hud pip-panel" id="hudPip">
+  <div class="pip-box">
+    <span><b>侧视 · 步高剖面</b><i style="font-style:normal">Y-Z</i></span>
+    <canvas id="pipSide" class="pip-canvas" width="174" height="92"></canvas>
+  </div>
+  <div class="pip-box">
+    <span><b>俯视 · 走廊偏摆</b><i style="font-style:normal">X-Z</i></span>
+    <canvas id="pipTop" class="pip-canvas" width="174" height="92"></canvas>
+  </div>
+</section>
+
+<!-- 7. 底部相位条与播放主控舱 -->
+<footer class="hud bottom-dock" id="hudBottom">
+  <div class="phase-wrap" id="phaseWrap">
+    <div class="phase-row">
+      <span style="color:var(--left);font-weight:600">左脚</span>
+      <div class="phase-track" id="trackL"></div>
+      <span id="timeTxt" style="text-align:right;color:var(--muted);font-variant-numeric:tabular-nums">0.00 / 8.10s</span>
+    </div>
+    <div class="phase-row">
+      <span style="color:var(--right);font-weight:600">右脚</span>
+      <div class="phase-track" id="trackR"></div>
+      <span id="stepTxt" style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">第 1 / 12 步</span>
+    </div>
+  </div>
+
+  <div class="play-row">
+    <button class="chip-btn" id="btnToStart">⏮ 起点</button>
+    <button class="chip-btn" id="btnPrev">◀ 上步</button>
+    <button class="chip-btn glow" id="btnPlay" style="min-width:96px;justify-content:center">▶ 播放 3D</button>
+    <button class="chip-btn" id="btnNext">下步 ▶</button>
+    <input type="range" id="scrub" min="0" max="1000" value="320">
+    <select id="speedSel" class="select-pill">
+      <option value="0.2">0.2x 逐帧</option>
+      <option value="0.5">0.5x 慢放</option>
+      <option value="1" selected>1.0x 正常</option>
+      <option value="1.8">1.8x 快速</option>
+    </select>
+    <span class="divider"></span>
+    <div class="cam-pills" id="camBar">
+      <button class="chip-btn on" data-cam="hero">电影斜角</button>
+      <button class="chip-btn" data-cam="side">正侧视</button>
+      <button class="chip-btn" data-cam="top">正俯视</button>
+      <button class="chip-btn" data-cam="low">低机位仰拍</button>
+      <button class="chip-btn" data-cam="rear">后跟视角</button>
+    </div>
+  </div>
+</footer>
+
+<!-- 8. 图层与信息开关控制中心（抽屉） -->
+<aside class="hud control-drawer closed" id="controlDrawer">
+  <div class="dock-head">
+    <b>⚙ 图层与信息显示控制中心</b>
+    <button class="chip-btn" id="btnCloseDrawer" style="padding:2px 8px">✕ 收起</button>
+  </div>
+  <div class="cd-body">
+    <div class="cd-section">
+      <h5>一键情景预设</h5>
+      <div class="preset-grid" id="presetGrid">
+        <button class="preset-card on" data-preset="flagship"><b>旗舰全景</b><small>全部核心 3D 与遥测开启</small></button>
+        <button class="preset-card" data-preset="showroom"><b>展厅炫酷</b><small>隐藏干扰标尺，突出光影动画</small></button>
+        <button class="preset-card" data-preset="clinical"><b>临床诊断</b><small>步高垂帘 + 偏摆 + 异常捕获</small></button>
+        <button class="preset-card" data-preset="biomech"><b>生物力学</b><small>下肢骨架 + 重心 + 力学矢量</small></button>
+      </div>
+    </div>
+
+    <div class="cd-section">
+      <h5>3D 空间可视化图层 <span id="layerCount">9 / 9</span></h5>
+      <div class="sw-list" id="layerSwitches"></div>
+    </div>
+
+    <div class="cd-section">
+      <h5>数据面板与 HUD 信息 <span id="hudCount">7 / 8</span></h5>
+      <div class="sw-list" id="hudSwitches"></div>
+    </div>
+  </div>
+</aside>
+
+<script>
+// ==================== 1. 三组真实感临床步态病例 ====================
+function makeSteps(cfg) {
+  const arr = [];
+  let z = 0, t = 0;
+  for (let i = 0; i < 12; i++) {
+    const foot = i % 2;
+    const isL = foot === 0;
+    const baseStride = isL ? cfg.strideL : cfg.strideR;
+    const stride = Math.round(baseStride + Math.sin(i * 1.4) * 5);
+    const height = Number(((isL ? cfg.hL : cfg.hR) + Math.cos(i * 1.1) * 0.55).toFixed(1));
+    const angle = Number(((isL ? cfg.angL : cfg.angR) + Math.sin(i * 0.9) * 1.5).toFixed(1));
+    const stance = Number(((isL ? cfg.stL : cfg.stR) + Math.sin(i) * 0.9).toFixed(1));
+    const impact = Math.round((isL ? cfg.impL : cfg.impR) + Math.cos(i * 1.3) * 45);
+    const push = Math.round((isL ? cfg.pushL : cfg.pushR) + Math.sin(i * 1.2) * 14);
+    const dur = isL ? cfg.durL : cfg.durR;
+    const t0 = Number(t.toFixed(2));
+    const t1 = Number((t + dur).toFixed(2));
+    t += dur * (1 - cfg.doubleRatio);
+    z += i === 0 ? 34 : stride * 0.64;
+    const lat = (isL ? -12.5 : 12.5) + (isL ? cfg.driftL : cfg.driftR) * Math.sin(i * 0.6);
+    const prevSame = arr.slice().reverse().find(p => p.foot === foot);
+    arr.push({
+      id: i + 1, foot, t0, t1, stride, height, angle, stance,
+      swing: Number((100 - stance).toFixed(1)),
+      speed: Number(((stride / 100) / dur).toFixed(2)),
+      impact, push, z, lat,
+      pitch: Math.round(height * 3.1 + 3),
+      prevZ: prevSame ? prevSame.z : Math.max(0, z - stride * 0.8),
+      prevLat: prevSame ? prevSame.lat : lat
+    });
+  }
+  return arr;
+}
+
+const CASES = {
+  risk: {
+    name: '张某 · 男 · 69岁 · 175cm',
+    score: 62, riskLabel: '中风险 (38分)', riskCls: 'warn', sym: 78.6,
+    summary: ['低速短步模式', '右侧抬脚偏低', '双脚支撑偏长'],
+    steps: makeSteps({ strideL: 82, strideR: 72, hL: 4.6, hR: 2.5, angL: -1.5, angR: 12.8, stL: 59.2, stR: 63.4, impL: 960, impR: 1230, pushL: 132, pushR: 62, durL: 0.72, durR: 0.78, doubleRatio: 0.14, driftL: 2.5, driftR: 5.5 })
+  },
+  healthy: {
+    name: '李某 · 女 · 58岁 · 164cm',
+    score: 94, riskLabel: '低风险 (11分)', riskCls: 'ok', sym: 95.8,
+    summary: ['节律稳健', '左右高度对称', '蹬伸有力'],
+    steps: makeSteps({ strideL: 126, strideR: 124, hL: 6.4, hR: 6.2, angL: 4.5, angR: 5.2, stL: 59.8, stR: 60.1, impL: 910, impR: 935, pushL: 164, pushR: 159, durL: 0.56, durR: 0.56, doubleRatio: 0.10, driftL: 1.0, driftR: 1.0 })
+  },
+  hemi: {
+    name: '陈某 · 男 · 74岁 · 171cm',
+    score: 54, riskLabel: '高风险 (68分)', riskCls: 'err', sym: 66.4,
+    summary: ['右脚明显拖步', '外旋代偿 18°', '健侧承重偏高'],
+    steps: makeSteps({ strideL: 78, strideR: 54, hL: 5.1, hR: 1.9, angL: 2.0, angR: 18.2, stL: 67.5, stR: 56.8, impL: 1180, impR: 740, pushL: 145, pushR: 44, durL: 0.76, durR: 0.92, doubleRatio: 0.22, driftL: 3.0, driftR: 9.5 })
+  }
+};
+
+// ==================== 2. 17 项模块化开关状态 ====================
+const LAYER_DEFS = [
+  { key: 'hologram',   name: '3D 真实全息人影',         desc: '体积光人体轮廓 + 全息扫描环 + 自然摆臂' },
+  { key: 'holoScan',   name: '全息动态扫描光束',       desc: '沿人影上下巡扫的激光全息截面环' },
+  { key: 'shoe',       name: '3D 立体鞋模',           desc: '多面体受光鞋模与实时俯仰偏角' },
+  { key: 'skeleton',   name: '透视下肢骨架与骨盆重心', desc: '髋/膝/踝 IK 骨骼 + CoM 重心波动轨迹' },
+  { key: 'arcRibbon',  name: '3D 抬脚抛物线与发光光幕', desc: '空间摆动弧线及半透明能量垂帘' },
+  { key: 'heightPin',  name: '步高标尺与低抬脚警示',   desc: '最高点标尺及 <3cm 绊倒警示环' },
+  { key: 'heatmap',    name: '足底着地热力压力垫',     desc: '地面红黄绿热力分布贴片' },
+  { key: 'forceVec',   name: '冲击力 / 推进力 3D 矢量', desc: '红(冲击N) / 绿(推进N) 3D 力学箭' },
+  { key: 'angleArc',   name: '步进角量角弧与中线偏摆', desc: '内外八扇形量角器 + 理想通道线' },
+  { key: 'ghost',      name: '历史足印残影轨迹',       desc: '已走过步态的半透明立体足印' },
+  { key: 'ripple',     name: '着地冲击波纹与镜面投影', desc: '足跟着地扩散脉冲光环与倒影' }
+];
+const HUD_DEFS = [
+  { key: 'hudKpi',      name: '顶部核心 KPI 悬浮条',    desc: '评分/距离/步速/对称/冲击力总览' },
+  { key: 'hudLeft',     name: '左侧单步时间轴面板',     desc: '病例标签与可点击单步卡片' },
+  { key: 'cardImu',     name: '右侧 IMU 动力学示波器',  desc: '实时滚动加速度与地反力波形' },
+  { key: 'cardRadar',   name: '右侧左右对称雷达图',     desc: '五维指标左右脚实时面积对比' },
+  { key: 'cardPlantar', name: '右侧足底压力鞋垫热图',   desc: '足跟→前掌动态压力转移视图' },
+  { key: 'cardEvents',  name: '右侧异常事件捕获流',     desc: '自动识别拖步/过载/偏角异常' },
+  { key: 'hudPip',      name: '画中画同步正交视口',     desc: '同步展示侧视步高 + 俯视走廊' },
+  { key: 'phaseWrap',   name: '底部步态周期相位条',     desc: '左右脚支撑相/摆动相/双撑甘特条' }
+];
+
+const state = {
+  caseKey: 'risk',
+  avatarMode: 'holoXray',
+  theme: 'holo',
+  floor: 'grid',
+  footFilter: 'both',
+  autoOrbit: false,
+  followCam: true,
+  cleanMode: false,
+  playing: true,
+  simTime: 2.2,
+  speed: 1,
+  layers: { hologram: true, holoScan: true, shoe: true, skeleton: true, arcRibbon: true, heightPin: true, heatmap: true, forceVec: true, angleArc: true, ghost: true, ripple: true },
+  huds:   { hudKpi: true, hudLeft: true, cardImu: true, cardRadar: true, cardPlantar: true, cardEvents: true, hudPip: true, phaseWrap: true }
+};
+
+const PRESETS = {
+  flagship: {
+    layers: { hologram: true, holoScan: true, shoe: true, skeleton: true, arcRibbon: true, heightPin: true, heatmap: true, forceVec: true, angleArc: true, ghost: true, ripple: true },
+    huds:   { hudKpi: true, hudLeft: true, cardImu: true, cardRadar: true, cardPlantar: true, cardEvents: true, hudPip: true, phaseWrap: true }
+  },
+  showroom: {
+    layers: { hologram: true, holoScan: true, shoe: true, skeleton: false, arcRibbon: true, heightPin: false, heatmap: true, forceVec: false, angleArc: false, ghost: true, ripple: true },
+    huds:   { hudKpi: true, hudLeft: false, cardImu: false, cardRadar: true, cardPlantar: true, cardEvents: false, hudPip: false, phaseWrap: true }
+  },
+  clinical: {
+    layers: { hologram: true, holoScan: false, shoe: true, skeleton: false, arcRibbon: true, heightPin: true, heatmap: true, forceVec: false, angleArc: true, ghost: true, ripple: false },
+    huds:   { hudKpi: true, hudLeft: true, cardImu: false, cardRadar: true, cardPlantar: false, cardEvents: true, hudPip: true, phaseWrap: true }
+  },
+  biomech: {
+    layers: { hologram: true, holoScan: true, shoe: true, skeleton: true, arcRibbon: true, heightPin: true, heatmap: true, forceVec: true, angleArc: false, ghost: false, ripple: true },
+    huds:   { hudKpi: true, hudLeft: true, cardImu: true, cardRadar: true, cardPlantar: true, cardEvents: true, hudPip: true, phaseWrap: true }
+  }
+};
+
+// 主题调色板
+const PALETTES = {
+  holo: {
+    bgTop: '#040917', bgMid: '#0a1634', bgBot: '#132454',
+    floor: '#0b1636', floorEdge: '#2a458c', grid: 'rgba(96,165,250,0.22)',
+    woodA: '#352821', woodB: '#281e18', plate: 'rgba(56,189,248,0.16)',
+    L: '#38bdf8', LDark: '#0284c7', LLight: '#7dd3fc',
+    R: '#c084fc', RDark: '#7e22ce', RLight: '#e9d5ff',
+    com: '#f472b6', warn: '#f59e0b', text: '#dbe6ff', shadow: 'rgba(0,0,0,0.48)', center: 'rgba(148,163,220,0.35)'
+  },
+  medical: {
+    bgTop: '#051118', bgMid: '#0a202b', bgBot: '#123344',
+    floor: '#0b222e', floorEdge: '#225973', grid: 'rgba(45,212,191,0.18)',
+    woodA: '#2e2722', woodB: '#231d19', plate: 'rgba(45,212,191,0.18)',
+    L: '#2dd4bf', LDark: '#0d9488', LLight: '#99f6e4',
+    R: '#60a5fa', RDark: '#2563eb', RLight: '#bfdbfe',
+    com: '#fb7185', warn: '#f59e0b', text: '#d8f3fc', shadow: 'rgba(0,0,0,0.45)', center: 'rgba(120,190,210,0.35)'
+  },
+  studio: {
+    bgTop: '#f5f8ff', bgMid: '#edf2fa', bgBot: '#dfe7f5',
+    floor: '#ffffff', floorEdge: '#cfd7ea', grid: '#e3e8f4',
+    woodA: '#ead9c4', woodB: '#dec7ac', plate: 'rgba(59,79,216,0.08)',
+    L: '#3b4fd8', LDark: '#2636a8', LLight: '#7385f5',
+    R: '#0f8a72', RDark: '#0a6150', RLight: '#35c2a6',
+    com: '#db2777', warn: '#d97706', text: '#28304d', shadow: 'rgba(17,20,65,0.15)', center: '#b8c3dc'
+  }
+};
+
+// 3D 轨道相机（适度拉远与抬高目标点，完整呈现 175cm 全身 3D 全息人影）
+const cam = { yaw: -0.64, pitch: 0.32, dist: 455, targetX: 0, targetY: 78, targetZ: 180 };
+const CAM_VIEWS = {
+  hero: { yaw: -0.64, pitch: 0.32, dist: 455, targetY: 78 },
+  side: { yaw: -1.57, pitch: 0.08, dist: 430, targetY: 82 },
+  top:  { yaw: -1.57, pitch: 1.46, dist: 500, targetY: 0  },
+  low:  { yaw: -0.38, pitch: 0.10, dist: 350, targetY: 66 },
+  rear: { yaw:  0.00, pitch: 0.22, dist: 400, targetY: 80 }
+};
+
+function curCase() { return CASES[state.caseKey]; }
+function curSteps() { return curCase().steps; }
+function totalTime() { const s = curSteps(); return s[s.length - 1].t1; }
+function maxZ() { const s = curSteps(); return s[s.length - 1].z + 65; }
+
+// ==================== 3. 3D 投影与光照绘制引擎 ====================
+function makeCamera() {
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const cy = Math.cos(cam.yaw),   sy = Math.sin(cam.yaw);
+  const ex = cam.targetX + cam.dist * cp * sy;
+  const ey = cam.targetY + cam.dist * sp;
+  const ez = cam.targetZ - cam.dist * cp * cy;
+  let fx = cam.targetX - ex, fy = cam.targetY - ey, fz = cam.targetZ - ez;
+  const fl = Math.hypot(fx, fy, fz) || 1;
+  fx /= fl; fy /= fl; fz /= fl;
+  let rx = -fz, ry = 0, rz = fx;
+  const rl = Math.hypot(rx, rz) || 1;
+  rx /= rl; rz /= rl;
+  const ux = ry * fz - rz * fy;
+  const uy = rz * fx - rx * fz;
+  const uz = rx * fy - ry * fx;
+  return { ex, ey, ez, fx, fy, fz, rx, ry, rz, ux, uy, uz };
+}
+
+function proj(p, c, w, h) {
+  const dx = p[0] - c.ex, dy = p[1] - c.ey, dz = p[2] - c.ez;
+  const cz = dx * c.fx + dy * c.fy + dz * c.fz;
+  if (cz < 10) return null;
+  const cx = dx * c.rx + dy * c.ry + dz * c.rz;
+  const cy = dx * c.ux + dy * c.uy + dz * c.uz;
+  const fov = Math.min(w, h) * 1.15;
+  return { x: w * 0.5 + (cx / cz) * fov, y: h * 0.52 - (cy / cz) * fov, depth: cz, scale: fov / cz };
+}
+
+function createQueue(ctx, c, w, h) {
+  const items = [];
+  const Ldir = [0.38, 0.85, -0.36];
+  function shade(hex, k) {
+    if (!hex.startsWith('#') || hex.length !== 7) return hex;
+    const r = Math.min(255, Math.max(0, Math.round(parseInt(hex.slice(1,3),16)*k)));
+    const g = Math.min(255, Math.max(0, Math.round(parseInt(hex.slice(3,5),16)*k)));
+    const b = Math.min(255, Math.max(0, Math.round(parseInt(hex.slice(5,7),16)*k)));
+    return `rgb(${r},${g},${b})`;
+  }
+  return {
+    poly(pts, color, stroke = null, alpha = 1, lit = true) {
+      const ps = pts.map(p => proj(p, c, w, h));
+      if (ps.some(x => !x)) return;
+      const depth = ps.reduce((s, p) => s + p.depth, 0) / ps.length;
+      let fill = color;
+      if (lit && pts.length >= 3) {
+        const a = pts[0], b = pts[1], d = pts[2];
+        const v1 = [b[0]-a[0], b[1]-a[1], b[2]-a[2]];
+        const v2 = [d[0]-a[0], d[1]-a[1], d[2]-a[2]];
+        let nx = v1[1]*v2[2]-v1[2]*v2[1], ny = v1[2]*v2[0]-v1[0]*v2[2], nz = v1[0]*v2[1]-v1[1]*v2[0];
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        const ndl = Math.abs((nx*Ldir[0] + ny*Ldir[1] + nz*Ldir[2]) / nl);
+        fill = shade(color, 0.62 + ndl * 0.48);
+      }
+      items.push({
+        depth,
+        draw() {
+          ctx.save(); ctx.globalAlpha = alpha;
+          ctx.beginPath(); ps.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+          ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+          if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 0.9; ctx.stroke(); }
+          ctx.restore();
+        }
+      });
+    },
+    line(a, b, color, width = 2, dash = null, alpha = 1, glow = false) {
+      const pa = proj(a, c, w, h), pb = proj(b, c, w, h);
+      if (!pa || !pb) return;
+      items.push({
+        depth: (pa.depth + pb.depth) * 0.5,
+        draw() {
+          ctx.save(); ctx.globalAlpha = alpha;
+          if (dash) ctx.setLineDash(dash);
+          if (glow && state.theme !== 'studio') { ctx.shadowColor = color; ctx.shadowBlur = 10; }
+          ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y);
+          ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.stroke();
+          ctx.restore();
+        }
+      });
+    },
+    sphere(center, rCm, color, stroke = null, alpha = 1, glow = false) {
+      const p = proj(center, c, w, h); if (!p) return;
+      const r = Math.max(2, rCm * p.scale);
+      items.push({
+        depth: p.depth - 0.6,
+        draw() {
+          ctx.save(); ctx.globalAlpha = alpha;
+          if (glow && state.theme !== 'studio') { ctx.shadowColor = color; ctx.shadowBlur = 12; }
+          ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fillStyle = color; ctx.fill();
+          if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1.3; ctx.stroke(); }
+          ctx.restore();
+        }
+      });
+    },
+    pill(pos, text, bg, color = '#fff') {
+      const p = proj(pos, c, w, h); if (!p) return;
+      items.push({
+        depth: p.depth - 3,
+        draw() {
+          ctx.save();
+          ctx.font = 'bold 11px "Segoe UI","Microsoft YaHei UI",sans-serif';
+          const tw = ctx.measureText(text).width;
+          ctx.fillStyle = bg;
+          ctx.beginPath(); ctx.roundRect(p.x - tw/2 - 6, p.y - 10, tw + 12, 18, 5); ctx.fill();
+          ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(text, p.x, p.y - 1);
+          ctx.restore();
+        }
+      });
+    },
+    flush() {
+      items.sort((a, b) => b.depth - a.depth);
+      for (const x of items) x.draw();
+    }
+  };
+}
+
+// 精雕 3D 运动鞋模（鞋底/中底/鞋面/鞋舌/踝领 + 镜面倒影 + 地面软阴影）
+function pushSculptedShoe(q, pos, yawDeg, pitchDeg, mainC, darkC, lightC, shadowC, alpha = 1, reflect = false) {
+  const [cx, cy, cz] = pos;
+  const yr = (yawDeg * Math.PI) / 180, pr = (pitchDeg * Math.PI) / 180;
+  const cyaw = Math.cos(yr), syaw = Math.sin(yr), cp = Math.cos(pr), sp = Math.sin(pr);
+  const tf = (lx, ly, lz, invY = false) => {
+    const y1 = ly * cp - lz * sp, z1 = ly * sp + lz * cp;
+    const x2 = lx * cyaw + z1 * syaw, z2 = -lx * syaw + z1 * cyaw;
+    return [cx + x2, invY ? -(cy + y1) : cy + y1, cz + z2];
+  };
+
+  // 软阴影
+  const shPts = [[-5.4,0,-12],[5.4,0,-12],[5.8,0,14],[-5.8,0,14]].map(([x,_,z]) => {
+    return [cx + x*cyaw + z*syaw, 0.25, cz - x*syaw + z*cyaw];
+  });
+  q.poly(shPts, shadowC, null, alpha * 0.65, false);
+
+  function buildBody(invY, a) {
+    const b0 = tf(-4.8, 0, -11.5, invY), b1 = tf(4.8, 0, -11.5, invY), b2 = tf(5.3, 0, 13.5, invY), b3 = tf(-5.3, 0, 13.5, invY);
+    const m0 = tf(-4.7, 3.0, -11.5, invY), m1 = tf(4.7, 3.0, -11.5, invY), m2 = tf(5.1, 2.8, 13.5, invY), m3 = tf(-5.1, 2.8, 13.5, invY);
+    const c0 = tf(-3.8, 9.6, -9.5, invY), c1 = tf(3.8, 9.6, -9.5, invY), c2 = tf(4.1, 7.2, 2.2, invY), c3 = tf(-4.1, 7.2, 2.2, invY);
+    const nL = tf(-3.8, 4.3, 12.6, invY), nR = tf(3.8, 4.3, 12.6, invY);
+    q.poly([b0,b1,m1,m0], darkC, null, a);
+    q.poly([b1,b2,m2,m1], darkC, null, a);
+    q.poly([b2,b3,m3,m2], darkC, null, a);
+    q.poly([b3,b0,m0,m3], darkC, null, a);
+    q.poly([m0,m1,c1,c0], mainC, null, a);
+    q.poly([m1,m2,nR,c2,c1], mainC, null, a);
+    q.poly([m3,m0,c0,c3,nL], mainC, null, a);
+    q.poly([c0,c1,c2,c3], lightC, 'rgba(255,255,255,0.28)', a);
+    q.poly([c3,c2,nR,nL], mainC, 'rgba(255,255,255,0.22)', a);
+    q.poly([m2,m3,nL,nR], darkC, null, a);
+  }
+  if (reflect && state.theme !== 'studio') buildBody(true, alpha * 0.16);
+  buildBody(false, alpha);
+}
+
+// 地面热力压力垫（足跟冲击 + 前掌蹬伸双热源）
+function pushHeatPad(q, s, alpha = 0.8) {
+  const yr = (s.angle * 0.85 * Math.PI) / 180;
+  const cy = Math.cos(yr), sy = Math.sin(yr);
+  const pt = (lx, lz) => [s.lat + lx*cy + lz*sy, 0.35, s.z - lx*sy + lz*cy];
+  const high = s.impact > 1120;
+  const outer = [[-6.5,-13],[6.5,-13],[7,14.5],[-7,14.5]].map(([x,z]) => pt(x,z));
+  const heel  = [[-4.2,-10.5],[4.2,-10.5],[4.5,-3],[-4.5,-3]].map(([x,z]) => pt(x,z));
+  const fore  = [[-4.5,3],[4.5,3],[4.2,11.5],[-4.2,11.5]].map(([x,z]) => pt(x,z));
+  q.poly(outer, '#22c55e', null, alpha * 0.24, false);
+  q.poly(heel,  high ? '#ef4444' : '#f59e0b', null, alpha * 0.56, false);
+  q.poly(fore,  s.push > 120 ? '#f59e0b' : '#38bdf8', null, alpha * 0.44, false);
+}
+
+// ==================== 3.5. 真实比例 3D 全息人影与双段 IK 求解器 ====================
+/** 双段逆运动学（IK）：给定髋部与踝部 3D 坐标，按真实大腿/小腿长度反解膝盖（始终朝前行方向弯曲） */
+function solveTwoBoneIK(root, end, len1, len2, bendDir) {
+  const dx = end[0] - root[0], dy = end[1] - root[1], dz = end[2] - root[2];
+  const d = Math.max(8, Math.min(len1 + len2 - 0.5, Math.hypot(dx, dy, dz)));
+  const ux = dx / d, uy = dy / d, uz = dz / d;
+  const a = (len1 * len1 - len2 * len2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, len1 * len1 - a * a));
+  // 投影 bendDir 到垂直于 (root->end) 的平面上
+  const dot = bendDir[0] * ux + bendDir[1] * uy + bendDir[2] * uz;
+  let bx = bendDir[0] - dot * ux, by = bendDir[1] - dot * uy, bz = bendDir[2] - dot * uz;
+  const bl = Math.hypot(bx, by, bz) || 1;
+  bx /= bl; by /= bl; bz /= bl;
+  return [root[0] + ux * a + bx * h, root[1] + uy * a + by * h, root[2] + uz * a + bz * h];
+}
+
+/** 构造 3D 截面环点（椭圆环，支持绕 Y 轴扭转） */
+function makeRing(center, rx, rz, yawRad, segs = 10) {
+  const pts = [];
+  const cy = Math.cos(yawRad), sy = Math.sin(yawRad);
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const lx = Math.cos(a) * rx, lz = Math.sin(a) * rz;
+    pts.push([center[0] + lx * cy + lz * sy, center[1], center[2] - lx * sy + lz * cy]);
+  }
+  return pts;
+}
+
+/** 将相邻两圈截面连成半透明全息体积曲面 + 扫描环线 */
+function pushLoftTube(q, ringA, ringB, fillCol, lineCol, fillAlpha, ringAlpha, scanHighlight = false) {
+  const n = ringA.length;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    q.poly([ringA[i], ringA[j], ringB[j], ringB[i]], fillCol, null, fillAlpha, true);
+    q.line(ringA[i], ringA[j], scanHighlight ? '#ffffff' : lineCol, scanHighlight ? 1.9 : 0.85, null, scanHighlight ? 0.95 : ringAlpha, scanHighlight);
+  }
+}
+
+/** 沿任意 3D 骨骼段绘制圆润渐细的全息四肢体积柱 */
+function pushHoloLimb(q, pA, pB, rA, rB, fillCol, lineCol, fillAlpha, lineAlpha, segs = 8) {
+  const dx = pB[0] - pA[0], dy = pB[1] - pA[1], dz = pB[2] - pA[2];
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const ax = dx / len, ay = dy / len, az = dz / len;
+  // 构建局部正交基 (u, v)
+  const ref = Math.abs(ay) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  let ux = ay * ref[2] - az * ref[1], uy = az * ref[0] - ax * ref[2], uz = ax * ref[1] - ay * ref[0];
+  const ul = Math.hypot(ux, uy, uz) || 1;
+  ux /= ul; uy /= ul; uz /= ul;
+  const vx = ay * uz - az * uy, vy = az * ux - ax * uz, vz = ax * uy - ay * ux;
+
+  const ring = (p, r) => {
+    const out = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const ca = Math.cos(a) * r, sa = Math.sin(a) * r;
+      out.push([p[0] + ux * ca + vx * sa, p[1] + uy * ca + vy * sa, p[2] + uz * ca + vz * sa]);
+    }
+    return out;
+  };
+  const r0 = ring(pA, rA);
+  const rMid = ring([(pA[0]+pB[0])*0.5, (pA[1]+pB[1])*0.5, (pA[2]+pB[2])*0.5], (rA + rB) * 0.54);
+  const r1 = ring(pB, rB);
+  pushLoftTube(q, r0, rMid, fillCol, lineCol, fillAlpha, lineAlpha * 0.7);
+  pushLoftTube(q, rMid, r1, fillCol, lineCol, fillAlpha, lineAlpha * 0.7);
+  // 侧面经线凸显全息轮廓感
+  for (let i = 0; i < segs; i += 2) {
+    q.line(r0[i], r1[i], lineCol, 0.75, null, lineAlpha * 0.55);
+  }
+}
+
+/** 计算并渲染完整的 3D 全息人影（含头颈、肩胸腰胯曲面、双段 IK 双腿、对侧自然摆臂与扫描光束） */
+function pushHologramHuman(q, L, R, pal, showShell, showSkeleton, showScan) {
+  const midX = (L.pos[0] + R.pos[0]) * 0.5;
+  const midZ = (L.pos[2] + R.pos[2]) * 0.5;
+  const strideDiff = L.pos[2] - R.pos[2]; // >0 左脚在前，<0 右脚在前
+  const avgSpeed = (L.step.speed + R.step.speed) * 0.5;
+  // 步态周期骨盆垂直起伏与轻微左右重心转移
+  const bob = Math.abs(strideDiff) * -0.08 + 3.2;
+  const swayX = Math.sin((state.simTime / 1.45) * Math.PI * 2) * (state.caseKey === 'hemi' ? 4.8 : 2.2);
+  const pelYaw = Math.max(-0.22, Math.min(0.22, strideDiff * 0.0045));
+  const torsoYaw = -pelYaw * 0.85; // 上身与骨盆自然反向扭转
+
+  const pelY = 89 + bob;
+  const pel = [midX + swayX, pelY, midZ];
+  const hipL = [pel[0] - 10.5 * Math.cos(pelYaw), pelY - 2, pel[2] + 10.5 * Math.sin(pelYaw)];
+  const hipR = [pel[0] + 10.5 * Math.cos(pelYaw), pelY - 2, pel[2] - 10.5 * Math.sin(pelYaw)];
+  const ankL = [L.pos[0], L.pos[1] + 8.5, L.pos[2] - 3];
+  const ankR = [R.pos[0], R.pos[1] + 8.5, R.pos[2] - 3];
+
+  // 真实 2-Bone IK 求膝盖（大腿 44cm，小腿 43cm，膝盖朝前屈曲）
+  const knL = solveTwoBoneIK(hipL, ankL, 44.5, 43.5, [0, 0.1, 1]);
+  const knR = solveTwoBoneIK(hipR, ankR, 44.5, 43.5, [0, 0.1, 1]);
+
+  // 脊柱与双肩、头颈坐标（总高约 174cm）
+  const waist = [pel[0], pelY + 17, pel[2] + 1];
+  const chest = [pel[0], pelY + 38, pel[2] + 2];
+  const neckB = [pel[0], pelY + 51, pel[2] + 1.5];
+  const headC = [pel[0], pelY + 66, pel[2] + 2.5];
+  const shL = [chest[0] - 19.5 * Math.cos(torsoYaw), pelY + 46, chest[2] + 19.5 * Math.sin(torsoYaw)];
+  const shR = [chest[0] + 19.5 * Math.cos(torsoYaw), pelY + 46, chest[2] - 19.5 * Math.sin(torsoYaw)];
+
+  // 对侧自然摆臂（偏瘫病例右侧摆臂受限更真实）
+  const armAmp = Math.min(1, avgSpeed / 1.15);
+  const swingL = Math.max(-0.55, Math.min(0.55, -strideDiff * 0.011 * armAmp));
+  const swingR = Math.max(-0.55, Math.min(0.55, strideDiff * 0.011 * armAmp * (state.caseKey === 'hemi' ? 0.25 : 1)));
+  const buildArm = (sh, side, sw) => {
+    const outX = side * 3.5;
+    const elb = [sh[0] + outX, sh[1] - Math.cos(sw) * 28, sh[2] + Math.sin(sw) * 28];
+    const fSw = sw + (sw > 0 ? 0.42 : 0.18); // 前摆时肘关节自然微屈
+    const hand = [elb[0] + side * 1.2, elb[1] - Math.cos(fSw) * 25, elb[2] + Math.sin(fSw) * 25];
+    return { elb, hand };
+  };
+  const armL = buildArm(shL, -1, swingL);
+  const armR = buildArm(shR, 1, swingR);
+
+  // 1) 渲染体积感 3D 全息人影外壳
+  if (showShell) {
+    const isLight = state.theme === 'studio';
+    const bodyCol = isLight ? '#4f67e8' : state.theme === 'medical' ? '#14b8a6' : '#38bdf8';
+    const lineCol = isLight ? '#2c3fb8' : state.theme === 'medical' ? '#5eead4' : '#7dd3fc';
+    const fAlpha = showSkeleton ? (isLight ? 0.14 : 0.16) : (isLight ? 0.28 : 0.30);
+    const rAlpha = showSkeleton ? 0.38 : 0.55;
+
+    // 扫描光束高度（随时间循环扫过 5cm ~ 176cm）
+    const scanY = showScan ? ((state.simTime * 68) % 175) : -999;
+
+    // 脚下全息能量投影基座圆环
+    const baseR = 26;
+    for (let k = 0; k < 20; k++) {
+      const a1 = (k/20)*Math.PI*2, a2 = ((k+1)/20)*Math.PI*2;
+      q.line([pel[0]+Math.cos(a1)*baseR, 0.5, pel[2]+Math.sin(a1)*baseR], [pel[0]+Math.cos(a2)*baseR, 0.5, pel[2]+Math.sin(a2)*baseR], lineCol, 1.3, null, 0.36, true);
+    }
+
+    // 躯干多切片解剖曲面（胯部 → 腰部 → 肋廓 → 胸肩 → 颈根）
+    const torsoSlices = [
+      { c: [pel[0],   pelY - 3,  pel[2]],     rx: 16.5, rz: 10.5, yaw: pelYaw },
+      { c: [pel[0],   pelY + 6,  pel[2]+0.5], rx: 15.2, rz: 9.8,  yaw: pelYaw * 0.5 },
+      { c: waist,                             rx: 13.8, rz: 9.2,  yaw: 0 },
+      { c: [pel[0],   pelY + 28, pel[2]+1.8], rx: 16.4, rz: 11.2, yaw: torsoYaw * 0.5 },
+      { c: chest,                             rx: 18.8, rz: 12.0, yaw: torsoYaw * 0.8 },
+      { c: [pel[0],   pelY + 46, pel[2]+1.8], rx: 20.2, rz: 10.2, yaw: torsoYaw },
+      { c: neckB,                             rx: 6.4,  rz: 6.0,  yaw: torsoYaw * 0.5 },
+      { c: [pel[0],   pelY + 57, pel[2]+2.0], rx: 5.8,  rz: 5.8,  yaw: 0 }
+    ];
+    const tRings = torsoSlices.map(sl => makeRing(sl.c, sl.rx, sl.rz, sl.yaw, 12));
+    for (let i = 0; i < tRings.length - 1; i++) {
+      const midY = (torsoSlices[i].c[1] + torsoSlices[i+1].c[1]) * 0.5;
+      const hot = Math.abs(midY - scanY) < 11;
+      pushLoftTube(q, tRings[i], tRings[i+1], bodyCol, lineCol, hot ? fAlpha + 0.16 : fAlpha, rAlpha, hot);
+    }
+    // 脊柱全息光轴
+    q.line(pel, neckB, lineCol, 1.6, [3, 3], 0.55, true);
+
+    // 头部立体全息曲面（下颌 → 颧面 → 颅顶）
+    const headSlices = [
+      { c: [headC[0], headC[1] - 8.5, headC[2]+1], rx: 6.2, rz: 7.4 },
+      { c: [headC[0], headC[1] - 2.5, headC[2]+1], rx: 8.2, rz: 9.6 },
+      { c: [headC[0], headC[1] + 4.5, headC[2]],   rx: 8.5, rz: 9.8 },
+      { c: [headC[0], headC[1] + 10.5,headC[2]-0.5], rx: 5.5, rz: 6.2 },
+      { c: [headC[0], headC[1] + 13.0,headC[2]-0.5], rx: 1.4, rz: 1.4 }
+    ];
+    const hRings = headSlices.map(sl => makeRing(sl.c, sl.rx, sl.rz, torsoYaw * 0.3, 10));
+    for (let i = 0; i < hRings.length - 1; i++) {
+      const hot = Math.abs(headSlices[i].c[1] - scanY) < 9;
+      pushLoftTube(q, hRings[i], hRings[i+1], bodyCol, lineCol, hot ? fAlpha + 0.18 : fAlpha, rAlpha, hot);
+    }
+
+    // 双臂体积全息曲面
+    pushHoloLimb(q, shL, armL.elb, 5.2, 4.1, bodyCol, lineCol, fAlpha, rAlpha, 7);
+    pushHoloLimb(q, armL.elb, armL.hand, 3.9, 2.8, bodyCol, lineCol, fAlpha, rAlpha, 7);
+    pushHoloLimb(q, shR, armR.elb, 5.2, 4.1, bodyCol, lineCol, fAlpha, rAlpha, 7);
+    pushHoloLimb(q, armR.elb, armR.hand, 3.9, 2.8, bodyCol, lineCol, fAlpha, rAlpha, 7);
+    q.sphere(armL.hand, 3.0, lineCol, null, 0.5);
+    q.sphere(armR.hand, 3.0, lineCol, null, 0.5);
+
+    // 双腿体积全息曲面（左腿带左脚主题色调、右腿带右脚主题色调，左右步态一眼区分！）
+    if (state.footFilter !== '1') {
+      pushHoloLimb(q, hipL, knL, 8.2, 5.6, pal.L, pal.LLight, fAlpha * 1.05, rAlpha, 8);
+      pushHoloLimb(q, knL, ankL, 5.4, 3.6, pal.L, pal.LLight, fAlpha * 1.05, rAlpha, 8);
+    }
+    if (state.footFilter !== '0') {
+      pushHoloLimb(q, hipR, knR, 8.2, 5.6, pal.R, pal.RLight, fAlpha * 1.05, rAlpha, 8);
+      pushHoloLimb(q, knR, ankR, 5.4, 3.6, pal.R, pal.RLight, fAlpha * 1.05, rAlpha, 8);
+    }
+
+    // 独立发光全息扫描大圆环
+    if (showScan && scanY > 4 && scanY < 174) {
+      const sr = makeRing([pel[0], scanY, pel[2]+1], 24, 17, 0, 18);
+      for (let i = 0; i < sr.length; i++) {
+        q.line(sr[i], sr[(i+1)%sr.length], '#ffffff', 1.5, null, 0.72, true);
+      }
+    }
+  }
+
+  // 2) 内部透视生物力学骨架与骨盆重心（CoM）轨迹
+  if (showSkeleton) {
+    if (!comTrail.length || Math.hypot(pel[2] - comTrail[comTrail.length-1][2], pel[0] - comTrail[comTrail.length-1][0]) > 4) {
+      comTrail.push(pel);
+      if (comTrail.length > 55) comTrail.shift();
+    }
+    for (let i = 1; i < comTrail.length; i++) {
+      q.line(comTrail[i-1], comTrail[i], pal.com, 2.2, null, (i / comTrail.length) * 0.85, true);
+    }
+    q.line(hipL, hipR, pal.com, 4.0, null, 0.95, true);
+    q.line(pel, chest, pal.com, 2.4, null, 0.65);
+    q.sphere(pel, 4.6, pal.com, '#fff', 1, true);
+    q.pill([pel[0], pel[1] + 14, pel[2]], '重心 CoM', pal.com);
+    if (state.footFilter !== '1') {
+      q.line(hipL, knL, pal.LLight, 4.2); q.line(knL, ankL, pal.L, 3.6);
+      q.sphere(hipL, 3.1, pal.com, '#fff'); q.sphere(knL, 3.6, pal.LLight, '#fff'); q.sphere(ankL, 2.6, pal.L, '#fff');
+    }
+    if (state.footFilter !== '0') {
+      q.line(hipR, knR, pal.RLight, 4.2); q.line(knR, ankR, pal.R, 3.6);
+      q.sphere(hipR, 3.1, pal.com, '#fff'); q.sphere(knR, 3.6, pal.RLight, '#fff'); q.sphere(ankR, 2.6, pal.R, '#fff');
+    }
+  }
+}
+
+// ==================== 4. 连续时间插值 ====================
+function sampleFoot(foot, t) {
+  const list = curSteps().filter(s => s.foot === foot);
+  let active = list[0];
+  for (const s of list) if (t >= s.t0) active = s;
+  if (t < list[0].t0) return { pos: [list[0].prevLat, 0, list[0].prevZ], pitch: 0, angle: list[0].angle, phase: 'stance', step: list[0], u: 0 };
+  const dur = Math.max(0.2, active.t1 - active.t0);
+  const u = Math.min(1, Math.max(0, (t - active.t0) / dur));
+  if (u < 0.40) {
+    const p = u / 0.40;
+    const ease = p * p * (3 - 2 * p);
+    const x = active.prevLat + (active.lat - active.prevLat) * ease;
+    const z = active.prevZ + (active.z - active.prevZ) * ease;
+    const y = Math.sin(p * Math.PI) * active.height * 3.1;
+    const pitch = Math.sin(p * Math.PI * 2) * active.pitch;
+    return { pos: [x, y, z], pitch, angle: active.angle, phase: 'swing', step: active, u: p };
+  }
+  const sp = (u - 0.40) / 0.60;
+  return { pos: [active.lat, 0, active.z], pitch: (1 - sp) * 5 - sp * 3, angle: active.angle, phase: 'stance', step: active, u: sp };
+}
+
+function getCurrentStep(t) {
+  const list = curSteps();
+  let cur = list[0];
+  for (const s of list) if (t >= s.t0) cur = s;
+  return cur;
+}
+
+// ==================== 5. 主 3D 场景渲染 ====================
+const stageCanvas = document.getElementById('stage');
+const stageCtx = stageCanvas.getContext('2d');
+const comTrail = [];
+
+function renderMain3D() {
+  const pal = PALETTES[state.theme];
+  const steps = curSteps();
+  const curStep = getCurrentStep(state.simTime);
+  const L = sampleFoot(0, state.simTime);
+  const R = sampleFoot(1, state.simTime);
+
+  if (state.followCam) {
+    const midZ = (L.pos[2] + R.pos[2]) * 0.5;
+    cam.targetZ += (midZ - cam.targetZ) * 0.10;
+  }
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = window.innerWidth, h = window.innerHeight;
+  if (stageCanvas.width !== Math.round(w * dpr) || stageCanvas.height !== Math.round(h * dpr)) {
+    stageCanvas.width = Math.round(w * dpr);
+    stageCanvas.height = Math.round(h * dpr);
+  }
+  stageCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // 影棚放射+垂直渐变背景
+  const g = stageCtx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, pal.bgTop); g.addColorStop(0.55, pal.bgMid); g.addColorStop(1, pal.bgBot);
+  stageCtx.fillStyle = g; stageCtx.fillRect(0, 0, w, h);
+
+  const c = makeCamera();
+  const q = createQueue(stageCtx, c, w, h);
+  const mz = maxZ();
+  const halfW = 76;
+
+  // 1) 地面跑道
+  const fc = [[-halfW, 0, -30], [halfW, 0, -30], [halfW, 0, mz], [-halfW, 0, mz]];
+  const fp = fc.map(p => proj(p, c, w, h));
+  if (fp.every(Boolean)) {
+    stageCtx.beginPath(); fp.forEach((p, i) => i ? stageCtx.lineTo(p.x, p.y) : stageCtx.moveTo(p.x, p.y));
+    stageCtx.closePath();
+    stageCtx.fillStyle = state.floor === 'wood' ? pal.woodA : pal.floor;
+    stageCtx.fill();
+    stageCtx.strokeStyle = pal.floorEdge; stageCtx.lineWidth = 1.6; stageCtx.stroke();
+
+    stageCtx.save();
+    stageCtx.beginPath(); fp.forEach((p, i) => i ? stageCtx.lineTo(p.x, p.y) : stageCtx.moveTo(p.x, p.y));
+    stageCtx.closePath(); stageCtx.clip();
+
+    if (state.floor === 'wood') {
+      for (let x = -halfW; x <= halfW; x += 15) {
+        const a = proj([x,0,-30], c, w, h), b = proj([x,0,mz], c, w, h);
+        if (a && b) { stageCtx.beginPath(); stageCtx.moveTo(a.x,a.y); stageCtx.lineTo(b.x,b.y); stageCtx.strokeStyle = pal.woodB; stageCtx.stroke(); }
+      }
+    } else if (state.floor === 'forceplate') {
+      // 智能测力板分区
+      for (let z = 0; z < mz; z += 60) {
+        const box = [[-44,0,z+3],[44,0,z+3],[44,0,z+57],[-44,0,z+57]].map(p => proj(p, c, w, h));
+        if (box.every(Boolean)) {
+          stageCtx.beginPath(); box.forEach((p,i)=>i?stageCtx.lineTo(p.x,p.y):stageCtx.moveTo(p.x,p.y));
+          stageCtx.closePath(); stageCtx.fillStyle = pal.plate; stageCtx.fill();
+          stageCtx.strokeStyle = pal.grid; stageCtx.stroke();
+        }
+      }
+    } else if (state.floor === 'grid') {
+      for (let z = 0; z <= mz; z += 50) {
+        const a = proj([-halfW,0,z], c, w, h), b = proj([halfW,0,z], c, w, h);
+        if (a && b) {
+          stageCtx.beginPath(); stageCtx.moveTo(a.x,a.y); stageCtx.lineTo(b.x,b.y);
+          stageCtx.strokeStyle = pal.grid; stageCtx.lineWidth = z % 100 === 0 ? 1.4 : 0.8; stageCtx.stroke();
+        }
+      }
+      for (let x = -60; x <= 60; x += 20) {
+        const a = proj([x,0,-30], c, w, h), b = proj([x,0,mz], c, w, h);
+        if (a && b) { stageCtx.beginPath(); stageCtx.moveTo(a.x,a.y); stageCtx.lineTo(b.x,b.y); stageCtx.strokeStyle = pal.grid; stageCtx.stroke(); }
+      }
+    }
+    // 理想中线与通道边线
+    if (state.layers.angleArc) {
+      [[-24, 0.25], [0, 0.7], [24, 0.25]].forEach(([x, op]) => {
+        const a = proj([x,0,-20], c, w, h), b = proj([x,0,mz-10], c, w, h);
+        if (a && b) {
+          stageCtx.save(); stageCtx.globalAlpha = op; stageCtx.setLineDash(x === 0 ? [6,6] : [2,6]);
+          stageCtx.beginPath(); stageCtx.moveTo(a.x,a.y); stageCtx.lineTo(b.x,b.y);
+          stageCtx.strokeStyle = pal.center; stageCtx.lineWidth = x === 0 ? 1.6 : 1; stageCtx.stroke();
+          stageCtx.restore();
+        }
+      });
+    }
+    stageCtx.restore();
+  }
+
+  // 起终点立柱光标
+  q.line([0,0,8],[0,32,8], pal.L, 2.2, null, 0.8, true);
+  q.pill([0,38,8], '起 START', pal.L);
+  q.line([0,0,mz-35],[0,32,mz-35], pal.R, 2.2, null, 0.8, true);
+  q.pill([0,38,mz-35], '终 END', pal.R);
+
+  // 2) 各历史步：光幕抛物线、步高垂帘、热力垫、步进角量角弧、脉冲环、残影鞋模
+  steps.forEach(s => {
+    if (state.footFilter !== 'both' && String(s.foot) !== state.footFilter) return;
+    if (s.t0 > state.simTime + 0.01) return;
+    const isL = s.foot === 0;
+    const mainC = isL ? pal.L : pal.R;
+    const darkC = isL ? pal.LDark : pal.RDark;
+    const lightC = isL ? pal.LLight : pal.RLight;
+    const dur = Math.max(0.2, s.t1 - s.t0);
+    const sw = Math.min(1, Math.max(0, (state.simTime - s.t0) / (dur * 0.40)));
+
+    // 3D 空间抛物线与半透明发光光幕
+    if (state.layers.arcRibbon) {
+      const segs = 14;
+      let prev = null;
+      for (let i = 0; i <= segs; i++) {
+        const u = (i / segs) * sw;
+        const ease = u * u * (3 - 2 * u);
+        const pt = [s.prevLat + (s.lat - s.prevLat)*ease, Math.sin(u*Math.PI)*s.height*3.1, s.prevZ + (s.z - s.prevZ)*ease];
+        if (prev) {
+          q.line(prev, pt, mainC, s.id === curStep.id ? 3.2 : 2.1, null, s.id === curStep.id ? 1 : 0.72, true);
+          q.poly([prev, pt, [pt[0], 0.3, pt[2]], [prev[0], 0.3, prev[2]]], mainC, null, s.id === curStep.id ? 0.16 : 0.07, false);
+        }
+        prev = pt;
+      }
+    }
+
+    // 步高垂直标尺 & 警戒标签
+    if (state.layers.heightPin && sw >= 0.5) {
+      const px = (s.prevLat + s.lat)*0.5, pz = (s.prevZ + s.z)*0.5, py = s.height * 3.1;
+      const low = s.height < 3.0;
+      q.line([px, 0, pz], [px, py, pz], low ? pal.warn : mainC, low ? 2.2 : 1.3, [3,3], 0.88);
+      q.sphere([px, py, pz], low ? 2.6 : 1.8, low ? pal.warn : mainC, '#fff', 1, low);
+      if (low || s.id === curStep.id) {
+        q.pill([px, py + 11, pz], `步高 ${s.height}cm${low ? ' ⚠' : ''}`, low ? pal.warn : mainC);
+      }
+    }
+
+    // 已落地阶段
+    if (sw >= 1) {
+      if (state.layers.heatmap) pushHeatPad(q, s, s.id === curStep.id ? 0.95 : 0.55);
+
+      if (state.layers.angleArc && (Math.abs(s.angle) > 8 || s.id === curStep.id)) {
+        const rad = 18;
+        const a0 = 0, a1 = (s.angle * Math.PI) / 180;
+        const pts = [[s.lat, 0.5, s.z]];
+        for (let k = 0; k <= 8; k++) {
+          const a = a0 + (a1 - a0) * (k / 8);
+          pts.push([s.lat + Math.sin(a)*rad, 0.5, s.z + Math.cos(a)*rad]);
+        }
+        q.poly(pts, Math.abs(s.angle) > 12 ? pal.warn : mainC, null, 0.35, false);
+        if (s.id === curStep.id) q.pill([s.lat + (isL ? -20 : 20), 6, s.z + 10], `步角 ${s.angle}°`, Math.abs(s.angle) > 12 ? pal.warn : darkC);
+      }
+
+      if (state.layers.ripple) {
+        const age = Math.min(1, (state.simTime - (s.t0 + dur*0.4)) / 1.2);
+        const r = 9 + ((s.impact - 700) / 600) * 11 + (s.id === curStep.id ? age * 10 : 0);
+        const col = s.impact > 1160 ? pal.warn : mainC;
+        const al = s.id === curStep.id ? Math.max(0.18, 0.9 - age * 0.65) : 0.25;
+        for (let k = 0; k < 18; k++) {
+          const a1 = (k/18)*Math.PI*2, a2 = ((k+1)/18)*Math.PI*2;
+          q.line([s.lat+Math.cos(a1)*r, 0.4, s.z+Math.sin(a1)*r], [s.lat+Math.cos(a2)*r, 0.4, s.z+Math.sin(a2)*r], col, s.id === curStep.id ? 2 : 1, null, al, s.id === curStep.id);
+        }
+      }
+
+      const isLatest = (isL ? L.step.id : R.step.id) === s.id;
+      if (state.layers.ghost && state.layers.shoe && !isLatest) {
+        pushSculptedShoe(q, [s.lat, 0, s.z], s.angle * 0.85, 0, mainC, darkC, lightC, pal.shadow, 0.28, false);
+      }
+    }
+  });
+
+  // 3) 动态双足 3D 立体鞋模
+  if (state.layers.shoe) {
+    if (state.footFilter !== '1') pushSculptedShoe(q, L.pos, L.angle*0.85, L.pitch, pal.L, pal.LDark, pal.LLight, pal.shadow, 1, state.layers.ripple);
+    if (state.footFilter !== '0') pushSculptedShoe(q, R.pos, R.angle*0.85, R.pitch, pal.R, pal.RDark, pal.RLight, pal.shadow, 1, state.layers.ripple);
+  }
+
+  // 4) 3D 真实全息人影 & 透视下肢运动学骨架
+  if (state.layers.hologram || state.layers.skeleton) {
+    pushHologramHuman(q, L, R, pal, state.layers.hologram, state.layers.skeleton, state.layers.holoScan);
+  }
+
+  // 5) 冲击力 / 推进力 3D 矢量箭
+  if (state.layers.forceVec) {
+    [L, R].forEach((st, fi) => {
+      if (state.footFilter !== 'both' && String(fi) !== state.footFilter) return;
+      if (st.phase !== 'stance') return;
+      const impLen = Math.min(64, (st.step.impact / 1300) * 54);
+      const pushLen = Math.min(54, (st.step.push / 165) * 48);
+      const impTo = [st.pos[0], 3 + impLen, st.pos[2] - 11];
+      const pushTo = [st.pos[0], 11, st.pos[2] + 9 + pushLen];
+      q.line([st.pos[0], 2, st.pos[2] - 6], impTo, '#ef4444', 3.4, null, 0.95, true);
+      q.sphere(impTo, 2.4, '#ef4444', '#fff');
+      q.pill([impTo[0], impTo[1] + 9, impTo[2]], `冲击 ${st.step.impact}N`, '#dc2626');
+      q.line([st.pos[0], 2, st.pos[2] + 8], pushTo, '#10b981', 3.4, null, 0.95, true);
+      q.sphere(pushTo, 2.4, '#10b981', '#fff');
+      q.pill([pushTo[0], pushTo[1] + 9, pushTo[2]], `推进 ${st.step.push}N`, '#059669');
+    });
+  }
+
+  q.flush();
+
+  // 同步刷新遥测卡片 & 画中画 & 底部游标
+  renderTelemetry(curStep, L, R);
+  if (state.huds.hudPip && !state.cleanMode) renderPip(steps, curStep, L, R);
+  updatePlaybackUi(curStep, L, R);
+}
+
+// ==================== 6. 遥测面板渲染（IMU / 雷达 / 足底热图 / 异常） ====================
+function renderTelemetry(curStep, L, R) {
+  const pal = PALETTES[state.theme];
+  const dark = state.theme !== 'studio';
+
+  // 1) IMU 示波器
+  if (state.huds.cardImu && !state.cleanMode) {
+    const cv = document.getElementById('imuCanvas');
+    const ctx = cv.getContext('2d');
+    const W = cv.width, H = cv.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = dark ? 'rgba(0,0,0,0.22)' : '#f4f7fd';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = dark ? 'rgba(148,163,210,0.16)' : '#dde3f2';
+    ctx.beginPath(); ctx.moveTo(0, H*0.5); ctx.lineTo(W, H*0.5); ctx.stroke();
+
+    // 生成随 simTime 滚动的双脚垂直加速度波形
+    [0, 1].forEach(f => {
+      ctx.beginPath();
+      for (let x = 0; x < W; x += 2) {
+        const t = state.simTime - (1 - x / W) * 2.4;
+        const ph = (t * (f === 0 ? 4.4 : 4.2) + f * 3.14);
+        const spike = Math.pow(Math.max(0, Math.sin(ph)), 5) * (f === 0 ? 24 : 28);
+        const y = H * 0.68 - spike - Math.sin(ph * 2.2) * 5;
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = f === 0 ? pal.L : pal.R;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    });
+    ctx.fillStyle = pal.text; ctx.font = '10px sans-serif';
+    ctx.fillText(`左冲击 ${L.step.impact}N`, 6, 13);
+    ctx.fillText(`右冲击 ${R.step.impact}N`, 92, 13);
+  }
+
+  // 2) 足底着地压力鞋垫热图
+  if (state.huds.cardPlantar && !state.cleanMode) {
+    const cv = document.getElementById('plantarCanvas');
+    const ctx = cv.getContext('2d');
+    const W = cv.width, H = cv.height;
+    ctx.clearRect(0, 0, W, H);
+    const drawSole = (cx, label, st, color) => {
+      // 鞋垫轮廓
+      ctx.save(); ctx.translate(cx, H * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(0, -18, 17, 22, 0, 0, Math.PI*2);
+      ctx.ellipse(0, 22, 13, 18, 0, 0, Math.PI*2);
+      ctx.fillStyle = dark ? 'rgba(140,165,220,0.12)' : '#eef2fa';
+      ctx.fill();
+      ctx.strokeStyle = color; ctx.lineWidth = 1.4; ctx.stroke();
+
+      if (st.phase === 'stance') {
+        // 随着支撑相进度 u，压力中心从足跟转移到前掌
+        const copY = 24 - st.u * 46;
+        const rad = ctx.createRadialGradient(0, copY, 2, 0, copY, 22);
+        rad.addColorStop(0, 'rgba(239,68,68,0.92)');
+        rad.addColorStop(0.45, 'rgba(245,158,11,0.62)');
+        rad.addColorStop(1, 'rgba(34,197,94,0)');
+        ctx.fillStyle = rad;
+        ctx.beginPath(); ctx.arc(0, copY, 22, 0, Math.PI*2); ctx.fill();
+      }
+      ctx.fillStyle = pal.text; ctx.font = '10.5px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(`${label} (${st.phase === 'stance' ? '支撑' : '摆动'})`, 0, H * 0.47);
+      ctx.restore();
+    };
+    drawSole(W * 0.28, '左足底', L, pal.L);
+    drawSole(W * 0.72, '右足底', R, pal.R);
+    document.getElementById('phaseMiniBadge').textContent =
+      L.phase === 'stance' && R.phase === 'stance' ? '双脚支撑' : L.phase === 'swing' ? '左脚摆动' : '右脚摆动';
+  }
+
+  // 3) 实时异常浮条
+  const toast = document.getElementById('alertToast');
+  if (state.huds.cardEvents && !state.cleanMode && (curStep.height < 3.0 || curStep.impact > 1180 || Math.abs(curStep.angle) > 13)) {
+    const msgs = [];
+    if (curStep.height < 3.0) msgs.push(`抬脚仅 ${curStep.height}cm（低步高易绊倒）`);
+    if (curStep.impact > 1180) msgs.push(`着地冲击 ${curStep.impact}N 偏高`);
+    if (Math.abs(curStep.angle) > 13) msgs.push(`步进角 ${curStep.angle}° 外旋明显`);
+    toast.textContent = `⚠ 第 ${curStep.id} 步（${curStep.foot === 0 ? '左脚' : '右脚'}）：${msgs.join(' · ')}`;
+    toast.classList.remove('hidden');
+  } else {
+    toast.classList.add('hidden');
+  }
+}
+
+// 左右对称五维雷达图（切换病例或主题时重绘）
+function renderRadar() {
+  const c = curCase(), steps = c.steps, pal = PALETTES[state.theme];
+  const avg = (f, k) => {
+    const arr = steps.filter(s => s.foot === f);
+    return arr.reduce((a, b) => a + b[k], 0) / arr.length;
+  };
+  const axes = [
+    { name: '步幅', max: 140, l: avg(0,'stride'), r: avg(1,'stride') },
+    { name: '步高', max: 8,   l: avg(0,'height'), r: avg(1,'height') },
+    { name: '步速', max: 2.2, l: avg(0,'speed'),  r: avg(1,'speed') },
+    { name: '推进力', max: 180, l: avg(0,'push'), r: avg(1,'push') },
+    { name: '支撑相', max: 80, l: avg(0,'stance'), r: avg(1,'stance') }
+  ];
+  const cx = 133, cy = 80, R = 52;
+  const pt = (i, frac) => {
+    const a = -Math.PI/2 + (i / axes.length) * Math.PI * 2;
+    return [cx + Math.cos(a)*R*frac, cy + Math.sin(a)*R*frac];
+  };
+  const ring = f => axes.map((_, i) => pt(i, f).join(',')).join(' ');
+  const polyL = axes.map((ax, i) => pt(i, Math.min(1, ax.l / ax.max)).join(',')).join(' ');
+  const polyR = axes.map((ax, i) => pt(i, Math.min(1, ax.r / ax.max)).join(',')).join(' ');
+  document.getElementById('symBadge').textContent = `对称性 ${c.sym}%`;
+  document.getElementById('radarSvg').innerHTML = `
+    ${[0.33, 0.66, 1].map(f => `<polygon points="${ring(f)}" fill="none" stroke="${pal.grid}" stroke-width="1"/>`).join('')}
+    ${axes.map((ax, i) => {
+      const [x, y] = pt(i, 1.24);
+      const [x1, y1] = pt(i, 1);
+      return `<line x1="${cx}" y1="${cy}" x2="${x1}" y2="${y1}" stroke="${pal.grid}"/>
+              <text x="${x}" y="${y+3}" text-anchor="middle" font-size="10.5" fill="${pal.text}" opacity="0.82">${ax.name}</text>`;
+    }).join('')}
+    <polygon points="${polyL}" fill="${pal.L}" fill-opacity="0.24" stroke="${pal.L}" stroke-width="2"/>
+    <polygon points="${polyR}" fill="${pal.R}" fill-opacity="0.24" stroke="${pal.R}" stroke-width="2"/>
+  `;
+}
+
+// 画中画同步正交视口（侧视步高 + 俯视足迹）
+function renderPip(steps, curStep, L, R) {
+  const pal = PALETTES[state.theme];
+  const mz = maxZ();
+  // 侧视 Y-Z
+  const cS = document.getElementById('pipSide'), gS = cS.getContext('2d');
+  gS.clearRect(0, 0, cS.width, cS.height);
+  gS.strokeStyle = pal.warn; gS.setLineDash([3,3]);
+  const warnY = 78 - (3.0 / 8) * 60;
+  gS.beginPath(); gS.moveTo(8, warnY); gS.lineTo(166, warnY); gS.stroke(); gS.setLineDash([]);
+  steps.forEach(s => {
+    const x = 10 + (s.z / mz) * 154, y = 78 - (s.height / 8) * 60;
+    gS.fillStyle = s.height < 3 ? pal.warn : s.foot === 0 ? pal.L : pal.R;
+    gS.beginPath(); gS.arc(x, y, s.id === curStep.id ? 4.2 : 2.5, 0, Math.PI*2); gS.fill();
+  });
+  // 俯视 X-Z
+  const cT = document.getElementById('pipTop'), gT = cT.getContext('2d');
+  gT.clearRect(0, 0, cT.width, cT.height);
+  gT.strokeStyle = pal.center; gT.setLineDash([4,4]);
+  gT.beginPath(); gT.moveTo(8, 46); gT.lineTo(166, 46); gT.stroke(); gT.setLineDash([]);
+  steps.forEach(s => {
+    const x = 10 + (s.z / mz) * 154, y = 46 + s.lat * 1.3;
+    gT.fillStyle = s.foot === 0 ? pal.L : pal.R;
+    gT.globalAlpha = s.t0 <= state.simTime ? 1 : 0.25;
+    gT.beginPath(); gT.arc(x, y, s.id === curStep.id ? 4.2 : 2.6, 0, Math.PI*2); gT.fill();
+  });
+  gT.globalAlpha = 1;
+}
+
+// ==================== 7. 静态 UI 构建与交互绑定 ====================
+function rebuildCaseUi() {
+  const c = curCase(), steps = c.steps, tt = totalTime();
+  comTrail.length = 0;
+
+  // 顶部 KPI 条
+  const avgStride = (steps.reduce((a,b)=>a+b.stride,0)/steps.length).toFixed(1);
+  const avgH = (steps.reduce((a,b)=>a+b.height,0)/steps.length).toFixed(1);
+  const avgSpd = (steps.reduce((a,b)=>a+b.speed,0)/steps.length).toFixed(2);
+  document.getElementById('hudKpi').innerHTML = `
+    <div class="kpi-item"><small>综合评分</small><b class="${c.riskCls}">${c.score} 分</b></div>
+    <div class="kpi-item"><small>跌倒风险</small><b class="${c.riskCls}">${c.riskLabel}</b></div>
+    <div class="kpi-item"><small>左右对称性</small><b>${c.sym}%</b></div>
+    <div class="kpi-item"><small>平均步幅</small><b>${avgStride} cm</b></div>
+    <div class="kpi-item"><small>平均步高</small><b class="${Number(avgH)<3.8?'warn':''}">${avgH} cm</b></div>
+    <div class="kpi-item"><small>平均步速</small><b>${avgSpd} m/s</b></div>
+    <div class="kpi-item"><small>有效步数</small><b>${steps.length} 步</b></div>
+  `;
+
+  // 左侧病例摘要 & 单步列表
+  document.getElementById('caseMeta').innerHTML = `
+    <div style="font-weight:600;color:var(--ink)">${c.name}</div>
+    <div class="case-tags">${c.summary.map(t => `<span class="tag ${c.riskCls}">${t}</span>`).join('')}</div>
+  `;
+  document.getElementById('stepScroll').innerHTML = steps.map(s => {
+    const low = s.height < 3.0;
+    const highImp = s.impact > 1180;
+    return `
+      <div class="step-card" data-step="${s.id}">
+        <div class="step-top">
+          <span style="color:${s.foot===0?'var(--left)':'var(--right)'}">${s.foot===0?'● 左脚':'● 右脚'} 第 ${s.id} 步</span>
+          <span style="font-size:10.5px;color:var(--muted)">${s.t0.toFixed(2)}s</span>
+        </div>
+        <div class="step-vals">
+          <span>步幅 <b>${s.stride}cm</b></span>
+          <span style="${low?'color:var(--warn);font-weight:700':''}">步高 ${s.height}cm</span>
+          <span style="${highImp?'color:var(--err)':''}">${s.impact}N</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // 右侧异常事件捕获列表
+  const evts = [];
+  steps.forEach(s => {
+    if (s.height < 3.0) evts.push({ id: s.id, cls: 'warn', text: `第${s.id}步(${s.foot?'右':'左'}) 抬脚仅 ${s.height}cm · 易绊倒` });
+    else if (Math.abs(s.angle) > 13) evts.push({ id: s.id, cls: 'warn', text: `第${s.id}步(${s.foot?'右':'左'}) 步进角 ${s.angle}° 外旋大` });
+    else if (s.impact > 1190) evts.push({ id: s.id, cls: 'err', text: `第${s.id}步(${s.foot?'右':'左'}) 着地冲击 ${s.impact}N 过载` });
+  });
+  document.getElementById('evtCount').textContent = `${evts.length} 项提示`;
+  document.getElementById('evtList').innerHTML = evts.length
+    ? evts.slice(0, 5).map(e => `<div class="sw-row" data-jump="${e.id}" style="padding:4px 7px"><span class="tag ${e.cls}" style="margin-right:4px">定位</span><span style="flex:1">${e.text}</span></div>`).join('')
+    : '<div style="color:var(--ok)">✓ 全部步态指标未见明显单步异常</div>';
+
+  // 底部双脚相位甘特条
+  [0, 1].forEach(f => {
+    const el = document.getElementById(f === 0 ? 'trackL' : 'trackR');
+    const col = f === 0 ? 'var(--left)' : 'var(--right)';
+    const segs = steps.filter(s => s.foot === f).map(s => {
+      const stStart = s.t0 + (s.t1 - s.t0) * 0.40;
+      return `<i class="phase-seg" style="left:${(s.t0/tt)*100}%;width:${((stStart-s.t0)/tt)*100}%;background:${col};opacity:0.28"></i>` +
+             `<i class="phase-seg" style="left:${(stStart/tt)*100}%;width:${((s.t1-stStart)/tt)*100}%;background:${col};opacity:0.9"></i>`;
+    }).join('');
+    el.innerHTML = segs + '<i class="phase-cur" data-pcur></i>';
+  });
+
+  renderRadar();
+  state.simTime = Math.min(state.simTime, tt);
+}
+
+function updatePlaybackUi(curStep) {
+  const tt = totalTime();
+  document.getElementById('scrub').value = Math.round((state.simTime / tt) * 1000);
+  document.getElementById('timeTxt').textContent = `${state.simTime.toFixed(2)} / ${tt.toFixed(2)}s`;
+  document.getElementById('stepTxt').textContent = `第 ${curStep.id} / ${curSteps().length} 步`;
+  document.querySelectorAll('[data-pcur]').forEach(el => { el.style.left = `${(state.simTime / tt) * 100}%`; });
+  document.querySelectorAll('.step-card').forEach(el => el.classList.toggle('active', Number(el.dataset.step) === curStep.id));
+}
+
+// 渲染抽屉开关列表并同步 HUD 可见性
+function buildSwitchDrawer() {
+  const mkRow = (d, group, checked) => `
+    <label class="sw-row">
+      <div class="sw-info"><b>${d.name}</b><small>${d.desc}</small></div>
+      <span class="switch"><input type="checkbox" data-group="${group}" data-key="${d.key}" ${checked ? 'checked' : ''}><span class="slider"></span></span>
+    </label>`;
+  document.getElementById('layerSwitches').innerHTML = LAYER_DEFS.map(d => mkRow(d, 'layers', state.layers[d.key])).join('');
+  document.getElementById('hudSwitches').innerHTML = HUD_DEFS.map(d => mkRow(d, 'huds', state.huds[d.key])).join('');
+  syncHudVisibility();
+}
+
+function syncHudVisibility() {
+  const clean = state.cleanMode;
+  document.getElementById('hudKpi').classList.toggle('hidden', clean || !state.huds.hudKpi);
+  document.getElementById('hudLeft').classList.toggle('hidden', clean || !state.huds.hudLeft);
+  document.getElementById('hudPip').classList.toggle('hidden', clean || !state.huds.hudPip);
+  document.getElementById('phaseWrap').classList.toggle('hidden', !state.huds.phaseWrap);
+  ['cardImu', 'cardRadar', 'cardPlantar', 'cardEvents'].forEach(id => {
+    document.getElementById(id).classList.toggle('collapsed', clean || !state.huds[id]);
+  });
+  const lc = Object.values(state.layers).filter(Boolean).length;
+  const hc = Object.values(state.huds).filter(Boolean).length;
+  document.getElementById('layerCount').textContent = `${lc} / ${LAYER_DEFS.length}`;
+  document.getElementById('hudCount').textContent = `${hc} / ${HUD_DEFS.length}`;
+  document.getElementById('activeCount').textContent = lc + hc;
+}
+
+// 抽屉开关事件
+document.getElementById('controlDrawer').addEventListener('change', e => {
+  const inp = e.target;
+  if (!inp.dataset.group) return;
+  state[inp.dataset.group][inp.dataset.key] = inp.checked;
+  if (inp.dataset.key === 'skeleton' && !inp.checked) comTrail.length = 0;
+  syncHudVisibility();
+});
+document.getElementById('presetGrid').addEventListener('click', e => {
+  const b = e.target.closest('button[data-preset]'); if (!b) return;
+  const p = PRESETS[b.dataset.preset];
+  Object.assign(state.layers, p.layers);
+  Object.assign(state.huds, p.huds);
+  state.cleanMode = false;
+  document.getElementById('btnClean').classList.remove('on');
+  document.querySelectorAll('#presetGrid button').forEach(x => x.classList.toggle('on', x === b));
+  buildSwitchDrawer();
+});
+
+document.getElementById('btnDrawer').addEventListener('click', () => document.getElementById('controlDrawer').classList.toggle('closed'));
+document.getElementById('btnCloseDrawer').addEventListener('click', () => document.getElementById('controlDrawer').classList.add('closed'));
+document.getElementById('caseSel').addEventListener('change', e => { state.caseKey = e.target.value; state.simTime = 0.5; rebuildCaseUi(); });
+document.getElementById('avatarSel').addEventListener('change', e => {
+  const m = e.target.value;
+  state.avatarMode = m;
+  state.layers.hologram = m === 'holoXray' || m === 'holo';
+  state.layers.holoScan = m === 'holoXray' || m === 'holo';
+  state.layers.skeleton = m === 'holoXray' || m === 'skeleton';
+  state.layers.shoe = true;
+  if (!state.layers.skeleton) comTrail.length = 0;
+  buildSwitchDrawer();
+});
+document.getElementById('themeSel').addEventListener('change', e => {
+  state.theme = e.target.value;
+  document.body.className = state.theme === 'medical' ? 'theme-medical' : state.theme === 'studio' ? 'theme-studio' : '';
+  renderRadar();
+});
+document.getElementById('floorSel').addEventListener('change', e => { state.floor = e.target.value; });
+document.getElementById('btnOrbit').addEventListener('click', e => { state.autoOrbit = !state.autoOrbit; e.target.classList.toggle('on', state.autoOrbit); });
+document.getElementById('btnFollow').addEventListener('click', e => { state.followCam = !state.followCam; e.target.classList.toggle('on', state.followCam); });
+document.getElementById('btnClean').addEventListener('click', e => { state.cleanMode = !state.cleanMode; e.target.classList.toggle('on', state.cleanMode); syncHudVisibility(); });
+document.getElementById('btnSnap').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = stageCanvas.toDataURL('image/png');
+  a.download = `gait-3d-${state.caseKey}-${Date.now()}.png`;
+  a.click();
+});
+document.getElementById('hudLeft').addEventListener('click', e => {
+  const f = e.target.closest('button[data-foot]');
+  if (f) {
+    state.footFilter = f.dataset.foot;
+    document.querySelectorAll('#hudLeft button[data-foot]').forEach(x => x.classList.toggle('on', x === f));
+    return;
+  }
+  const card = e.target.closest('.step-card');
+  if (card) {
+    const s = curSteps().find(x => x.id === Number(card.dataset.step));
+    if (s) state.simTime = s.t0 + (s.t1 - s.t0) * 0.42;
+  }
+});
+document.getElementById('evtList').addEventListener('click', e => {
+  const row = e.target.closest('[data-jump]'); if (!row) return;
+  const s = curSteps().find(x => x.id === Number(row.dataset.jump));
+  if (s) state.simTime = s.t0 + (s.t1 - s.t0) * 0.42;
+});
+document.getElementById('camBar').addEventListener('click', e => {
+  const b = e.target.closest('button[data-cam]'); if (!b) return;
+  Object.assign(cam, CAM_VIEWS[b.dataset.cam]);
+  document.querySelectorAll('#camBar button').forEach(x => x.classList.toggle('on', x === b));
+});
+
+// 播放按钮与进度条
+document.getElementById('btnPlay').addEventListener('click', e => {
+  state.playing = !state.playing;
+  e.target.textContent = state.playing ? '⏸ 暂停 3D' : '▶ 播放 3D';
+});
+document.getElementById('btnToStart').addEventListener('click', () => { state.simTime = 0; comTrail.length = 0; });
+document.getElementById('btnPrev').addEventListener('click', () => {
+  const i = Math.max(0, getCurrentStep(state.simTime).id - 2);
+  state.simTime = curSteps()[i].t0 + 0.25;
+});
+document.getElementById('btnNext').addEventListener('click', () => {
+  const i = Math.min(curSteps().length - 1, getCurrentStep(state.simTime).id);
+  state.simTime = curSteps()[i].t0 + 0.25;
+});
+document.getElementById('scrub').addEventListener('input', e => {
+  state.simTime = (Number(e.target.value) / 1000) * totalTime();
+});
+document.getElementById('speedSel').addEventListener('change', e => { state.speed = Number(e.target.value); });
+
+// 快捷键：空格播放/暂停，H 切换纯享模式
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') { e.preventDefault(); document.getElementById('btnPlay').click(); }
+  else if (e.key.toLowerCase() === 'h') document.getElementById('btnClean').click();
+});
+
+// 鼠标拖拽轨道 + 滚轮缩放
+let drag = null;
+stageCanvas.addEventListener('pointerdown', e => {
+  drag = { x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch: cam.pitch };
+  stageCanvas.setPointerCapture(e.pointerId);
+});
+stageCanvas.addEventListener('pointermove', e => {
+  if (!drag) return;
+  cam.yaw = drag.yaw + (e.clientX - drag.x) * 0.0075;
+  cam.pitch = Math.min(1.48, Math.max(0.06, drag.pitch + (e.clientY - drag.y) * 0.0055));
+});
+stageCanvas.addEventListener('pointerup', () => { drag = null; });
+stageCanvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  cam.dist = Math.min(720, Math.max(170, cam.dist + e.deltaY * 0.35));
+}, { passive: false });
+
+// 主动画循环
+let lastTs = 0;
+function loop(ts) {
+  const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0;
+  lastTs = ts;
+  if (state.playing) {
+    state.simTime += dt * state.speed;
+    if (state.simTime >= totalTime()) { state.simTime = 0; comTrail.length = 0; }
+  }
+  if (state.autoOrbit && !drag) cam.yaw += dt * 0.28;
+  renderMain3D();
+  requestAnimationFrame(loop);
+}
+
+// 初始化
+document.getElementById('btnPlay').textContent = '⏸ 暂停 3D';
+buildSwitchDrawer();
+rebuildCaseUi();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

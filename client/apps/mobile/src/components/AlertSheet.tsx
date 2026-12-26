@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, CheckCircle2, Eye, RefreshCw } from "lucide-react";
+import { onPlatformTimeZone, platformNow } from "@radar/core/runtime";
 import {
   alertLocationText,
   alertShortTime,
@@ -18,12 +19,14 @@ type CenterFilter = "all" | "urgent" | "warn";
 
 export function AlertSheet({
   open,
+  orgId,
   variant,
   alerts,
   onClose,
   onViewRoom,
 }: {
   open: boolean;
+  orgId?: string;
   /** timeline: 家属/护理端动态时间线（方案 D）；center: 运维端告警中心（方案 C） */
   variant: "timeline" | "center";
   alerts: MobileAlertsState;
@@ -38,6 +41,26 @@ export function AlertSheet({
   const [typeId, setTypeId] = useState("");
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [now, setNow] = useState(() => platformNow());
+
+  useEffect(() => {
+    setTypes(null);
+    setTypeErr("");
+    setActiveId(null);
+    setTypeId("");
+    setNote("");
+  }, [orgId]);
+
+  useEffect(() => {
+    if (!open) return;
+    setNow(platformNow());
+    const offTz = onPlatformTimeZone(() => setNow(platformNow()));
+    const t = window.setInterval(() => setNow(platformNow()), 5000);
+    return () => {
+      offTz();
+      window.clearInterval(t);
+    };
+  }, [open, orgId]);
 
   useEffect(() => {
     if (!open) {
@@ -50,15 +73,22 @@ export function AlertSheet({
       void alerts.loadRecent();
     }
     if (!types) {
+      let cancelled = false;
       getProcessTypes()
         .then((opts) => {
+          if (cancelled) return;
           setTypes(opts);
           setTypeErr("");
         })
-        .catch((e) => setTypeErr(e instanceof Error ? e.message : "加载处理类型失败"));
+        .catch((e) => {
+          if (!cancelled) setTypeErr(e instanceof Error ? e.message : "加载处理类型失败");
+        });
+      return () => {
+        cancelled = true;
+      };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, types, variant]);
+  }, [open, types, variant, orgId]);
 
   function openProcess(a: MobileAlert) {
     if (activeId === a.id) {
@@ -234,8 +264,8 @@ export function AlertSheet({
                       </span>
                     </div>
                     <small className="m-tl-meta">
-                      {alertShortTime(a.createdAt)}
-                      {isPending ? ` · 已持续 ${formatAlertAge(a.createdAt)}` : ""}
+                      {alertShortTime(a.createdAt, now)}
+                      {isPending ? ` · 已持续 ${formatAlertAge(a.createdAt, now)}` : ""}
                       {who ? ` · ${who}` : ""}
                       {!isPending && a.processingResults ? ` · ${a.processingResults}` : ""}
                     </small>
@@ -282,7 +312,7 @@ export function AlertSheet({
                   </span>
                 </div>
                 <small className="m-tl-meta">
-                  {alertShortTime(a.createdAt)} · 已持续 {formatAlertAge(a.createdAt)}
+                  {alertShortTime(a.createdAt, now)} · 已持续 {formatAlertAge(a.createdAt, now)}
                   {who ? ` · ${who}` : ""}
                 </small>
                 <div className="m-alert-acts">

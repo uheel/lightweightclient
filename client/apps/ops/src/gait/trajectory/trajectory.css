@@ -1,0 +1,321 @@
+/* 3D 真实全息人影步态轨迹回放（作用域限定在 .gt3d-*，不污染亮色工作台） */
+.gt3d-root {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 45%, #081829 0%, #030811 72%);
+  color: #e2f5ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.gt3d-stage { position: absolute; inset: 0; }
+.gt3d-stage canvas { display: block; width: 100%; height: 100%; }
+.gt3d-hud2d { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; transition: opacity 0.2s; }
+.gt3d-center { position: absolute; inset: 0; display: grid; place-items: center; z-index: 8; }
+
+.gt3d-glass {
+  background: rgba(5, 16, 30, 0.76);
+  border: 1px solid rgba(103, 232, 249, 0.24);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 0 18px rgba(103, 232, 249, 0.05);
+  border-radius: 10px;
+}
+
+/* 顶部主控条 */
+.gt3d-topbar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 10px;
+  z-index: 20;
+  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gt3d-topbar .ant-btn-default {
+  background: rgba(103, 232, 249, 0.08);
+  border-color: rgba(103, 232, 249, 0.28);
+  color: #dff6ff;
+}
+.gt3d-topbar .ant-btn-default:hover {
+  background: rgba(103, 232, 249, 0.18);
+  border-color: #67e8f9;
+  color: #fff;
+}
+.gt3d-topbar .ant-select-selector {
+  background: rgba(5, 19, 34, 0.9) !important;
+  border-color: rgba(103, 232, 249, 0.28) !important;
+  color: #e2f5ff !important;
+}
+.gt3d-topbar .ant-select-arrow { color: #7aa6c4; }
+
+.gt3d-brand { display: flex; align-items: center; gap: 7px; font-weight: 600; color: #d8fbff; }
+.gt3d-brand-ico {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid #67e8f9;
+  background: rgba(103, 232, 249, 0.14);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+}
+.gt3d-brand-sub { font-size: 12px; font-weight: 400; color: #8cb8d4; }
+
+/* 顶部 KPI 悬浮条 */
+.gt3d-kpibar {
+  position: absolute;
+  left: 50%;
+  top: 58px;
+  transform: translateX(-50%);
+  z-index: 15;
+  display: flex;
+  align-items: stretch;
+  padding: 5px 8px;
+  max-width: calc(100% - 540px);
+  overflow-x: auto;
+}
+.gt3d-kpi {
+  padding: 2px 11px;
+  border-right: 1px solid rgba(103, 232, 249, 0.16);
+  display: flex;
+  flex-direction: column;
+  white-space: nowrap;
+}
+.gt3d-kpi:last-child { border-right: 0; }
+.gt3d-kpi small { font-size: 10.5px; color: #7aa6c4; }
+.gt3d-kpi b { font-size: 13.5px; color: #eefaff; }
+
+/* 左侧单步时间轴 */
+.gt3d-left {
+  position: absolute;
+  left: 12px;
+  top: 60px;
+  bottom: 112px;
+  width: 236px;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.gt3d-left-head {
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(103, 232, 249, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.gt3d-foot-pills { display: inline-flex; gap: 3px; }
+.gt3d-foot-pills button {
+  border: 1px solid rgba(103, 232, 249, 0.24);
+  background: transparent;
+  color: #9bc4dc;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.gt3d-foot-pills button.on { background: #0284c7; border-color: #67e8f9; color: #fff; }
+.gt3d-step-scroll { flex: 1; overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 5px; }
+.gt3d-step-card {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(103, 232, 249, 0.05);
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.gt3d-step-card:hover { border-color: rgba(103, 232, 249, 0.35); }
+.gt3d-step-card.on { border-color: #67e8f9; background: rgba(14, 165, 233, 0.24); }
+.gt3d-step-top { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 600; margin-bottom: 2px; }
+.gt3d-step-t { font-weight: 400; color: #7aa6c4; font-size: 10.5px; }
+.gt3d-step-vals { display: flex; gap: 7px; font-size: 10.5px; color: #a7cfe6; flex-wrap: wrap; }
+.gt3d-step-tags { margin-top: 3px; display: flex; gap: 4px; flex-wrap: wrap; }
+
+/* 右侧多维遥测面板 */
+.gt3d-right {
+  position: absolute;
+  right: 12px;
+  top: 60px;
+  bottom: 112px;
+  width: 274px;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  pointer-events: none;
+}
+.gt3d-right > * { pointer-events: auto; }
+.gt3d-card { padding: 8px 10px; }
+.gt3d-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+}
+.gt3d-card-head b { color: #d8fbff; }
+.gt3d-card-head span { font-size: 10.5px; color: #7aa6c4; }
+.gt3d-ok-note { font-size: 11.5px; color: #34d399; padding: 4px 0; }
+.gt3d-evt-list { display: flex; flex-direction: column; gap: 4px; }
+.gt3d-evt-row {
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  background: rgba(251, 191, 36, 0.08);
+  color: #fde68a;
+  border-radius: 6px;
+  padding: 4px 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  font-size: 11px;
+  cursor: pointer;
+}
+.gt3d-evt-row.err { border-color: rgba(251, 113, 133, 0.36); background: rgba(251, 113, 133, 0.12); color: #fecdd3; }
+.gt3d-evt-row:hover { filter: brightness(1.15); }
+.gt3d-evt-badge { padding: 0 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.25); font-size: 10px; flex: none; }
+.gt3d-evt-text { flex: 1; line-height: 1.35; }
+
+/* 底部多轨相位条 + 播放主控舱 */
+.gt3d-dock {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+  z-index: 20;
+  padding: 7px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gt3d-dock .ant-btn-default {
+  background: rgba(103, 232, 249, 0.08);
+  border-color: rgba(103, 232, 249, 0.26);
+  color: #e2f5ff;
+}
+.gt3d-dock .ant-select-selector {
+  background: rgba(5, 19, 34, 0.9) !important;
+  border-color: rgba(103, 232, 249, 0.26) !important;
+  color: #e2f5ff !important;
+}
+.gt3d-phase-wrap { display: flex; flex-direction: column; gap: 3px; }
+.gt3d-phase-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) 92px; align-items: center; gap: 8px; font-size: 11px; }
+.gt3d-phase-track { position: relative; height: 9px; border-radius: 5px; background: rgba(103, 232, 249, 0.14); overflow: hidden; cursor: pointer; }
+.gt3d-phase-seg { position: absolute; top: 0; bottom: 0; border-radius: 2px; }
+.gt3d-phase-cur { position: absolute; top: -1px; bottom: -1px; width: 2px; background: #fff; box-shadow: 0 0 8px #fff; z-index: 3; }
+.gt3d-phase-time { text-align: right; color: #8cb8d4; font-size: 10.5px; }
+.gt3d-play-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gt3d-meta-pill {
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11px;
+  border: 1px solid rgba(103, 232, 249, 0.28);
+  background: rgba(103, 232, 249, 0.10);
+  color: #d8fbff;
+}
+.gt3d-model-meta { font-size: 11px; color: #7aa6c4; }
+
+/* 图层与信息开关控制抽屉 */
+.gt3d-drawer {
+  position: absolute;
+  right: 12px;
+  top: 58px;
+  bottom: 112px;
+  width: 316px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 0.2s, opacity 0.2s;
+}
+.gt3d-drawer.closed { transform: translateX(340px); opacity: 0; pointer-events: none; }
+.gt3d-drawer-head {
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(103, 232, 249, 0.20);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #d8fbff;
+}
+.gt3d-drawer-body { flex: 1; overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.gt3d-sec { font-size: 10.5px; color: #7aa6c4; letter-spacing: 0.06em; text-transform: uppercase; }
+.gt3d-preset-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.gt3d-preset {
+  border: 1px solid rgba(103, 232, 249, 0.22);
+  background: rgba(103, 232, 249, 0.05);
+  color: #e2f5ff;
+  border-radius: 7px;
+  padding: 6px 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.gt3d-preset.on, .gt3d-preset:hover { border-color: #67e8f9; background: rgba(14, 165, 233, 0.24); }
+.gt3d-preset b { display: block; font-size: 12px; }
+.gt3d-preset small { font-size: 10px; color: #8cb8d4; line-height: 1.3; display: block; }
+.gt3d-sw-list { display: flex; flex-direction: column; gap: 5px; }
+.gt3d-sw-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(103, 232, 249, 0.045);
+  cursor: pointer;
+}
+.gt3d-sw-row:hover { background: rgba(103, 232, 249, 0.11); }
+.gt3d-sw-row b { display: block; font-size: 12px; font-weight: 500; color: #e2f5ff; }
+.gt3d-sw-row small { font-size: 10px; color: #7aa6c4; }
+.gt3d-slider-box { padding: 2px 6px; font-size: 11px; color: #9ec6e0; }
+.gt3d-drop-note { font-size: 11px; color: #7aa6c4; padding: 6px 8px; border-radius: 6px; border: 1px dashed rgba(103, 232, 249, 0.25); }
+.gt3d-drop-mask {
+  position: absolute;
+  inset: 14px;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  border: 2px dashed #67e8f9;
+  border-radius: 14px;
+  background: rgba(3, 14, 28, 0.86);
+  font-size: 16px;
+  font-weight: 600;
+  color: #d8fbff;
+  pointer-events: none;
+}
+
+/* 轻量 2D 兼容视图 */
+.gt3d-fallback2d {
+  position: absolute;
+  left: 256px;
+  right: 294px;
+  top: 108px;
+  bottom: 116px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(103, 232, 249, 0.22);
+  background: rgba(6, 17, 31, 0.88);
+}
+.gt3d-fallback2d-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: #a7d5ef;
+}
+.gt3d-fallback2d-canvas { flex: 1; min-height: 180px; width: 100%; border-radius: 8px; border: 1px solid rgba(103, 232, 249, 0.16); }
+.gt3d-fallback2d-profile { padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(103, 232, 249, 0.14); background: rgba(4, 12, 22, 0.7); }
+
+@media (max-width: 1180px) {
+  .gt3d-kpibar { display: none; }
+  .gt3d-fallback2d { left: 12px; right: 12px; }
+}

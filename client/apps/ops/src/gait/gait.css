@@ -1,11 +1,19 @@
 /* 步态分析（pages/Gait*Page.tsx）。列表沿用设备页的 dev-list / dev-row */
 .dot.stale { background: #E0A100; }
+.dot.risk-1 { background: #17794A; }
+.dot.risk-2 { background: #D97706; }
+.dot.risk-3 { background: #C93A3A; }
 .gait-note { margin-top: 6px; font-size: 12px; color: #9A5B00; }
 .gait-detail { max-width: 1200px; }
 .gait-info { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px 20px; }
 .gait-info dt { font-size: 12px; color: #8A8FA8; }
 .gait-info dd { margin: 2px 0 0; word-break: break-all; }
 .gait-info dd .ant-btn { padding: 0 0 0 8px; height: auto; }
+
+/* 用户管理筛选与风险汇总 */
+.gait-org-risk-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }
+.gait-org-risk-bar .ant-tag { margin: 0; font-size: 11px; line-height: 18px; }
+.gait-missing-tag { padding: 0 5px; border-radius: 3px; font-size: 10.5px; font-weight: 500; background: #FFF4E0; color: #9A5B00; }
 
 /* 健康评估 */
 .gait-assess { display: flex; flex-direction: column; gap: 8px; max-height: 64vh; overflow: auto; }
@@ -15,16 +23,23 @@
 .gait-result { padding: 12px 14px; border-radius: 6px; background: #F5F7FF; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .gait-result-score { font-size: 20px; font-weight: 600; color: #3B4FD8; }
 .gait-result p { flex-basis: 100%; margin: 0; }
+.gait-assess-trend { margin-bottom: 10px; padding: 8px 12px; border: 1px solid #ECEFF6; border-radius: 6px; background: #FAFBFF; }
+.gait-assess-trend-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; }
+.gait-assess-svg { width: 100%; height: 64px; display: block; }
 
 /* 采集记录 */
 .gait-records { position: relative; }
 .gait-records [hidden] { display: none; }
 .gait-records-main { padding: 12px 16px; background: #F7F8FC; }
-.gait-records-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.gait-records-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.gait-records-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.gait-row-right { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.gait-row-trend-btn { opacity: 0.55; transition: opacity 0.15s; }
+.dev-row:hover .gait-row-trend-btn, .dev-row.on .gait-row-trend-btn { opacity: 1; }
 
-/* 报告：模块内全屏，页面是一张 A4 宽的纸，下载的 PDF 就是截的它（宽度和 gait/pdf.ts 的 PAGE_W 一致） */
+/* 报告与全屏子视图：模块内全屏，报告是一张 A4 宽的纸，下载的 PDF 就是截的它（宽度和 gait/pdf.ts 的 PAGE_W 一致） */
 .gait-report-page { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: #E7EAF3; }
-.gait-report-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: #fff; border-bottom: 1px solid #E8EAF2; }
+.gait-report-bar { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 16px; background: #fff; border-bottom: 1px solid #E8EAF2; }
 .gait-report-scroll { flex: 1; overflow: auto; padding: 20px 16px 32px; }
 
 .gr-paper { width: 794px; margin: 0 auto; background: #fff; color: #1B1D2E; box-shadow: 0 1px 2px rgba(17, 20, 65, 0.1), 0 8px 28px rgba(17, 20, 65, 0.08); font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; }
@@ -39,11 +54,14 @@
 .gr-person { margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.18); display: flex; align-items: baseline; gap: 22px; color: #D8DBF0; }
 .gr-person b { font-size: 17px; font-weight: 600; color: #fff; margin-right: 4px; }
 
-.gr-verdict { display: grid; grid-template-columns: 158px 142px minmax(0, 1fr); border-bottom: 1px solid #E3E6EF; }
+.gr-verdict { display: grid; grid-template-columns: 158px 154px minmax(0, 1fr); border-bottom: 1px solid #E3E6EF; }
 .gr-verdict-cell { padding: 16px 16px 16px 36px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .gr-verdict-cell + .gr-verdict-cell { padding-left: 18px; border-left: 1px solid #E3E6EF; }
 .gr-verdict-cell.wide { padding-right: 36px; }
-.gr-cell-label { font-size: 12px; color: #5B6078; }
+.gr-verdict-clickable { cursor: pointer; transition: background 0.15s; }
+.gr-verdict-clickable:hover { background: #F5F7FF; }
+.gr-cell-label { font-size: 12px; color: #5B6078; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.gr-detail-link { font-size: 11px; color: #3B4FD8; font-weight: 500; }
 .gr-big { font-size: 27px; line-height: 1.25; font-weight: 600; color: #17794A; white-space: nowrap; }
 .gr-big small { margin-left: 3px; font-size: 13px; font-weight: 400; color: #5B6078; }
 .gr-big.low, .gr-big.risk-low { color: #9A5B00; }
@@ -52,8 +70,9 @@
 .gr-cell-note { font-size: 12px; color: #7A8096; }
 .gr-cell-ok { margin-top: 6px; color: #17794A; }
 .gr-attention { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px 6px; }
-.gr-attention span { padding: 1px 7px; border-radius: 3px; font-size: 12px; white-space: nowrap; background: #FFF4E0; color: #8A5200; }
-.gr-attention .high { background: #FDECEC; color: #A81F26; }
+.gr-attention button { border: 0; padding: 1px 7px; border-radius: 3px; font-size: 12px; white-space: nowrap; background: #FFF4E0; color: #8A5200; cursor: pointer; transition: filter 0.15s; }
+.gr-attention button:hover { filter: brightness(0.95); }
+.gr-attention button.high { background: #FDECEC; color: #A81F26; }
 
 .gr-paper h2 { margin: 0; font-size: 15px; font-weight: 600; color: #111441; }
 .gr-advice { padding: 16px 36px 18px; background: #F5F6FC; }
@@ -72,9 +91,12 @@
 
 .gr-group { padding: 6px 36px 12px; }
 .gr-group h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: #3B4FD8; }
-.gr-row { display: grid; grid-template-columns: 82px 72px 72px minmax(0, 1fr) 62px 96px; column-gap: 8px; align-items: center; min-height: 42px; padding: 3px 0; border-top: 1px solid #EDEFF5; }
+.gr-row { display: grid; grid-template-columns: 92px 70px 70px minmax(0, 1fr) 62px 96px; column-gap: 8px; align-items: center; min-height: 42px; padding: 3px 0; border-top: 1px solid #EDEFF5; transition: background 0.3s; }
+.gr-row-flash { background: #FFF8E6; border-radius: 4px; }
 .gr-head { min-height: 0; padding: 4px 0; border-top: 0; font-size: 11px; color: #7A8096; }
-.gr-name { font-weight: 500; }
+.gr-name { font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
+.gr-help-ico { font-size: 11px; color: #A0A6BD; cursor: help; }
+.gr-help-ico:hover { color: #3B4FD8; }
 .gr-span2 { grid-column: span 2; }
 .gr-ref { font-size: 11.5px; color: #5B6078; white-space: nowrap; }
 .gr-dash { color: #B3B7C9; }
@@ -96,3 +118,87 @@
 .gr-mark.single { top: 11.5px; width: 13px; height: 13px; background: #111441; }
 
 .gr-foot { padding: 12px 36px 18px; font-size: 11px; color: #7A8096; text-align: center; }
+
+/* 跌倒风险计算明细弹窗 */
+.gait-breakdown-head { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; margin-bottom: 12px; border-radius: 8px; background: #F5F7FF; }
+.gait-breakdown-score { display: flex; align-items: baseline; gap: 8px; }
+.gait-breakdown-score b { font-size: 24px; font-weight: 700; color: #111441; }
+.gait-breakdown-meta { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #5B6078; flex-wrap: wrap; }
+.gait-breakdown-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gait-factor-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gait-factor-name .ant-tag { margin: 0; font-size: 10.5px; line-height: 16px; padding: 0 5px; }
+.gait-factor-score { display: flex; flex-direction: column; gap: 4px; }
+.gait-factor-score-top { display: flex; align-items: baseline; gap: 2px; font-variant-numeric: tabular-nums; }
+.gait-factor-bar { height: 6px; border-radius: 3px; background: #ECEFF6; overflow: hidden; }
+.gait-factor-bar i { display: block; height: 100%; border-radius: 3px; }
+
+/* 单步/IMU 弹窗工具栏 */
+.gait-modal-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+
+/* 双报告横向对比 */
+.gait-compare-wrap { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.gait-compare-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.gait-kpi-card { background: #fff; border: 1px solid #E8EAF2; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+.gait-compare-val { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16px; font-variant-numeric: tabular-nums; }
+.gait-compare-val b { font-size: 20px; color: #111441; }
+.gait-delta { font-variant-numeric: tabular-nums; font-weight: 500; }
+.gait-delta.improved { color: #17794A; }
+.gait-delta.worsened { color: #B4232A; }
+.gait-delta.same { color: #8A8FA8; }
+
+/* 步态趋势分析页 */
+.gt-container { max-width: 1140px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.gt-filter-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; }
+.gt-pdf-body { display: flex; flex-direction: column; gap: 12px; }
+.gt-kpi-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+.gt-kpi { background: #fff; border: 1px solid #E8EAF2; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
+.gt-kpi span { font-size: 12px; color: #5B6078; }
+.gt-kpi b { font-size: 24px; line-height: 1.2; color: #111441; }
+.gt-kpi small { font-size: 11px; color: #8A8FA8; }
+.gt-kpi.ok b { color: #17794A; }
+.gt-kpi.blue b { color: #3B4FD8; }
+.gt-kpi.warn b { color: #D97706; }
+.gt-kpi.err b { color: #C93A3A; }
+.gt-kpi.latest { border-left: 3px solid #3B4FD8; }
+.gt-kpi-latest-row { display: flex; align-items: center; gap: 6px; }
+.gt-kpi-latest-row .ant-tag { margin: 0; }
+
+.gt-section { padding: 14px 16px; }
+.gt-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.gt-section-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: #111441; }
+
+.gt-score-chart { position: relative; }
+.gt-score-svg { width: 100%; height: 220px; display: block; }
+.gt-score-tip { margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: #F5F7FF; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12px; }
+.gt-tip-hint { color: #3B4FD8; margin-left: auto; }
+
+.gt-mini-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.gt-mini-card { border: 1px solid #ECEFF6; border-radius: 8px; padding: 10px 12px; background: #FCFDFE; display: flex; flex-direction: column; gap: 4px; }
+.gt-mini-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.gt-mini-title { font-size: 12.5px; font-weight: 600; color: #1B1D2E; }
+.gt-mini-legend { display: inline-flex; align-items: center; font-size: 11px; color: #5B6078; }
+.gt-mini-legend i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 3px; }
+.gt-mini-val { display: flex; align-items: baseline; gap: 6px; font-size: 15px; font-variant-numeric: tabular-nums; }
+.gt-mini-svg { width: 100%; height: 96px; display: block; }
+.gt-mini-empty { height: 96px; display: flex; align-items: center; justify-content: center; }
+.gt-mini-hover { display: flex; justify-content: space-between; padding-top: 2px; border-top: 1px dashed #ECEFF6; color: #3B4FD8; font-variant-numeric: tabular-nums; }
+
+.gt-ai-thinking { white-space: pre-wrap; font-size: 12px; color: #5B6078; line-height: 1.6; max-height: 220px; overflow: auto; }
+.gt-ai-body { font-size: 13.5px; line-height: 1.75; color: #1B1D2E; }
+.gt-ai-body h4 { margin: 12px 0 4px; font-size: 14px; color: #111441; }
+.gt-ai-body p { margin: 6px 0; }
+.gt-ai-body ol, .gt-ai-body ul { margin: 6px 0; padding-left: 20px; }
+
+@media (max-width: 1120px) {
+  .gt-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .gt-mini-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gait-compare-cards { grid-template-columns: 1fr; }
+}
+
+/* 矢量打印样式：通过系统打印另存为可选中文字的 PDF */
+@media print {
+  body * { visibility: hidden; }
+  .gr-paper, .gr-paper * { visibility: visible; }
+  .gr-paper { position: fixed; inset: 0; width: 100%; margin: 0; box-shadow: none; }
+  [data-pdf-skip] { display: none !important; }
+}

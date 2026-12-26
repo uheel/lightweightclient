@@ -1,0 +1,916 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>步态分析 P2 交互设计原型（方案 A / B / C 对比）</title>
+<style>
+:root {
+  --bg: #f5f7fc;
+  --card: #ffffff;
+  --ink: #1b1d2e;
+  --muted: #6c738a;
+  --line: #e4e7f0;
+  --blue: #3b4fd8;
+  --teal: #0f8a72;
+  --amber: #d97706;
+  --red: #c93a3a;
+  --navy: #111441;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; font: 13px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--ink); background: var(--bg); }
+button, select, input { font: inherit; }
+button { cursor: pointer; }
+
+/* 顶部原型切换栏 */
+.proto-bar {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 20px; background: var(--navy); color: #fff;
+  box-shadow: 0 2px 10px rgba(17, 20, 65, 0.18);
+}
+.proto-brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+.proto-badge { padding: 2px 7px; border-radius: 4px; background: rgba(85, 111, 247, 0.28); color: #cbd5ff; font-size: 11px; }
+.proto-tabs { display: flex; gap: 6px; margin-left: 12px; flex-wrap: wrap; }
+.proto-tab {
+  border: 1px solid rgba(255,255,255,0.18); background: transparent; color: #cfd5ec;
+  padding: 5px 12px; border-radius: 6px; transition: all .15s;
+}
+.proto-tab:hover { background: rgba(255,255,255,0.08); color: #fff; }
+.proto-tab.active { background: #556ff7; border-color: #556ff7; color: #fff; font-weight: 600; }
+.proto-hint { margin-left: auto; font-size: 12px; color: #9ea8d6; }
+
+/* 主内容区 */
+.stage { max-width: 1360px; margin: 16px auto 32px; padding: 0 18px; }
+.view { display: none; }
+.view.active { display: block; }
+
+.intro-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  padding: 12px 16px; margin-bottom: 14px; background: #fff; border: 1px solid var(--line); border-radius: 8px;
+}
+.intro-strip h2 { margin: 0 0 2px; font-size: 15px; color: var(--navy); }
+.intro-strip p { margin: 0; font-size: 12px; color: var(--muted); }
+.pill-list { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill { padding: 2px 8px; border-radius: 99px; font-size: 11.5px; background: #eef1ff; color: var(--blue); font-weight: 500; }
+.pill.ok { background: #e8f6ee; color: #17794a; }
+.pill.warn { background: #fff4e0; color: #9a5b00; }
+
+/* 通用按钮与控件 */
+.btn {
+  border: 1px solid #d7dce8; background: #fff; color: var(--ink);
+  padding: 5px 11px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px;
+  transition: all .12s;
+}
+.btn:hover { border-color: var(--blue); color: var(--blue); }
+.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.btn.primary:hover { filter: brightness(1.06); color: #fff; }
+.seg { display: inline-flex; background: #eef0f6; padding: 2px; border-radius: 6px; gap: 2px; }
+.seg button { border: 0; background: transparent; padding: 4px 10px; border-radius: 5px; color: var(--muted); font-size: 12px; }
+.seg button.on { background: #fff; color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+
+/* ================= 方案 A：轻量 2D 临床俯视足迹 + 步高剖面 ================= */
+.planA-shell {
+  display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 12px;
+  background: #fff; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  box-shadow: 0 4px 20px rgba(17, 20, 65, 0.05);
+}
+.planA-side { border-right: 1px solid var(--line); display: flex; flex-direction: column; max-height: 640px; }
+.side-head {
+  padding: 12px 14px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.side-head b { font-size: 13.5px; color: var(--navy); }
+.step-list { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.step-card {
+  border: 1px solid #eceff6; border-radius: 7px; padding: 8px 10px; cursor: pointer;
+  background: #fafbfe; transition: all .12s;
+}
+.step-card:hover { border-color: #c5cef5; background: #f4f6ff; }
+.step-card.active { border-color: var(--blue); background: #eef1ff; }
+.step-card-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.foot-tag { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; font-size: 12px; }
+.foot-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.foot-dot.L { background: var(--blue); }
+.foot-dot.R { background: var(--teal); }
+.step-meta { display: flex; gap: 10px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.step-warn { color: var(--amber); font-weight: 600; }
+
+.planA-main { display: flex; flex-direction: column; min-width: 0; }
+.planA-toolbar {
+  padding: 10px 14px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.planA-kpis {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line); background: #fafbfe;
+}
+.planA-kpi { padding: 8px 12px; border-right: 1px solid #eef0f5; font-variant-numeric: tabular-nums; }
+.planA-kpi:last-child { border-right: 0; }
+.planA-kpi span { display: block; font-size: 11px; color: var(--muted); }
+.planA-kpi b { font-size: 15px; color: var(--navy); }
+.planA-canvas-wrap { padding: 12px 14px 6px; position: relative; }
+.planA-canvas { width: 100%; height: 290px; display: block; border: 1px solid #e7eaf2; border-radius: 8px; background: #fcfdff; }
+.planA-profile-wrap { padding: 4px 14px 10px; }
+.planA-profile-title { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+.planA-profile-svg { width: 100%; height: 92px; display: block; border: 1px solid #eceff6; border-radius: 7px; background: #fff; }
+.play-dock {
+  padding: 10px 14px; border-top: 1px solid var(--line); background: #fff;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.play-dock input[type="range"] { flex: 1; min-width: 140px; accent-color: var(--blue); }
+
+/* ================= 方案 B：深色 2.5D 沉浸展厅版（修复 rd 浮层遮挡） ================= */
+.planB-shell {
+  background: #0b1228; color: #e2e8f8; border-radius: 12px; overflow: hidden;
+  border: 1px solid #1e2a50; box-shadow: 0 12px 36px rgba(8, 13, 35, 0.35);
+}
+.planB-top {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 16px; background: #101936; border-bottom: 1px solid #1e2a50;
+}
+.planB-top .seg { background: #19244a; }
+.planB-top .seg button { color: #94a3c8; }
+.planB-top .seg button.on { background: #3b4fd8; color: #fff; }
+.planB-top .btn { background: #172144; border-color: #29386b; color: #dce4fb; }
+.planB-top .btn:hover { border-color: #556ff7; color: #fff; }
+.planB-stats-bar {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+  background: #0e1732; border-bottom: 1px solid #1c274d;
+}
+.planB-stat { padding: 8px 12px; border-right: 1px solid #1c274d; font-variant-numeric: tabular-nums; }
+.planB-stat:last-child { border-right: 0; }
+.planB-stat span { display: block; font-size: 11px; color: #7e8db8; }
+.planB-stat b { font-size: 15px; color: #f1f5ff; }
+.planB-body { display: grid; grid-template-columns: 240px minmax(0, 1fr) 230px; min-height: 450px; }
+.planB-timeline { border-right: 1px solid #1c274d; max-height: 460px; overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.planB-step {
+  padding: 8px 10px; border-radius: 7px; border: 1px solid #1d2952; background: #111b3b; cursor: pointer;
+}
+.planB-step.active { border-color: #556ff7; background: #19285a; }
+.planB-step small { color: #8c9ac4; font-size: 11px; }
+.planB-stage { position: relative; padding: 12px; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 40%, #15224d 0%, #0b1228 75%); }
+.planB-canvas { width: 100%; height: 420px; display: block; border-radius: 8px; }
+.planB-inspector { border-left: 1px solid #1c274d; padding: 14px; display: flex; flex-direction: column; gap: 12px; background: #0e1630; }
+.planB-inspector h4 { margin: 0; font-size: 12.5px; color: #9aa9d6; font-weight: 500; }
+.att-box { background: #141f44; border: 1px solid #243366; border-radius: 8px; padding: 10px; text-align: center; }
+.att-row { display: flex; justify-content: space-between; font-size: 12px; padding: 4px 0; border-bottom: 1px solid #1c2852; }
+.att-row:last-child { border-bottom: 0; }
+.planB-dock {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 16px; background: #101936; border-top: 1px solid #1e2a50;
+}
+.planB-dock .btn { background: #182349; border-color: #2c3d75; color: #e2e8f8; }
+.planB-dock .btn.primary { background: #556ff7; border-color: #556ff7; color: #fff; }
+.planB-dock input[type="range"] { flex: 1; min-width: 140px; accent-color: #556ff7; }
+
+/* ================= 方案 C：传感器活动统计与数据集扩展 ================= */
+.planC-shell {
+  background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px;
+  box-shadow: 0 4px 20px rgba(17, 20, 65, 0.05);
+}
+.sensor-head { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.sensor-head h3 { margin: 0; font-size: 17px; color: var(--navy); }
+.online-pill { padding: 2px 8px; border-radius: 99px; font-size: 11.5px; background: #e8f6ee; color: #17794a; font-weight: 600; }
+.sub-tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--line); margin: 12px 0 14px; }
+.sub-tab { border: 0; background: none; padding: 8px 2px; font-size: 13px; color: var(--muted); position: relative; }
+.sub-tab.on { color: var(--blue); font-weight: 600; }
+.sub-tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--blue); }
+.act-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 12px 0 14px; }
+.act-kpi { border: 1px solid #eceff6; border-radius: 8px; padding: 12px 14px; background: #fafbfe; }
+.act-kpi span { font-size: 12px; color: var(--muted); display: block; }
+.act-kpi b { font-size: 22px; color: var(--navy); font-variant-numeric: tabular-nums; }
+.act-kpi small { display: block; font-size: 11px; color: #17794a; margin-top: 2px; }
+.act-chart-box { border: 1px solid #eceff6; border-radius: 8px; padding: 14px; }
+.act-svg { width: 100%; height: 210px; display: block; }
+
+table.proto-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.proto-table th, table.proto-table td { padding: 9px 12px; border-bottom: 1px solid #edf0f6; text-align: left; }
+table.proto-table th { background: #f8f9fc; color: var(--muted); font-weight: 500; }
+
+/* 底部方案对比决策表 */
+.compare-box {
+  margin-top: 18px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px;
+}
+.compare-box h3 { margin: 0 0 10px; font-size: 14px; color: var(--navy); }
+@media (max-width: 980px) {
+  .planA-shell, .planB-body { grid-template-columns: 1fr; }
+  .planA-kpis, .planB-stats-bar, .act-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+</style>
+</head>
+<body>
+
+<header class="proto-bar">
+  <div class="proto-brand">
+    <span>ops · 步态分析 P2 设计原型</span>
+    <span class="proto-badge">纯前端交互样稿 · 示例数据</span>
+  </div>
+  <nav class="proto-tabs" id="protoTabs">
+    <button class="proto-tab active" data-view="viewA">方案 A：轻量 2D 俯视足迹 + 步高剖面（推荐）</button>
+    <button class="proto-tab" data-view="viewB">方案 B：深色 2.5D 沉浸展厅走廊</button>
+    <button class="proto-tab" data-view="viewC">方案 C：传感器活动统计与数据集 Tab</button>
+  </nav>
+  <span class="proto-hint"><a href="gait-p2-3d-prototypes.html" style="color:#a5b4fc;text-decoration:underline;margin-right:10px">查看 3D 专项原型 →</a>点击「播放」或单步卡片体验交互</span>
+</header>
+
+<main class="stage">
+
+  <!-- ==================== 方案 A ==================== -->
+  <section class="view active" id="viewA">
+    <div class="intro-strip">
+      <div>
+        <h2>方案 A：轻量 2D 俯视足迹图 + 步高剖面联动（零 WebGL 依赖）</h2>
+        <p>贴合 ops 亮色临床风格：用纯 Canvas 2D 绘制左右脚鞋印轨迹、中线偏摆与单步步幅，下方同步联动步高（抬脚高度）剖面线，直接暴露拖步/易绊倒步态。</p>
+      </div>
+      <div class="pill-list">
+        <span class="pill ok">包体增量 ≈ 0 KB</span>
+        <span class="pill ok">普通办公机 60fps</span>
+        <span class="pill">无浮层遮挡</span>
+        <span class="pill warn">适合高频临床与运维排障</span>
+      </div>
+    </div>
+
+    <div class="planA-shell">
+      <aside class="planA-side">
+        <div class="side-head">
+          <b>单步时间轴（12 步）</b>
+          <span style="font-size:11px;color:#6c738a">点击定位</span>
+        </div>
+        <div class="step-list" id="stepListA"></div>
+      </aside>
+
+      <div class="planA-main">
+        <div class="planA-toolbar">
+          <b>样本：1797557882（z · 男 · 34岁）</b>
+          <div class="seg" id="footFilterA">
+            <button class="on" data-foot="both">双脚</button>
+            <button data-foot="0">仅左脚</button>
+            <button data-foot="1">仅右脚</button>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#5b6078">
+            <input type="checkbox" id="toggleGuideA" checked> 显示行进中线与步幅标注
+          </label>
+          <span style="flex:1"></span>
+          <span style="font-size:12px;color:#5b6078"><i class="foot-dot L"></i> 左脚　<i class="foot-dot R"></i> 右脚　<span style="color:#d97706">● 步高 &lt; 3cm 警示</span></span>
+        </div>
+
+        <div class="planA-kpis">
+          <div class="planA-kpi"><span>总步数</span><b>12 步</b></div>
+          <div class="planA-kpi"><span>移动距离</span><b>8.67 m</b></div>
+          <div class="planA-kpi"><span>平均步幅</span><b>72.3 cm</b></div>
+          <div class="planA-kpi"><span>平均步高</span><b>3.4 cm</b></div>
+          <div class="planA-kpi"><span>平均步频</span><b>82.6 步/分</b></div>
+          <div class="planA-kpi"><span>当前步态</span><b id="curInfoA">第 1 步 · 左脚</b></div>
+        </div>
+
+        <div class="planA-canvas-wrap">
+          <canvas id="canvasA" class="planA-canvas"></canvas>
+        </div>
+
+        <div class="planA-profile-wrap">
+          <div class="planA-profile-title">
+            <span>足部离地高度剖面（步高 cm · 虚线为 3.0 cm 易绊倒警戒线）</span>
+            <span id="profileNoteA">左脚均值 3.8 cm · 右脚均值 3.0 cm</span>
+          </div>
+          <svg id="profileSvgA" class="planA-profile-svg" viewBox="0 0 820 92"></svg>
+        </div>
+
+        <div class="play-dock">
+          <button class="btn" id="resetA">↺ 重置</button>
+          <button class="btn" id="prevA">◀ 上一步</button>
+          <button class="btn primary" id="playA">▶ 播放</button>
+          <button class="btn" id="nextA">下一步 ▶</button>
+          <input type="range" id="sliderA" min="1" max="12" value="12">
+          <span id="counterA" style="min-width:64px;text-align:right;font-variant-numeric:tabular-nums">12 / 12 步</span>
+          <select id="speedA" class="btn" style="padding:4px 8px">
+            <option value="900">0.5x</option>
+            <option value="550" selected>1x</option>
+            <option value="280">2x</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 B ==================== -->
+  <section class="view" id="viewB">
+    <div class="intro-strip">
+      <div>
+        <h2>方案 B：深色 2.5D 透视步态走廊 + 姿态仪（展厅演示升级版）</h2>
+        <p>借鉴 rd.igoodlife.com 的深色科技风，但将统计条顶置、姿态仪独立至右侧面板、播放条置底，彻底消除窄屏下浮层遮挡 3D 足迹的问题；同时用 3D 抛物线弧展示每一步抬脚高度。</p>
+      </div>
+      <div class="pill-list">
+        <span class="pill">无浮层遮挡重构</span>
+        <span class="pill">可调透视俯角</span>
+        <span class="pill">实时足部姿态仪</span>
+        <span class="pill warn">生产落地可选 Three.js 拆包</span>
+      </div>
+    </div>
+
+    <div class="planB-shell">
+      <div class="planB-top">
+        <b style="font-size:14px">步态轨迹回放 · 1797557882</b>
+        <div class="seg" id="footFilterB">
+          <button class="on" data-foot="both">双脚</button>
+          <button data-foot="0">左脚</button>
+          <button data-foot="1">右脚</button>
+        </div>
+        <div class="seg" id="floorStyleB">
+          <button class="on" data-floor="grid">科技网格</button>
+          <button data-floor="wood">康复木纹</button>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#9eb0df">
+          视角俯仰 <input type="range" id="tiltB" min="25" max="68" value="44" style="width:90px">
+        </label>
+        <span style="flex:1"></span>
+        <button class="btn" id="calibB">姿态校准</button>
+      </div>
+
+      <div class="planB-stats-bar">
+        <div class="planB-stat"><span>步数</span><b>12 步</b></div>
+        <div class="planB-stat"><span>移动距离</span><b>8.67 m</b></div>
+        <div class="planB-stat"><span>平均步幅</span><b>0.723 m</b></div>
+        <div class="planB-stat"><span>平均步高</span><b>3.4 cm</b></div>
+        <div class="planB-stat"><span>平均步频</span><b>82.6 步/分</b></div>
+        <div class="planB-stat"><span>平均步速</span><b>0.996 m/s</b></div>
+        <div class="planB-stat"><span>持续时间</span><b>00:00:08</b></div>
+      </div>
+
+      <div class="planB-body">
+        <aside class="planB-timeline" id="stepListB"></aside>
+        <div class="planB-stage">
+          <canvas id="canvasB" class="planB-canvas"></canvas>
+        </div>
+        <aside class="planB-inspector">
+          <h4>当前步实时姿态仪</h4>
+          <div class="att-box">
+            <svg id="attSvgB" viewBox="0 0 180 110" style="width:100%;height:110px"></svg>
+            <div style="font-size:11.5px;color:#9aa9d6;margin-top:4px" id="attLabelB">左脚 · 第 12 步</div>
+          </div>
+          <h4>本步生物力学参数</h4>
+          <div id="attMetricsB"></div>
+        </aside>
+      </div>
+
+      <div class="planB-dock">
+        <button class="btn" id="resetB">↺ 起点</button>
+        <button class="btn" id="prevB">◀ 上一步</button>
+        <button class="btn primary" id="playB">▶ 播放轨迹</button>
+        <button class="btn" id="nextB">下一步 ▶</button>
+        <input type="range" id="sliderB" min="1" max="12" value="12">
+        <span id="counterB" style="min-width:68px;text-align:right;font-variant-numeric:tabular-nums">12 / 12 步</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 方案 C ==================== -->
+  <section class="view" id="viewC">
+    <div class="intro-strip">
+      <div>
+        <h2>方案 C：步态传感器详情扩展（基础活动统计 + 数据集管理）</h2>
+        <p>补齐 rd.igoodlife.com「步态详情」中的日/周/月/年基础活动指标（步数、公里数、活动时长、卡路里、活跃天数）与传感器数据集列表，直接内嵌为传感器详情右侧新 Tab。</p>
+      </div>
+      <div class="pill-list">
+        <span class="pill ok">沿用 ops 主从架构</span>
+        <span class="pill">纯 SVG 柱状图</span>
+        <span class="pill">数据集一键回放</span>
+      </div>
+    </div>
+
+    <div class="planC-shell">
+      <div class="sensor-head">
+        <span class="foot-dot R" style="width:10px;height:10px"></span>
+        <h3>步态设备 B5F1</h3>
+        <span class="online-pill">在线</span>
+        <span style="color:#6c738a;font-size:12px">SN CE035E5AB5F1 · 固件 V1.0.40_20260928 · 电量 66%</span>
+        <span style="flex:1"></span>
+        <button class="btn">↻ 同步状态</button>
+        <button class="btn primary">查看采集记录</button>
+      </div>
+
+      <div class="sub-tabs" id="sensorSubTabs">
+        <button class="sub-tab on" data-sub="activity">活动统计（新增）</button>
+        <button class="sub-tab" data-sub="datasets">数据集（新增）</button>
+      </div>
+
+      <div id="subActivity">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <div class="seg" id="granularityC">
+            <button data-g="week">周</button>
+            <button class="on" data-g="month">月</button>
+            <button data-g="year">年</button>
+          </div>
+          <div class="seg" id="metricC">
+            <button class="on" data-m="steps">步数</button>
+            <button data-m="dist">公里数</button>
+            <button data-m="mins">活动时长</button>
+            <button data-m="kcal">卡路里</button>
+          </div>
+          <span style="margin-left:auto;font-size:12px;color:#6c738a">统计周期：2026 年 12 月</span>
+        </div>
+
+        <div class="act-kpis" id="actKpis"></div>
+
+        <div class="act-chart-box">
+          <div style="display:flex;justify-content:space-between;margin-bottom:8px">
+            <b id="actChartTitle">每日步数分布</b>
+            <span style="font-size:12px;color:#6c738a">悬停柱条查看明细</span>
+          </div>
+          <svg id="actSvg" class="act-svg" viewBox="0 0 920 210"></svg>
+        </div>
+      </div>
+
+      <div id="subDatasets" style="display:none">
+        <table class="proto-table">
+          <thead>
+            <tr>
+              <th>数据集名称</th>
+              <th>持续时间</th>
+              <th>记录数(主 / 从)</th>
+              <th>有效步态数</th>
+              <th>创建时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>20261218_室内10米步行测试</b></td>
+              <td>18 秒</td>
+              <td>1,820 / 1,796</td>
+              <td>24 步</td>
+              <td>2026-12-18 09:38:02</td>
+              <td><button class="btn" onclick="switchView('viewA')">2D 足迹回放</button> <button class="btn" onclick="switchView('viewB')">2.5D 演示</button></td>
+            </tr>
+            <tr>
+              <td><b>20261215_走廊复测_样本2</b></td>
+              <td>32 秒</td>
+              <td>3,210 / 3,188</td>
+              <td>46 步</td>
+              <td>2026-12-15 14:21:10</td>
+              <td><button class="btn" onclick="switchView('viewA')">2D 足迹回放</button> <button class="btn" onclick="switchView('viewB')">2.5D 演示</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 方案决策对照表 -->
+  <section class="compare-box">
+    <h3>P2 轨迹回放方案选型对照（供拍板）</h3>
+    <table class="proto-table">
+      <thead>
+        <tr>
+          <th>对比维度</th>
+          <th>方案 A：2D 俯视足迹 + 步高剖面（推荐）</th>
+          <th>方案 B：2.5D / 3D 深色走廊（展厅风）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>核心场景</b></td>
+          <td>机构日常临床筛查、康复复测、运维排查单脚异常与拖步</td>
+          <td>客户展厅大屏演示、汇报录屏、立体视觉冲击</td>
+        </tr>
+        <tr>
+          <td><b>包体与性能</b></td>
+          <td>纯 Canvas 2D + SVG，增量 <b>0 KB</b>，集成显卡老电脑也流畅</td>
+          <td>若用 2.5D Canvas 增量 ≈ 0 KB；若接入 Three.js 3D 鞋模需约 500KB（可按需拆包）</td>
+        </tr>
+        <tr>
+          <td><b>临床信息密度</b></td>
+          <td><b>极高</b>：一屏看全中线偏摆、左右步幅差、易绊倒步高警戒线</td>
+          <td><b>中等</b>：偏重立体轨迹观感，具体数值依赖侧边栏与姿态仪</td>
+        </tr>
+        <tr>
+          <td><b>建议策略</b></td>
+          <td colspan="2">建议以 <b>方案 A 作为默认回放视图</b>，若后续有展厅大屏诉求，再在同一回放容器顶部提供「2D 临床 / 3D 展厅」视图切换开关。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+// 12 步真实风格示例步态数据（左右交替）
+const STEPS = [
+  { id: 1, foot: 0, time: '09:38:05.148', stride: 59, height: 4.0, angle: -2.1, stance: 58.2, speed: 0.78, lateral: -9 },
+  { id: 2, foot: 1, time: '09:38:05.726', stride: 71, height: 3.1, angle: 8.4,  stance: 60.5, speed: 0.92, lateral: 10 },
+  { id: 3, foot: 0, time: '09:38:06.499', stride: 85, height: 5.0, angle: -1.5, stance: 59.1, speed: 1.05, lateral: -8 },
+  { id: 4, foot: 1, time: '09:38:07.334', stride: 77, height: 2.7, angle: 12.2, stance: 62.4, speed: 0.96, lateral: 13 },
+  { id: 5, foot: 0, time: '09:38:08.289', stride: 87, height: 6.0, angle: -0.8, stance: 58.6, speed: 1.08, lateral: -7 },
+  { id: 6, foot: 1, time: '09:38:08.841', stride: 84, height: 2.2, angle: 14.5, stance: 63.1, speed: 0.98, lateral: 15 },
+  { id: 7, foot: 0, time: '09:38:09.852', stride: 82, height: 4.4, angle: -1.8, stance: 59.4, speed: 1.01, lateral: -9 },
+  { id: 8, foot: 1, time: '09:38:10.420', stride: 74, height: 2.9, angle: 11.0, stance: 61.8, speed: 0.93, lateral: 12 },
+  { id: 9, foot: 0, time: '09:38:11.115', stride: 80, height: 4.1, angle: -1.2, stance: 59.0, speed: 1.00, lateral: -8 },
+  { id: 10, foot: 1, time: '09:38:11.830', stride: 68, height: 2.5, angle: 13.6, stance: 62.9, speed: 0.87, lateral: 14 },
+  { id: 11, foot: 0, time: '09:38:12.510', stride: 75, height: 3.6, angle: -2.0, stance: 60.1, speed: 0.91, lateral: -9 },
+  { id: 12, foot: 1, time: '09:38:13.204', stride: 65, height: 2.8, angle: 10.2, stance: 61.5, speed: 0.84, lateral: 11 }
+];
+// 累计前进距离（cm）
+let acc = 0;
+STEPS.forEach((s, i) => { acc += i === 0 ? 45 : s.stride * 0.62; s.x = Math.round(acc); });
+
+// 顶部视图切换
+function switchView(id) {
+  document.querySelectorAll('.proto-tab').forEach(b => b.classList.toggle('active', b.dataset.view === id));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === id));
+  if (id === 'viewA') drawA();
+  if (id === 'viewB') drawB();
+  if (id === 'viewC') renderActC();
+}
+document.getElementById('protoTabs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-view]');
+  if (b) switchView(b.dataset.view);
+});
+
+// ================= 方案 A 逻辑 =================
+let curA = 12, footA = 'both', timerA = null;
+function visibleSteps(filter) {
+  return STEPS.filter(s => filter === 'both' || String(s.foot) === filter);
+}
+function renderStepListA() {
+  const el = document.getElementById('stepListA');
+  el.innerHTML = STEPS.map(s => `
+    <div class="step-card ${s.id === curA ? 'active' : ''}" data-step="${s.id}">
+      <div class="step-card-top">
+        <span class="foot-tag"><i class="foot-dot ${s.foot === 0 ? 'L' : 'R'}"></i>${s.foot === 0 ? '左脚' : '右脚'} 第 ${s.id} 步</span>
+        <span style="font-size:11px;color:#8a8fa8">${s.time.slice(0, 8)}</span>
+      </div>
+      <div class="step-meta">
+        <span>步幅 <b>${s.stride}cm</b></span>
+        <span class="${s.height < 3 ? 'step-warn' : ''}">步高 <b>${s.height}cm</b>${s.height < 3 ? ' ↓' : ''}</span>
+        <span>角 ${s.angle}°</span>
+      </div>
+    </div>
+  `).join('');
+}
+document.getElementById('stepListA').addEventListener('click', e => {
+  const c = e.target.closest('.step-card');
+  if (!c) return;
+  curA = Number(c.dataset.step);
+  document.getElementById('sliderA').value = curA;
+  drawA();
+});
+
+function drawShoe(ctx, x, y, angleDeg, color, isCurrent, scale = 1) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate((angleDeg * Math.PI) / 180);
+  ctx.scale(scale, scale);
+  // 鞋印轮廓
+  ctx.beginPath();
+  ctx.ellipse(6, 0, 14, 6.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(-11, 0, 7.5, 5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = isCurrent ? color : color + 'cc';
+  ctx.fill();
+  if (isCurrent) {
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#111441';
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawA() {
+  renderStepListA();
+  const curStep = STEPS[curA - 1];
+  document.getElementById('curInfoA').textContent = `第 ${curStep.id} 步 · ${curStep.foot === 0 ? '左脚' : '右脚'}（步幅 ${curStep.stride}cm）`;
+  document.getElementById('counterA').textContent = `${curA} / ${STEPS.length} 步`;
+
+  const canvas = document.getElementById('canvasA');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 780;
+  const h = canvas.clientHeight || 290;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  const padL = 50, padR = 44, midY = h * 0.5;
+  const maxX = STEPS[STEPS.length - 1].x + 35;
+  const sx = x => padL + (x / maxX) * (w - padL - padR);
+  const sy = lat => midY + lat * 2.7;
+
+  // 背景 50cm 标尺网格
+  ctx.strokeStyle = '#eef1f8';
+  ctx.lineWidth = 1;
+  for (let cm = 0; cm <= maxX; cm += 50) {
+    const gx = sx(cm);
+    ctx.beginPath(); ctx.moveTo(gx, 18); ctx.lineTo(gx, h - 26); ctx.stroke();
+    ctx.fillStyle = '#9aa0b4'; ctx.font = '10.5px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText((cm / 100).toFixed(1) + 'm', gx, h - 10);
+  }
+  // 行进中线
+  const showGuide = document.getElementById('toggleGuideA').checked;
+  if (showGuide) {
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = '#cbd2e6';
+    ctx.beginPath(); ctx.moveTo(padL - 14, midY); ctx.lineTo(w - padR + 10, midY); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#9aa0b4'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
+    ctx.fillText('理想行进中线', padL, midY - 4);
+  }
+
+  const list = visibleSteps(footA).filter(s => s.id <= curA);
+  // 同脚轨迹连线
+  [0, 1].forEach(f => {
+    const pts = list.filter(s => s.foot === f);
+    if (pts.length < 2) return;
+    ctx.beginPath();
+    pts.forEach((p, i) => i ? ctx.lineTo(sx(p.x), sy(p.lateral)) : ctx.moveTo(sx(p.x), sy(p.lateral)));
+    ctx.strokeStyle = f === 0 ? 'rgba(59,79,216,0.32)' : 'rgba(15,138,114,0.32)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  });
+
+  // 绘制鞋印与步幅标注
+  list.forEach(s => {
+    const px = sx(s.x), py = sy(s.lateral);
+    const col = s.foot === 0 ? '#3b4fd8' : '#0f8a72';
+    drawShoe(ctx, px, py, s.angle * 0.7, col, s.id === curA, s.id === curA ? 1.15 : 0.95);
+    if (s.height < 3) {
+      ctx.beginPath(); ctx.arc(px, py - 14, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#d97706'; ctx.fill();
+    }
+    if (showGuide) {
+      ctx.fillStyle = s.id === curA ? '#111441' : '#6c738a';
+      ctx.font = s.id === curA ? 'bold 11px sans-serif' : '10.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`#${s.id} · ${s.stride}cm`, px, s.foot === 0 ? py - 20 : py + 24);
+    }
+  });
+
+  // 绘制下方步高剖面 SVG
+  const svg = document.getElementById('profileSvgA');
+  const sw = 820, sh = 92, pL = 36, pR = 20, pT = 12, pB = 18;
+  const xOf = i => pL + (i / (STEPS.length - 1)) * (sw - pL - pR);
+  const yOf = v => pT + (1 - v / 7) * (sh - pT - pB);
+  const warnY = yOf(3.0);
+  const path = STEPS.map((s, i) => `${i ? 'L' : 'M'}${xOf(i).toFixed(1)},${yOf(s.height).toFixed(1)}`).join(' ');
+  svg.innerHTML = `
+    <line x1="${pL}" y1="${warnY}" x2="${sw - pR}" y2="${warnY}" stroke="#d97706" stroke-dasharray="4 4" stroke-opacity="0.7"/>
+    <text x="${pL - 6}" y="${warnY + 3}" text-anchor="end" font-size="10" fill="#d97706">3cm</text>
+    <path d="${path}" fill="none" stroke="#9aa8e8" stroke-width="1.8"/>
+    ${STEPS.map((s, i) => {
+      const cx = xOf(i), cy = yOf(s.height);
+      const col = s.height < 3 ? '#d97706' : s.foot === 0 ? '#3b4fd8' : '#0f8a72';
+      const active = s.id === curA;
+      return `<g style="cursor:pointer" onclick="curA=${s.id};document.getElementById('sliderA').value=${s.id};drawA()">
+        <circle cx="${cx}" cy="${cy}" r="${active ? 6 : 3.8}" fill="${col}" stroke="#fff" stroke-width="1.5"/>
+        <text x="${cx}" y="${sh - 4}" text-anchor="middle" font-size="10" fill="${active ? '#111441' : '#8a8fa8'}">#${s.id}</text>
+      </g>`;
+    }).join('')}
+  `;
+}
+
+document.getElementById('footFilterA').addEventListener('click', e => {
+  const b = e.target.closest('button[data-foot]'); if (!b) return;
+  footA = b.dataset.foot;
+  document.querySelectorAll('#footFilterA button').forEach(x => x.classList.toggle('on', x === b));
+  drawA();
+});
+document.getElementById('toggleGuideA').addEventListener('change', drawA);
+document.getElementById('sliderA').addEventListener('input', e => { curA = Number(e.target.value); drawA(); });
+document.getElementById('prevA').addEventListener('click', () => { curA = Math.max(1, curA - 1); document.getElementById('sliderA').value = curA; drawA(); });
+document.getElementById('nextA').addEventListener('click', () => { curA = Math.min(STEPS.length, curA + 1); document.getElementById('sliderA').value = curA; drawA(); });
+document.getElementById('resetA').addEventListener('click', () => { stopA(); curA = 1; document.getElementById('sliderA').value = 1; drawA(); });
+function stopA() { clearInterval(timerA); timerA = null; document.getElementById('playA').textContent = '▶ 播放'; }
+document.getElementById('playA').addEventListener('click', () => {
+  if (timerA) return stopA();
+  if (curA >= STEPS.length) curA = 0;
+  document.getElementById('playA').textContent = '⏸ 暂停';
+  timerA = setInterval(() => {
+    curA = curA >= STEPS.length ? 1 : curA + 1;
+    document.getElementById('sliderA').value = curA;
+    drawA();
+    if (curA === STEPS.length) stopA();
+  }, Number(document.getElementById('speedA').value));
+});
+
+// ================= 方案 B 逻辑（2.5D 等轴测深色走廊） =================
+let curB = 12, footB = 'both', floorB = 'grid', timerB = null;
+function renderStepListB() {
+  document.getElementById('stepListB').innerHTML = STEPS.map(s => `
+    <div class="planB-step ${s.id === curB ? 'active' : ''}" data-step="${s.id}">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <span style="font-weight:600;color:${s.foot === 0 ? '#60a5fa' : '#c084fc'}">${s.foot === 0 ? '● 左脚' : '● 右脚'} 第${s.id}步</span>
+        <small>${s.time.slice(3, 8)}</small>
+      </div>
+      <small>步幅 ${s.stride}cm · 步高 ${s.height}cm · 步角 ${s.angle}°</small>
+    </div>
+  `).join('');
+}
+document.getElementById('stepListB').addEventListener('click', e => {
+  const c = e.target.closest('.planB-step'); if (!c) return;
+  curB = Number(c.dataset.step); document.getElementById('sliderB').value = curB; drawB();
+});
+
+function drawB() {
+  renderStepListB();
+  const curStep = STEPS[curB - 1];
+  document.getElementById('counterB').textContent = `${curB} / ${STEPS.length} 步`;
+
+  const canvas = document.getElementById('canvasB');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 680;
+  const h = canvas.clientHeight || 420;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  const tilt = Number(document.getElementById('tiltB').value) / 100; // 0.25 ~ 0.68
+  const maxX = STEPS[STEPS.length - 1].x + 40;
+  // 2.5D 透视投影：沿 Z(行走方向) 向远处收敛
+  const proj = (zCm, xLat, yHeightCm = 0) => {
+    const t = zCm / maxX; // 0 近 ~ 1 远
+    const persp = 1 - t * 0.42;
+    const baseY = h * 0.86 - t * (h * (0.42 + tilt * 0.48));
+    const screenX = w * 0.5 + xLat * 4.4 * persp;
+    const screenY = baseY - yHeightCm * 7.5 * persp;
+    return { x: screenX, y: screenY, s: persp };
+  };
+
+  // 绘制透视地面走廊
+  const p0L = proj(0, -34), p0R = proj(0, 34), p1R = proj(maxX, 34), p1L = proj(maxX, -34);
+  ctx.beginPath();
+  ctx.moveTo(p0L.x, p0L.y); ctx.lineTo(p0R.x, p0R.y); ctx.lineTo(p1R.x, p1R.y); ctx.lineTo(p1L.x, p1L.y);
+  ctx.closePath();
+  ctx.fillStyle = floorB === 'wood' ? '#2c2420' : '#111c3d';
+  ctx.fill();
+  ctx.strokeStyle = floorB === 'wood' ? '#57463a' : '#263973';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // 透视横向网格线
+  for (let cm = 0; cm <= maxX; cm += 50) {
+    const a = proj(cm, -34), b = proj(cm, 34);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = floorB === 'wood' ? 'rgba(255,220,180,0.12)' : 'rgba(96,165,250,0.16)';
+    ctx.stroke();
+  }
+  const c0 = proj(0, 0), c1 = proj(maxX, 0);
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.moveTo(c0.x, c0.y); ctx.lineTo(c1.x, c1.y);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.stroke();
+  ctx.setLineDash([]);
+
+  const list = visibleSteps(footB).filter(s => s.id <= curB);
+  // 绘制带离地高度的 3D 抛物线轨迹弧
+  [0, 1].forEach(f => {
+    const pts = list.filter(s => s.foot === f);
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const pA = proj(a.x, a.lateral, 0);
+      const pMid = proj((a.x + b.x) / 2, (a.lateral + b.lateral) / 2, b.height * 1.4);
+      const pB = proj(b.x, b.lateral, 0);
+      ctx.beginPath();
+      ctx.moveTo(pA.x, pA.y);
+      ctx.quadraticCurveTo(pMid.x, pMid.y, pB.x, pB.y);
+      ctx.strokeStyle = f === 0 ? '#38bdf8' : '#c084fc';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
+  });
+
+  // 绘制地面鞋模与起终点标签
+  list.forEach(s => {
+    const p = proj(s.x, s.lateral, 0);
+    const col = s.foot === 0 ? '#38bdf8' : '#c084fc';
+    drawShoe(ctx, p.x, p.y, -90 + s.angle * 0.8, col, s.id === curB, p.s * (s.id === curB ? 1.15 : 0.9));
+    if (s.id === 1 || s.id === curB) {
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(s.id === 1 ? '起' : `#${s.id}`, p.x, p.y - 14 * p.s);
+    }
+  });
+
+  // 更新右侧实时姿态仪
+  document.getElementById('attLabelB').textContent = `${curStep.foot === 0 ? '左脚' : '右脚'} · 第 ${curStep.id} 步 (${curStep.time.slice(0, 8)})`;
+  document.getElementById('attSvgB').innerHTML = `
+    <line x1="16" y1="84" x2="164" y2="84" stroke="#334785" stroke-width="2"/>
+    <g transform="translate(90, ${76 - curStep.height * 4.5}) rotate(${curStep.angle * 0.6})">
+      <rect x="-34" y="-12" width="68" height="18" rx="9" fill="${curStep.foot === 0 ? '#38bdf8' : '#c084fc'}" opacity="0.9"/>
+      <text x="0" y="1" text-anchor="middle" font-size="10" fill="#0b1228" font-weight="700">足部姿态</text>
+    </g>
+    <text x="90" y="102" text-anchor="middle" font-size="10.5" fill="#9aa9d6">抬脚离地 ${curStep.height} cm · 偏角 ${curStep.angle}°</text>
+  `;
+  document.getElementById('attMetricsB').innerHTML = [
+    ['本步步幅', `${curStep.stride} cm`],
+    ['本步步高', `${curStep.height} cm`],
+    ['瞬时步速', `${curStep.speed} m/s`],
+    ['支撑相占比', `${curStep.stance} %`],
+    ['步进角', `${curStep.angle} °`],
+  ].map(([k, v]) => `<div class="att-row"><span style="color:#8c9ac4">${k}</span><b>${v}</b></div>`).join('');
+}
+
+document.getElementById('footFilterB').addEventListener('click', e => {
+  const b = e.target.closest('button[data-foot]'); if (!b) return;
+  footB = b.dataset.foot;
+  document.querySelectorAll('#footFilterB button').forEach(x => x.classList.toggle('on', x === b));
+  drawB();
+});
+document.getElementById('floorStyleB').addEventListener('click', e => {
+  const b = e.target.closest('button[data-floor]'); if (!b) return;
+  floorB = b.dataset.floor;
+  document.querySelectorAll('#floorStyleB button').forEach(x => x.classList.toggle('on', x === b));
+  drawB();
+});
+document.getElementById('tiltB').addEventListener('input', drawB);
+document.getElementById('calibB').addEventListener('click', () => { document.getElementById('tiltB').value = 44; drawB(); });
+document.getElementById('sliderB').addEventListener('input', e => { curB = Number(e.target.value); drawB(); });
+document.getElementById('prevB').addEventListener('click', () => { curB = Math.max(1, curB - 1); document.getElementById('sliderB').value = curB; drawB(); });
+document.getElementById('nextB').addEventListener('click', () => { curB = Math.min(STEPS.length, curB + 1); document.getElementById('sliderB').value = curB; drawB(); });
+document.getElementById('resetB').addEventListener('click', () => { stopB(); curB = 1; document.getElementById('sliderB').value = 1; drawB(); });
+function stopB() { clearInterval(timerB); timerB = null; document.getElementById('playB').textContent = '▶ 播放轨迹'; }
+document.getElementById('playB').addEventListener('click', () => {
+  if (timerB) return stopB();
+  if (curB >= STEPS.length) curB = 0;
+  document.getElementById('playB').textContent = '⏸ 暂停';
+  timerB = setInterval(() => {
+    curB = curB >= STEPS.length ? 1 : curB + 1;
+    document.getElementById('sliderB').value = curB;
+    drawB();
+    if (curB === STEPS.length) stopB();
+  }, 550);
+});
+
+// ================= 方案 C 逻辑（传感器活动统计） =================
+let granC = 'month', metC = 'steps';
+const ACT_DATA = {
+  week:  { labels: ['周一','周二','周三','周四','周五','周六','周日'], steps: [1420,1880,960,2140,1650,2310,1790], activeDays: '7 / 7 天' },
+  month: { labels: ['12-03','12-06','12-09','12-12','12-15','12-18','12-21','12-24'], steps: [1640,2100,1280,2540,1920,3120,2480,1850], activeDays: '22 天' },
+  year:  { labels: ['1月','2月','3月','4月','5月','6月','7月','8月','9月','10月','11月','12月'], steps: [18200,16400,24100,28900,31200,27500,29800,33400,35100,38200,41500,39600], activeDays: '214 天' }
+};
+const MET_CONF = {
+  steps: { name: '步数', unit: '步', factor: 1, color: '#3b4fd8', digits: 0 },
+  dist:  { name: '公里数', unit: 'km', factor: 0.00068, color: '#0f8a72', digits: 2 },
+  mins:  { name: '活动时长', unit: '分钟', factor: 0.011, color: '#7c3aed', digits: 0 },
+  kcal:  { name: '消耗热量', unit: '千卡', factor: 0.038, color: '#d97706', digits: 1 }
+};
+
+function renderActC() {
+  const d = ACT_DATA[granC];
+  const sumSteps = d.steps.reduce((a, b) => a + b, 0);
+  document.getElementById('actKpis').innerHTML = `
+    <div class="act-kpi"><span>总步数</span><b>${sumSteps.toLocaleString()}</b><small>步</small></div>
+    <div class="act-kpi"><span>总公里数</span><b>${(sumSteps * 0.00068).toFixed(2)}</b><small>km</small></div>
+    <div class="act-kpi"><span>总活动时长</span><b>${Math.round(sumSteps * 0.011)}</b><small>分钟</small></div>
+    <div class="act-kpi"><span>总热量消耗</span><b>${(sumSteps * 0.038).toFixed(1)}</b><small>千卡</small></div>
+    <div class="act-kpi"><span>活跃天数</span><b>${d.activeDays}</b><small>有效采集日</small></div>
+  `;
+  const mc = MET_CONF[metC];
+  const vals = d.steps.map(v => Number((v * mc.factor).toFixed(mc.digits)));
+  const max = Math.max(...vals, 1);
+  document.getElementById('actChartTitle').textContent = `${mc.name}分布（${mc.unit}）`;
+
+  const svg = document.getElementById('actSvg');
+  const W = 920, H = 210, pL = 48, pR = 20, pT = 18, pB = 30;
+  const bw = (W - pL - pR) / vals.length;
+  svg.innerHTML = [0, 0.5, 1].map(r => {
+    const y = pT + (1 - r) * (H - pT - pB);
+    return `<line x1="${pL}" y1="${y}" x2="${W - pR}" y2="${y}" stroke="#edf0f6"/>
+            <text x="${pL - 8}" y="${y + 4}" text-anchor="end" font-size="11" fill="#8a8fa8">${(max * r).toFixed(mc.digits)}</text>`;
+  }).join('') + vals.map((v, i) => {
+    const bh = (v / max) * (H - pT - pB);
+    const x = pL + i * bw + bw * 0.24;
+    const y = H - pB - bh;
+    const w = bw * 0.52;
+    return `<g>
+      <rect x="${x}" y="${y}" width="${w}" height="${bh}" rx="4" fill="${mc.color}" opacity="0.86"><title>${d.labels[i]}：${v} ${mc.unit}</title></rect>
+      <text x="${x + w / 2}" y="${y - 5}" text-anchor="middle" font-size="10.5" fill="#5b6078">${v}</text>
+      <text x="${x + w / 2}" y="${H - 10}" text-anchor="middle" font-size="11" fill="#6c738a">${d.labels[i]}</text>
+    </g>`;
+  }).join('');
+}
+
+document.getElementById('granularityC').addEventListener('click', e => {
+  const b = e.target.closest('button[data-g]'); if (!b) return;
+  granC = b.dataset.g;
+  document.querySelectorAll('#granularityC button').forEach(x => x.classList.toggle('on', x === b));
+  renderActC();
+});
+document.getElementById('metricC').addEventListener('click', e => {
+  const b = e.target.closest('button[data-m]'); if (!b) return;
+  metC = b.dataset.m;
+  document.querySelectorAll('#metricC button').forEach(x => x.classList.toggle('on', x === b));
+  renderActC();
+});
+document.getElementById('sensorSubTabs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-sub]'); if (!b) return;
+  document.querySelectorAll('#sensorSubTabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.getElementById('subActivity').style.display = b.dataset.sub === 'activity' ? 'block' : 'none';
+  document.getElementById('subDatasets').style.display = b.dataset.sub === 'datasets' ? 'block' : 'none';
+});
+
+window.addEventListener('resize', () => {
+  if (document.getElementById('viewA').classList.contains('active')) drawA();
+  if (document.getElementById('viewB').classList.contains('active')) drawB();
+});
+
+drawA();
+renderActC();
+</script>
+</body>
+</html>

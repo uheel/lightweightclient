@@ -3,24 +3,34 @@ import {
   Bath,
   BedDouble,
   Bell,
+  Bluetooth,
   ChevronDown,
   ChevronRight,
   Compass,
   Grid2x2,
   Keyboard,
   List,
+  Loader2,
   QrCode,
+  Signal,
   Sofa,
+  Wifi,
   Zap,
 } from "lucide-react";
 import { deviceLink, isAbortError, platformNow, type RealtimeState, type Session } from "@radar/core/runtime";
 import {
   createRadar,
+  findRadarBySn,
   getDeviceReport,
   getRadars,
+  getStoredProperties,
+  isSlim,
+  isUltraTtsType,
   supportsCall,
+  supportsTts,
   type DeviceReport,
   type Radar,
+  type StoredProperty,
 } from "@radar/setup/api/device";
 import type { MasterOption } from "@radar/setup/api/master";
 import { radarElements, roomSize, type Room } from "@radar/setup/api/room";
@@ -34,7 +44,7 @@ import {
   invalidateOrgData,
 } from "../cache/dataCache";
 import { useLiveMap } from "@radar/setup/hooks/useLiveMap";
-import type { ParsedRadarQr } from "@radar/setup/qr";
+import { classifyRadarSn, networkTypeLabel, parseRadarQr, type ParsedRadarQr } from "@radar/setup/qr";
 import { ZONE_TYPES } from "@radar/setup/rooms/check";
 import { installAreaOf } from "@radar/setup/rooms/installArea";
 import { modeOf, mountOf, validate, zonesOf, type QlConfig } from "@radar/setup/rooms/qinglan";
@@ -57,11 +67,13 @@ import {
   SCENE_PRESETS,
   type ScenePresetKey,
 } from "@radar/setup/setup/presets";
-import { isNativeMobile, nativeScanBarcode, setBackButtonHandler } from "../native/bridge";
-import { cacheDeviceBtInfo, loadInstallerPrefs, saveInstallerPrefs } from "../storage/installerPrefs";
+import { DEFAULT_ALARM_SENSITIVITY, supportsAlarmSensitivity } from "@radar/setup/setup/sensitivity";
+import { hapticSuccess, isNativeMobile, nativeScanBarcode, setBackButtonHandler } from "../native/bridge";
+import { cacheDeviceBtInfo, getCachedBtInfo, loadInstallerPrefs, saveInstallerPrefs } from "../storage/installerPrefs";
 import { getDeviceScenes, type LayoutRange } from "@radar/setup/api/scene";
 import { readExistingCallConfig, reconcileAlarmsFromScenes } from "../setup/readExistingConfig";
 import { checkOutRoomResident, replaceRoomResident } from "../setup/residentActions";
+import { AddDeviceSheet } from "../components/AddDeviceSheet";
 import { AdvancedOptionsContent } from "../components/AdvancedOptionsSheet";
 import { BottomSheet } from "../components/BottomSheet";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
@@ -93,6 +105,8 @@ type Mode = "home" | "form" | "exec";
 export function QuickSetupTab({
   s,
   orgName,
+  canSwitchOrg = false,
+  onOpenOrgPicker,
   userInitial,
   rtState,
   autoScan,
@@ -105,6 +119,8 @@ export function QuickSetupTab({
 }: {
   s: Session;
   orgName: string;
+  canSwitchOrg?: boolean;
+  onOpenOrgPicker?: () => void;
   userInitial: string;
   rtState: RealtimeState;
   autoScan?: boolean;
@@ -179,18 +195,27 @@ export function QuickSetupTab({
   const readSeqRef = useRef(0);
   const syncedDeviceIdRef = useRef<string | null>(null);
   const loadedScenesRef = useRef<Awaited<ReturnType<typeof getDeviceScenes>> | null>(null);
+  const loadedPropsRef = useRef<Record<string, StoredProperty> | null>(null);
   const [callable, setCallable] = useState(false);
+  const [ttsSupported, setTtsSupported] = useState<boolean>(() => isUltraTtsType(loadInstallerPrefs().deviceType));
+  const [hadExistingTts, setHadExistingTts] = useState(false);
   const [callCfg, setCallCfg] = useState<CallSetupConfig>({ mode: "none" });
   const [memberCfg, setMemberCfg] = useState<MemberSetupConfig>({ enabled: false, realName: "", phoneNumber: "" });
   const [angleGrade, setAngleGrade] = useState<"ok" | "warn" | "bad" | "none">("none");
 
   // 弹层状态
   const [mockScanOpen, setMockScanOpen] = useState(false);
+  const [pendingAddQr, setPendingAddQr] = useState<ParsedRadarQr | null>(null);
+  const [lookingUpSn, setLookingUpSn] = useState(false);
+  const [isFreshlyAdded, setIsFreshlyAdded] = useState(false);
+  const [provJustAdded, setProvJustAdded] = useState(false);
+  const lookupSeqRef = useRef(0);
   const [pickDevOpen, setPickDevOpen] = useState(false);
   const [devKeyword, setDevKeyword] = useState("");
   const [manualOpen, setManualOpen] = useState(false);
   const [manualSn, setManualSn] = useState("");
   const [provOpen, setProvOpen] = useState(false);
+  const [standaloneProvOpen, setStandaloneProvOpen] = useState(false);
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [angleOpen, setAngleOpen] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
@@ -205,6 +230,8 @@ export function QuickSetupTab({
 
   const activeSn = (activeDevice?.sn || sn).trim();
   const activeType = activeDevice?.deviceType ?? deviceType;
+  const activeSnInfo = useMemo(() => classifyRadarSn(activeSn), [activeSn]);
+  const activeNetworkType = activeSnInfo.networkType;
   const hasZones = ZONE_TYPES.has(activeType);
 
   const liveMap = useLiveMap(mode === "form" && activeSn ? [activeSn] : []);
@@ -298,7 +325,9 @@ export function QuickSetupTab({
       if (canvasOpen) return setCanvasOpen(false), true;
       if (angleOpen) return setAngleOpen(false), true;
       if (advOpen) return setAdvOpen(false), true;
-      if (provOpen) return setProvOpen(false), true;
+      if (provOpen) return setProvOpen(false), setProvJustAdded(false), true;
+      if (standaloneProvOpen) return setStandaloneProvOpen(false), true;
+      if (pendingAddQr) return setPendingAddQr(null), true;
       if (pickDevOpen) return setPickDevOpen(false), true;
       if (manualOpen) return setManualOpen(false), true;
       if (mockScanOpen) return setMockScanOpen(false), true;
@@ -306,23 +335,24 @@ export function QuickSetupTab({
       return false;
     });
     return () => setBackButtonHandler(null);
-  }, [roomPickerOpen, canvasOpen, angleOpen, advOpen, provOpen, pickDevOpen, manualOpen, mockScanOpen, mode]);
+  }, [roomPickerOpen, canvasOpen, angleOpen, advOpen, provOpen, standaloneProvOpen, pendingAddQr, pickDevOpen, manualOpen, mockScanOpen, mode]);
 
-  // 型号变化时检查通话能力并重置告警推荐
+  // 型号变化时检查通话 / TTS 能力并重置不兼容选项
   useEffect(() => {
     let alive = true;
-    supportsCall(activeType).then(
-      (ok) => {
-        if (!alive) return;
-        setCallable(ok);
-        setCallCfg((cur) => {
-          if (!ok && (cur.mode === "master" || cur.mode === "phone")) return { mode: "none" };
-          if (ok && cur.mode === "tts") return { mode: "none" };
-          return cur;
-        });
-      },
-      () => alive && setCallable(false),
-    );
+    Promise.all([
+      supportsCall(activeType).catch(() => false),
+      supportsTts(activeType).catch(() => isUltraTtsType(activeType)),
+    ]).then(([canCall, canTts]) => {
+      if (!alive) return;
+      setCallable(canCall);
+      setTtsSupported(canTts);
+      setCallCfg((cur) => {
+        if (!canCall && (cur.mode === "master" || cur.mode === "phone")) return { mode: "none" };
+        if (cur.mode === "tts" && (!canTts || (canCall && !isSlim(activeType)))) return { mode: "none" };
+        return cur;
+      });
+    });
     return () => {
       alive = false;
     };
@@ -330,12 +360,13 @@ export function QuickSetupTab({
 
   useEffect(() => {
     // 已有设备已回显出平台当前告警时，随 preset 切换重新对齐真实场景而不是重置为预设默认
-    if (deviceMode === "existing" && activeDevice?.id && syncedDeviceIdRef.current === activeDevice.id) {
+    if (deviceMode === "existing" && !isFreshlyAdded && activeDevice?.id && syncedDeviceIdRef.current === activeDevice.id) {
       if (loadedScenesRef.current) {
         const reconciled = reconcileAlarmsFromScenes({
           scenes: loadedScenesRef.current,
           preset,
           activeType,
+          storedProps: loadedPropsRef.current ?? undefined,
         });
         setAlarms(reconciled.alarms);
         setOtherSceneNames(reconciled.otherSceneNames);
@@ -355,19 +386,23 @@ export function QuickSetupTab({
           enabled: compat.ok ? item.defaultOn : false,
           minutes: item.leaveDelay ?? (item.duration ? Math.min(item.duration, maxMinutes(activeType)) : undefined),
           callMaster: item.defaultCall,
+          sensitivity: supportsAlarmSensitivity(activeType, item.recipeId)
+            ? (item.defaultSensitivity ?? DEFAULT_ALARM_SENSITIVITY)
+            : undefined,
         };
       }),
     );
-  }, [preset, activeType, workingType, hasZones, deviceMode, activeDevice?.id]);
+  }, [preset, activeType, workingType, hasZones, deviceMode, isFreshlyAdded, activeDevice?.id]);
 
-  // 进入已有设备页面时，自动回读设备上当前已配置的告警与通话/留言信息
+  // 进入已有设备页面时，自动回读设备上当前已配置的告警与通话/留言信息（刚新增入库的设备跳过，保留预设默认告警与记忆主机）
   useEffect(() => {
-    if (mode !== "form" || deviceMode !== "existing" || !activeDevice?.id) {
-      if (deviceMode !== "existing") {
+    if (mode !== "form" || deviceMode !== "existing" || isFreshlyAdded || !activeDevice?.id) {
+      if (deviceMode !== "existing" || isFreshlyAdded) {
         setConfigSyncStatus("idle");
         setOtherSceneNames([]);
         syncedDeviceIdRef.current = null;
-    loadedScenesRef.current = null;
+        loadedScenesRef.current = null;
+        loadedPropsRef.current = null;
       }
       return;
     }
@@ -379,21 +414,32 @@ export function QuickSetupTab({
 
     void (async () => {
       try {
-        const canCall = await supportsCall(devType).catch(() => false);
-        const [scenes, curCall] = await Promise.all([
+        const [canCall, canTts] = await Promise.all([
+          supportsCall(devType).catch(() => false),
+          supportsTts(devType).catch(() => isUltraTtsType(devType)),
+        ]);
+        const [scenes, curCall, storedProps] = await Promise.all([
           getDeviceScenes(dev.id, { priority: "normal" }).catch(() => null),
-          readExistingCallConfig({ device: dev, callable: canCall, masters }).catch(() => null),
+          readExistingCallConfig({ device: dev, callable: canCall, ttsSupported: canTts, masters }).catch(() => null),
+          getStoredProperties(dev.sn, { priority: "normal" }).catch(() => null),
         ]);
         if (seq !== readSeqRef.current) return;
+        loadedPropsRef.current = storedProps;
         if (scenes) {
           loadedScenesRef.current = scenes;
-          const reconciled = reconcileAlarmsFromScenes({ scenes, preset, activeType: devType });
+          const reconciled = reconcileAlarmsFromScenes({
+            scenes,
+            preset,
+            activeType: devType,
+            storedProps: storedProps ?? undefined,
+          });
           syncedDeviceIdRef.current = dev.id;
           setAlarms(reconciled.alarms);
           setOtherSceneNames(reconciled.otherSceneNames);
         }
         if (curCall) {
           setCallCfg(curCall);
+          setHadExistingTts(curCall.mode === "tts");
         }
         setConfigSyncStatus("synced");
       } catch {
@@ -401,7 +447,7 @@ export function QuickSetupTab({
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, deviceMode, activeDevice?.id, masters.length]);
+  }, [mode, deviceMode, isFreshlyAdded, activeDevice?.id, masters.length]);
 
   // 表单页每 4 秒轮询设备在线状态
   useEffect(() => {
@@ -498,7 +544,7 @@ export function QuickSetupTab({
     }
   }
 
-  function applyScannedQr(parsed: ParsedRadarQr) {
+  async function applyScannedQr(parsed: ParsedRadarQr) {
     setMockScanOpen(false);
     setManualOpen(false);
     setResult(undefined);
@@ -511,51 +557,96 @@ export function QuickSetupTab({
     cacheDeviceBtInfo(parsed.sn, { btName: parsed.btName, btMac: parsed.btMac, deviceType: parsed.inferredDeviceType });
     setPrefsVersion((v) => v + 1);
 
-    // 若本机构已有此 SN，直接回填已有设备信息
+    // 1. 先查本地已缓存列表，命中直接进入雷达配置页
     const exist = existingRadars.find((d) => d.sn.toLowerCase() === parsed.sn.toLowerCase());
     if (exist) {
-      openExistingDevice(exist);
-      toast(`已识别到机构已有雷达「${exist.deviceName || exist.sn}」`, "ok");
+      openExistingDevice(exist, { freshlyAdded: false });
+      toast(`已识别到机构已有雷达「${exist.deviceName || exist.sn}」，直接进入配置`, "ok");
       return;
     }
 
-    const prefs = loadInstallerPrefs();
-    const dt = parsed.inferredDeviceType ?? prefs.deviceType ?? 6;
-    setDeviceMode("new");
-    setActiveDevice(undefined);
-    syncedDeviceIdRef.current = null;
-    loadedScenesRef.current = null;
-    setConfigSyncStatus("idle");
-    setOtherSceneNames([]);
-    setRemoveDisabledAlarms(false);
-    setActiveDevice(undefined);
-    setSn(parsed.sn);
-    setDeviceName("");
-    setDeviceType(dt);
-    setTypeInferred(parsed.inferredDeviceType !== undefined);
-    setOnlineState({ online: false });
-    setRoomMode("new");
-    setRoomId(undefined);
-    setNewRoomName("");
-    applyPreset(prefs.preset, false, prefs.installType);
-    setMode("form");
-    if (parsed.inferredDeviceType) {
-      toast(`已自动识别为 ${parsed.inferredDeviceType === 6 ? "6 型 AIO" : "13 型 UltraFall"}`, "ok");
+    // 2. 本地未命中时向平台实时精确查重，避免刚登录缓存未就绪或他人刚添加导致误判
+    const seq = ++lookupSeqRef.current;
+    setLookingUpSn(true);
+    try {
+      const remoteHit = await findRadarBySn(parsed.sn, { priority: "high", timeoutMs: 8000 }).catch(() => undefined);
+      if (seq !== lookupSeqRef.current) return;
+      if (remoteHit) {
+        if (remoteHit.isDisabled) {
+          toast(`设备 ${parsed.sn} 已在当前机构但处于停用状态，请在平台启用后再操作`, "warn");
+          return;
+        }
+        setExistingRadars((prev) =>
+          prev.some((x) => x.sn.toLowerCase() === remoteHit.sn.toLowerCase()) ? prev : [remoteHit, ...prev],
+        );
+        invalidateOrgData(s.orgId);
+        openExistingDevice(remoteHit, { freshlyAdded: false });
+        toast(`已识别到机构已有雷达「${remoteHit.deviceName || remoteHit.sn}」，直接进入配置`, "ok");
+        return;
+      }
+      // 3. 当前机构不存在 → 弹出轻量「添加新设备」确认抽屉，先完成建档入库
+      setPendingAddQr(parsed);
+    } finally {
+      if (seq === lookupSeqRef.current) setLookingUpSn(false);
     }
   }
 
-  function openExistingDevice(d: Radar) {
+  function handleDeviceAdded(created: Radar, parsed: ParsedRadarQr) {
+    setPendingAddQr(null);
+    hapticSuccess(true);
+    if (created.deviceType) {
+      saveInstallerPrefs({ deviceType: created.deviceType });
+      setPrefsVersion((v) => v + 1);
+    }
+    setExistingRadars((prev) =>
+      prev.some((x) => x.sn.toLowerCase() === created.sn.toLowerCase()) ? prev : [created, ...prev],
+    );
+    invalidateOrgData(s.orgId);
+    onRefreshTrigger?.();
+    void loadOrgData(true);
+
+    openExistingDevice(created, {
+      freshlyAdded: true,
+      btOverride: parsed.btName || parsed.btMac ? { btName: parsed.btName, btMac: parsed.btMac } : undefined,
+    });
+
+    if (parsed.networkType === "wifi") {
+      setProvJustAdded(true);
+      setProvOpen(true);
+      toast(`设备「${created.deviceName || created.sn}」已添加（Wi-Fi 版），请先完成蓝牙配网`, "ok");
+    } else if (parsed.networkType === "4g") {
+      setProvJustAdded(false);
+      toast(`设备「${created.deviceName || created.sn}」已添加（4G 版），通电后将自动上线`, "ok");
+    } else {
+      setProvJustAdded(false);
+      toast(`设备「${created.deviceName || created.sn}」已添加，已进入雷达配置`, "ok");
+    }
+  }
+
+  function openExistingDevice(
+    d: Radar,
+    opts?: { freshlyAdded?: boolean; btOverride?: { btName?: string; btMac?: string } },
+  ) {
+    const freshlyAdded = !!opts?.freshlyAdded;
     syncedDeviceIdRef.current = null;
     loadedScenesRef.current = null;
-    setConfigSyncStatus("loading");
+    loadedPropsRef.current = null;
+    setIsFreshlyAdded(freshlyAdded);
+    setConfigSyncStatus(freshlyAdded ? "idle" : "loading");
     setOtherSceneNames([]);
     setRemoveDisabledAlarms(false);
+    setHadExistingTts(false);
     setDeviceMode("existing");
     setActiveDevice(d);
     setSn(d.sn);
     setDeviceName(d.deviceName || d.sn);
     setDeviceType(d.deviceType ?? 6);
     setTypeInferred(false);
+    const cachedBt = getCachedBtInfo(d.sn);
+    setBtInfo({
+      btName: opts?.btOverride?.btName ?? cachedBt?.btName,
+      btMac: opts?.btOverride?.btMac ?? cachedBt?.btMac,
+    });
     setOnlineState({ online: !!d.isOnline, rssi: d.rssi, fw: d.firmwareVersion });
     setSkipOffline(false);
     setResult(undefined);
@@ -563,6 +654,15 @@ export function QuickSetupTab({
     setTasks([]);
     setAngleGrade("none");
     setMemberCfg({ enabled: false, realName: "", phoneNumber: "" });
+    if (freshlyAdded) {
+      const prefs = loadInstallerPrefs();
+      if (prefs.callMode === "master" && prefs.callMasterId) {
+        const m = masters.find((x) => x.id === prefs.callMasterId);
+        setCallCfg(m ? { mode: "master", master: m } : { mode: "none" });
+      } else {
+        setCallCfg({ mode: "none" });
+      }
+    }
     if (d.roomId) {
       const r = rooms.find((x) => x.id === d.roomId);
       setRoomMode("existing");
@@ -587,7 +687,7 @@ export function QuickSetupTab({
     try {
       const parsed = await nativeScanBarcode();
       if (parsed) {
-        applyScannedQr(parsed);
+        void applyScannedQr(parsed);
       }
     } catch (e) {
       toast(e instanceof Error ? e.message : "扫码已取消或未授予相机权限", "warn");
@@ -711,6 +811,10 @@ export function QuickSetupTab({
 
   async function runPipeline(devOverride?: Radar) {
     const dev = devOverride ?? activeDevice;
+    const effectiveCall: CallSetupConfig = {
+      ...callCfg,
+      ...(callCfg.mode === "none" && hadExistingTts ? { disableTts: true } : {}),
+    };
     const plan = {
       orgId: s.orgId,
       deviceMode: dev ? ("existing" as const) : deviceMode,
@@ -733,18 +837,28 @@ export function QuickSetupTab({
       installArea: SCENE_PRESETS[preset].installArea,
       qlConfig: hasZones ? qlConfig : undefined,
       alarms,
-      removeDisabledAlarms: deviceMode === "existing" ? removeDisabledAlarms : false,
-      call: callCfg,
+      removeDisabledAlarms: deviceMode === "existing" && !isFreshlyAdded ? removeDisabledAlarms : false,
+      call: effectiveCall,
       member: memberCfg,
     };
 
     setRunning(true);
     setFatalError(undefined);
     setResult(undefined);
-    setTasks(initialTasks(plan));
+    let latestTasks = initialTasks(plan);
+    setTasks(latestTasks);
     try {
-      const res = await runAutoSetup(plan, (next) => setTasks(next));
+      const res = await runAutoSetup(plan, (next) => {
+        latestTasks = next;
+        setTasks(next);
+      });
       setResult(res);
+      const callTask = latestTasks.find((t) => t.key === "call");
+      if (effectiveCall.mode === "tts" && (callTask?.status === "ok" || callTask?.status === "warn")) {
+        setHadExistingTts(true);
+      } else if (effectiveCall.mode === "none" && callTask?.status === "ok") {
+        setHadExistingTts(false);
+      }
       if (res.roomId) {
         setRoomMode("existing");
         setRoomId(res.roomId);
@@ -780,12 +894,15 @@ export function QuickSetupTab({
     const prefs = loadInstallerPrefs();
     setActiveDevice(undefined);
     setDeviceMode("new");
-    setActiveDevice(undefined);
+    setIsFreshlyAdded(false);
+    setProvJustAdded(false);
+    setPendingAddQr(null);
     syncedDeviceIdRef.current = null;
     loadedScenesRef.current = null;
     setConfigSyncStatus("idle");
     setOtherSceneNames([]);
     setRemoveDisabledAlarms(false);
+    setHadExistingTts(false);
     setSn("");
     setDeviceName("");
     setNewRoomName("");
@@ -863,11 +980,24 @@ export function QuickSetupTab({
     return (
       <div className="m-scroll m-pro-home">
         <div className="m-pro-bar">
-          <div>
+          <div style={{ minWidth: 0 }}>
             <b>雷达快配</b>
             <span className="m-pro-bar-sub">
               <i className={`m-rt-dot${rtOk ? " ok" : rtWarn ? " warn" : ""}`} />
-              {orgName} · {rtOk ? "实时已连" : rtWarn ? "连接中" : "未连接"}
+              {canSwitchOrg && onOpenOrgPicker ? (
+                <button
+                  type="button"
+                  className="m-org-trigger pro"
+                  onClick={onOpenOrgPicker}
+                  aria-label={`当前机构 ${orgName}，点击搜索切换`}
+                >
+                  <span>{orgName}</span>
+                  <ChevronDown size={12} />
+                </button>
+              ) : (
+                <span>{orgName}</span>
+              )}
+              <span>· {rtOk ? "实时已连" : rtWarn ? "连接中" : "未连接"}</span>
             </span>
           </div>
           <button type="button" className="m-avatar-btn" onClick={onOpenProfile} aria-label="工作台设置">
@@ -879,12 +1009,28 @@ export function QuickSetupTab({
           <div className="m-pro-reticle">
             <QrCode size={42} strokeWidth={1.6} />
           </div>
-          <h2>扫码配置雷达</h2>
-          <p>支持 AIO 与 Ultra 雷达，自动识别型号</p>
-          <button type="button" className="m-pro-scan-cta" onClick={() => void triggerScan()}>
-            <QrCode size={20} /> 扫一扫添加雷达
+          <h2>扫码添加设备</h2>
+          <p>新设备先入库（Wi-Fi 自动配网，4G 直达配置）；已有设备直接配置</p>
+          <button
+            type="button"
+            className="m-pro-scan-cta"
+            disabled={lookingUpSn}
+            onClick={() => void triggerScan()}
+          >
+            {lookingUpSn ? (
+              <>
+                <Loader2 size={20} className="spin" /> 正在核验设备…
+              </>
+            ) : (
+              <>
+                <QrCode size={20} /> 扫一扫添加设备
+              </>
+            )}
           </button>
           <div className="m-pro-scan-links">
+            <button type="button" onClick={() => setStandaloneProvOpen(true)}>
+              <Bluetooth size={14} /> 蓝牙配网
+            </button>
             <button type="button" onClick={() => setPickDevOpen(true)}>
               <List size={14} /> 已有雷达 ({existingRadars.length})
             </button>
@@ -931,8 +1077,31 @@ export function QuickSetupTab({
           </div>
         )}
 
-        {/* 弹层：模拟扫码 / 选已有设备 / 手输 SN */}
-        <MockScannerSheet open={mockScanOpen} onClose={() => setMockScanOpen(false)} onResult={applyScannedQr} />
+        {/* 弹层：模拟扫码 / 新设备添加确认 / 独立蓝牙配网 / 选已有设备 / 手输 SN */}
+        <MockScannerSheet open={mockScanOpen} onClose={() => setMockScanOpen(false)} onResult={(p) => void applyScannedQr(p)} />
+
+        <AddDeviceSheet
+          open={!!pendingAddQr}
+          parsed={pendingAddQr}
+          orgId={s.orgId}
+          orgName={orgName}
+          radarTypes={radarTypes}
+          onClose={() => setPendingAddQr(null)}
+          onCreated={handleDeviceAdded}
+          onFoundExisting={(d) => {
+            setPendingAddQr(null);
+            setExistingRadars((prev) =>
+              prev.some((x) => x.sn.toLowerCase() === d.sn.toLowerCase()) ? prev : [d, ...prev],
+            );
+            openExistingDevice(d, { freshlyAdded: false });
+          }}
+        />
+
+        <ProvisioningSheet
+          open={standaloneProvOpen}
+          onClose={() => setStandaloneProvOpen(false)}
+          serverUrl={s.server}
+        />
 
         <BottomSheet open={pickDevOpen} title="选择已有雷达" onClose={() => setPickDevOpen(false)}>
           <input
@@ -984,13 +1153,14 @@ export function QuickSetupTab({
           <button
             type="button"
             className="m-btn m-btn-primary m-btn-block"
+            disabled={lookingUpSn}
             onClick={() => {
-              const p = parseQuickInput(manualSn);
+              const p = parseRadarQr(manualSn);
               if (!p) return toast("请输入有效的 SN（至少 6 位字符）", "warn");
-              applyScannedQr(p);
+              void applyScannedQr(p);
             }}
           >
-            确定并配置
+            下一步
           </button>
         </BottomSheet>
       </div>
@@ -1005,6 +1175,7 @@ export function QuickSetupTab({
         deviceType={activeType}
         deviceId={activeDevice?.id}
         roomId={roomId ?? activeDevice?.roomId}
+        networkType={activeNetworkType}
         online={onlineState.online}
         skipOffline={skipOffline}
         roomWidthM={roomWidthM}
@@ -1014,13 +1185,67 @@ export function QuickSetupTab({
         qlConfig={qlConfig}
         hasZones={hasZones}
         onBack={() => setMode("home")}
-        onOpenProvisioning={() => setProvOpen(true)}
+        onOpenProvisioning={() => {
+          setProvJustAdded(false);
+          setProvOpen(true);
+        }}
         onOpenFullCanvas={() => setCanvasOpen(true)}
         onAngleGrade={setAngleGrade}
       />
 
       <div className="m-tray">
         <div className="m-tray-scroll">
+          {!onlineState.online && !skipOffline && (
+            activeNetworkType === "4g" ? (
+              <div className="m-4g-offline-card">
+                <div className="m-row" style={{ gap: 9, minWidth: 0, alignItems: "flex-start" }}>
+                  <Signal size={17} style={{ flexShrink: 0, marginTop: 2, color: "var(--rc-online-fg)" }} />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <b style={{ fontSize: 13.5, display: "block" }}>4G 版雷达 · 通电后自动上线</b>
+                    <small className="muted" style={{ display: "block", marginTop: 2 }}>
+                      无需 Wi-Fi 配网，请确认供电与 4G 信号正常（每 4 秒自动检测）；也可先配置并保存到平台
+                    </small>
+                  </div>
+                </div>
+                <div className="m-4g-offline-actions">
+                  <button
+                    type="button"
+                    className="m-btn m-btn-ghost m-btn-sm"
+                    style={{ height: 28, padding: "0 8px", fontSize: 12, color: "var(--rc-text-secondary)" }}
+                    onClick={() => {
+                      setProvJustAdded(false);
+                      setProvOpen(true);
+                    }}
+                  >
+                    <Bluetooth size={13} /> 蓝牙高级配置（改服务器）
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="m-ble-offline-cta"
+                onClick={() => {
+                  setProvJustAdded(false);
+                  setProvOpen(true);
+                }}
+              >
+                <div className="m-row" style={{ gap: 9, minWidth: 0 }}>
+                  <Bluetooth size={17} style={{ flexShrink: 0 }} />
+                  <div style={{ minWidth: 0 }}>
+                    <b style={{ fontSize: 13.5, display: "block" }}>设备尚未联网？点此蓝牙一键配网</b>
+                    <small style={{ opacity: 0.85, display: "block" }}>
+                      {btInfo.btMac || btInfo.btName
+                        ? `已获取蓝牙 ${btInfo.btName || btInfo.btMac}，点击输入现场 Wi-Fi 下发`
+                        : "支持 App 内蓝牙直连雷达配网"}
+                    </small>
+                  </div>
+                </div>
+                <ChevronRight size={17} style={{ flexShrink: 0 }} />
+              </button>
+            )
+          )}
+
           {/* 1. 目标房间 */}
           <div className="m-tray-sec">
             <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
@@ -1272,7 +1497,15 @@ export function QuickSetupTab({
           <div className="m-tray-sec">
             <div className="m-row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
               <span className="m-tray-title">设备信息</span>
-              {typeInferred && <span className="m-chip ok">已自动识别型号</span>}
+              <div className="m-row" style={{ gap: 6 }}>
+                {activeNetworkType !== "unknown" && (
+                  <span className={`m-chip ${activeNetworkType === "4g" ? "ok" : "primary"}`}>
+                    {activeNetworkType === "4g" ? <Signal size={11} /> : <Wifi size={11} />}
+                    {networkTypeLabel(activeNetworkType)}
+                  </span>
+                )}
+                {typeInferred && <span className="m-chip ok">已自动识别型号</span>}
+              </div>
             </div>
             <div className="m-grid-2">
               <SelectField
@@ -1345,7 +1578,9 @@ export function QuickSetupTab({
                           ? ` · 拨 …${callCfg.phone.slice(-4)}`
                           : callCfg.mode === "tts" && callCfg.phone
                             ? ` · 留言 …${callCfg.phone.slice(-4)}`
-                            : ""}
+                            : callCfg.mode === "none" && hadExistingTts
+                              ? " · 将清空留言电话"
+                              : ""}
                       {memberCfg.enabled && memberCfg.realName.trim()
                         ? ` · 入住 ${memberCfg.realName.trim()}`
                         : existingResident
@@ -1376,13 +1611,25 @@ export function QuickSetupTab({
       {/* 底部抽屉集合 */}
       <ProvisioningSheet
         open={provOpen}
-        onClose={() => setProvOpen(false)}
+        onClose={() => {
+          setProvOpen(false);
+          setProvJustAdded(false);
+        }}
         sn={activeSn}
+        deviceType={activeType}
         online={onlineState.online}
         btName={btInfo.btName}
         btMac={btInfo.btMac}
+        onBtTargetChange={(info) => {
+          setBtInfo(info);
+          setPrefsVersion((v) => v + 1);
+        }}
         skipOffline={skipOffline}
         onToggleSkipOffline={setSkipOffline}
+        serverUrl={s.server}
+        snRegistered={deviceMode === "existing" || !!activeDevice}
+        justAdded={provJustAdded}
+        onOnlineDetected={() => setOnlineState((cur) => ({ ...cur, online: true }))}
       />
 
       <RoomPickerSheet
@@ -1438,11 +1685,13 @@ export function QuickSetupTab({
           zones={wizardZones}
           alarms={alarms}
           onAlarmsChange={setAlarms}
-          removeDisabledAlarms={deviceMode === "existing" ? removeDisabledAlarms : undefined}
-          onRemoveDisabledAlarmsChange={deviceMode === "existing" ? setRemoveDisabledAlarms : undefined}
-          configSyncStatus={deviceMode === "existing" ? configSyncStatus : "idle"}
-          otherSceneNames={deviceMode === "existing" ? otherSceneNames : undefined}
+          removeDisabledAlarms={deviceMode === "existing" && !isFreshlyAdded ? removeDisabledAlarms : undefined}
+          onRemoveDisabledAlarmsChange={deviceMode === "existing" && !isFreshlyAdded ? setRemoveDisabledAlarms : undefined}
+          configSyncStatus={deviceMode === "existing" && !isFreshlyAdded ? configSyncStatus : "idle"}
+          otherSceneNames={deviceMode === "existing" && !isFreshlyAdded ? otherSceneNames : undefined}
           callable={callable}
+          ttsSupported={ttsSupported}
+          hadExistingTts={hadExistingTts}
           masters={masters}
           callCfg={callCfg}
           onCallCfgChange={setCallCfg}
@@ -1459,9 +1708,4 @@ export function QuickSetupTab({
       </BottomSheet>
     </div>
   );
-}
-
-import { parseRadarQr } from "@radar/setup/qr";
-function parseQuickInput(v: string) {
-  return parseRadarQr(v);
 }

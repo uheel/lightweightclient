@@ -1,7 +1,8 @@
-import { api } from "@radar/core";
+import { invoke } from "@tauri-apps/api/core";
+import { api, apiBase, ApiError, isTauri, session } from "@radar/core";
 
 /**
- * 步态分析（平台菜单 步态分析）：步态传感器、用户、采集记录、报告、健康评估。
+ * 步态分析（平台菜单 步态分析）：步态传感器、用户、采集记录、报告、跌倒风险明细、步态趋势与 AI 解读、单步/IMU 明细、健康评估。
  * 列表一次取完，筛选、搜索、统计都在客户端算。见 docs/site-analysis.md"步态分析"。
  */
 
@@ -303,4 +304,412 @@ export async function getAssessRecord(id: string) {
 export async function submitAssess(memberId: string, scaleId: string, answers: number[]) {
   const body = { memberId, scaleId, answers: answers.map((optionIndex, questionIndex) => ({ questionIndex, optionIndex })) };
   return (await api.post<AssessRecord>("/api/gait-assessment-record/web/submit", body)).data;
+}
+
+/** 同步传感器在线状态（网页端点击心跳图标触发） */
+export async function syncDeviceOnlineStatus(sn: string) {
+  await api.get("/api/device/sync-online-status", { params: { sn } });
+}
+
+// ---------- 跌倒风险计算明细 ----------
+
+export interface FallRiskBreakdownItem {
+  factorKey: string;
+  factorName: string;
+  sourceType?: "medical_history" | "gait_metric" | "assessment_scale" | string;
+  unit?: string;
+  calculationUnit?: string;
+  value?: string;
+  rawValue?: string;
+  referenceRange?: string;
+  referenceMin?: number;
+  referenceMax?: number;
+  maxScore: number;
+  ruleScore: number;
+  factorScore: number;
+  matchedRuleText?: string;
+  isMissing?: boolean;
+}
+
+export interface FallRiskBreakdown {
+  isValid?: boolean;
+  totalScore?: number;
+  riskType?: number;
+  riskLevelName?: string;
+  modelName?: string;
+  modelCode?: string;
+  missingFactors?: string[];
+  items?: FallRiskBreakdownItem[];
+}
+
+export async function getFallRiskBreakdown(segmentId: string) {
+  return (await api.get<FallRiskBreakdown>("/api/v3/gait-analysis/fall-risk-breakdown", { params: { segmentId } })).data;
+}
+
+// ---------- 步态趋势与 AI 解读 ----------
+
+export interface GaitTrendMember {
+  memberId: string;
+  realName?: string;
+  gender?: number;
+  age?: number;
+  height?: number;
+  weight?: number;
+  bedNum?: number;
+}
+
+export interface GaitTrendSummary {
+  totalCount?: number;
+  excellentCount?: number;
+  goodCount?: number;
+  poorCount?: number;
+  latestSegmentId?: string;
+  latestScore?: number;
+  latestLevel?: string;
+  latestScoreChange?: number;
+  latestCreatedAt?: string;
+}
+
+export interface GaitTrendPoint {
+  date: string;
+  score: number | null;
+}
+
+export interface GaitTrendRecord {
+  id: string;
+  title?: string;
+  createdAt?: string;
+  deviceName?: string;
+  sn?: string;
+  duration?: number;
+  score?: number;
+  level?: string;
+  stepCount?: number;
+  strideFrequency?: number;
+  /** km/h */
+  stepSpeed?: number;
+  strideLength?: number;
+  stepLength?: number;
+  stepHeight?: number;
+  stepWidth?: number;
+  stepSymmetry?: number;
+  stepTime?: number;
+  strideTime?: number;
+  doubleFootSupportTime?: number;
+  supportPhaseLeft?: number;
+  supportPhaseRight?: number;
+  swingPhaseLeft?: number;
+  swingPhaseRight?: number;
+  impactForceLeft?: number;
+  impactForceRight?: number;
+  propulsiveForceLeft?: number;
+  propulsiveForceRight?: number;
+  stepAngleLeft?: number;
+  stepAngleRight?: number;
+  swingLeft?: number;
+  swingRight?: number;
+  rotationLeft?: number;
+  rotationRight?: number;
+}
+
+export async function getTrendMember(memberId: string, startAt: string, endAt: string) {
+  return (await api.get<GaitTrendMember>("/api/v3/gait-metric/trend-member", { params: { memberId, startAt, endAt } })).data;
+}
+
+export async function getTrendSummary(memberId: string, startAt: string, endAt: string) {
+  return (await api.get<GaitTrendSummary>("/api/v3/gait-metric/trend-summary", { params: { memberId, startAt, endAt } })).data;
+}
+
+export async function getScoreTrend(memberId: string, startAt: string, endAt: string) {
+  return (await api.get<GaitTrendPoint[]>("/api/v3/gait-metric/trend", { params: { memberId, startAt, endAt, trendType: 1 } })).data ?? [];
+}
+
+export async function getTrendRecords(memberId: string, startAt: string, endAt: string, pageSize = 1000) {
+  return (
+    (
+      await api.get<GaitTrendRecord[]>("/api/v3/gait-metric/trend-records", {
+        params: { memberId, startAt, endAt, pageIndex: 1, pageSize },
+      })
+    ).data ?? []
+  );
+}
+
+/** 增量解析 SSE 文本（支持 message / thinking / text.reset / DONE） */
+export interface SseState {
+  content: string;
+  thinking: string;
+  done: boolean;
+  buffer: string;
+  event: string;
+}
+
+export function createSseState(): SseState {
+  return { content: "", thinking: "", done: false, buffer: "", event: "message" };
+}
+
+export function feedSseChunk(state: SseState, chunk: string): SseState {
+  state.buffer += chunk.replace(/\r\n/g, "\n");
+  let idx: number;
+  while ((idx = state.buffer.indexOf("\n")) >= 0) {
+    const line = state.buffer.slice(0, idx);
+    state.buffer = state.buffer.slice(idx + 1);
+    if (!line.trim()) {
+      state.event = "message";
+      continue;
+    }
+    if (line.startsWith("event:")) {
+      state.event = line.slice(6).trim() || "message";
+      continue;
+    }
+    if (!line.startsWith("data:")) continue;
+    const raw = line.slice(5).trimStart();
+    if (state.event === "text.reset") {
+      state.content = "";
+      state.thinking = "";
+      continue;
+    }
+    if (raw === "DONE" || raw === "[DONE]") {
+      state.done = true;
+      continue;
+    }
+    let delta = raw;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (typeof parsed === "string") delta = parsed;
+      else if (parsed && typeof parsed === "object" && "content" in parsed) {
+        delta = String((parsed as { content?: unknown }).content ?? "");
+      }
+    } catch {
+      /* 纯文本 data 原样追加 */
+    }
+    if (state.event === "thinking") state.thinking += delta;
+    else state.content += delta;
+  }
+  return state;
+}
+
+/**
+ * 步态趋势 AI 解读（POST /api/v3/ai/sse/reports/interpretation）。
+ * 浏览器调试走流式 fetch；Tauri 桌面端走 Rust api_request 取回完整 SSE 文本后按同一解析器输出。
+ */
+export async function streamGaitTrendAi(opts: {
+  memberId: string;
+  startDate: string;
+  endDate: string;
+  bypassCache?: boolean;
+  signal?: AbortSignal;
+  onUpdate: (s: { content: string; thinking: string }) => void;
+}) {
+  const s = session.get();
+  if (!s?.server) throw new ApiError("未选择服务器");
+  const url = `${apiBase(s.server)}/api/v3/ai/sse/reports/interpretation`;
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "text/event-stream",
+    "accept-language": "zh-CN",
+    locale: "zh-CN",
+    authorization: `Bearer ${s.token}`,
+    orgid: s.orgId,
+    orgtype: String(s.orgType),
+  };
+  if (opts.bypassCache) headers["x-bypass-final-response-cache"] = "true";
+  const body = JSON.stringify({
+    kind: "gaitTrend",
+    memberId: opts.memberId,
+    startDate: opts.startDate,
+    endDate: opts.endDate,
+  });
+
+  const state = createSseState();
+  if (isTauri) {
+    const requestId = `gait-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const onAbort = () => void invoke("api_cancel", { requestId }).catch(() => {});
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const buf = await invoke<ArrayBuffer>("api_request", {
+        method: "POST",
+        url,
+        headers,
+        body,
+        timeoutMs: 120_000,
+        requestId,
+      });
+      const bytes = new Uint8Array(buf);
+      const nl = bytes.indexOf(10);
+      const td = new TextDecoder();
+      const meta = JSON.parse(td.decode(bytes.subarray(0, nl))) as { status: number };
+      const text = td.decode(bytes.subarray(nl + 1));
+      if (meta.status === 401) {
+        session.expire();
+        throw new ApiError("登录已失效，请重新登录", 401);
+      }
+      if (meta.status < 200 || meta.status >= 300) throw new ApiError(`HTTP ${meta.status}`, meta.status);
+      feedSseChunk(state, `${text}\n`);
+      opts.onUpdate({ content: state.content, thinking: state.thinking });
+      return { content: state.content, thinking: state.thinking };
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  const res = await window.fetch(url, { method: "POST", headers, body, signal: opts.signal });
+  if (res.status === 401) {
+    session.expire();
+    throw new ApiError("登录已失效，请重新登录", 401);
+  }
+  if (!res.ok) throw new ApiError(`HTTP ${res.status}`, res.status);
+  if (!res.body) {
+    feedSseChunk(state, `${await res.text()}\n`);
+    opts.onUpdate({ content: state.content, thinking: state.thinking });
+    return { content: state.content, thinking: state.thinking };
+  }
+  const reader = res.body.getReader();
+  const td = new TextDecoder();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    feedSseChunk(state, td.decode(value, { stream: true }));
+    opts.onUpdate({ content: state.content, thinking: state.thinking });
+  }
+  feedSseChunk(state, `${td.decode()}\n`);
+  opts.onUpdate({ content: state.content, thinking: state.thinking });
+  return { content: state.content, thinking: state.thinking };
+}
+
+// ---------- 单步步态明细 & IMU 原始数据 ----------
+
+export interface GaitStepRow {
+  timestamp?: string;
+  createdAt?: string;
+  hostTime?: number;
+  segmentId?: string;
+  memberId?: string;
+  stepId?: number;
+  /** mm */
+  strideLength?: number;
+  /** ms */
+  strideTime?: number;
+  /** cm */
+  stepHeight?: number;
+  /** mm/s */
+  stepSpeed?: number;
+  /** ° */
+  stepAngle?: number;
+  /** cm */
+  swingAmplitude?: number;
+  /** m/s² */
+  impactAccel?: number;
+  /** m/s² */
+  pushAccel?: number;
+  /** % */
+  stancePhase?: number;
+  /** % */
+  swingPhase?: number;
+  /** ° */
+  rotationAngle?: number;
+  /** ms */
+  liftTime?: number;
+  fallTime?: number;
+  launchTime?: number;
+  landTime?: number;
+  gaitType?: number;
+  /** 0 左脚，1 右脚 */
+  role?: number;
+}
+
+export async function getAllGaitStepData(segmentId: string) {
+  return (
+    (
+      await api.getAll<GaitStepRow>("/api/gait-data/pages", {
+        filter: { deviceId: segmentId },
+        pageSize: 200,
+        max: 5000,
+      })
+    ).data ?? []
+  );
+}
+
+export interface GaitImuRow {
+  createdAt?: string;
+  segmentId?: string;
+  deviceTime?: string;
+  hostTime?: number;
+  /** μs */
+  timestamp?: number;
+  rawAx?: number;
+  rawAy?: number;
+  rawAz?: number;
+  rawGx?: number;
+  rawGy?: number;
+  rawGz?: number;
+  ax?: number;
+  ay?: number;
+  az?: number;
+  gx?: number;
+  gy?: number;
+  gz?: number;
+  qx?: number;
+  qy?: number;
+  qz?: number;
+  qw?: number;
+  temperature?: number;
+  /** 0 左脚，1 右脚 */
+  role?: number;
+}
+
+export async function getGaitImuPage(segmentId: string, current: number, pageSize: number, role?: number) {
+  const filter: Record<string, string | number | undefined> = { datasetId: segmentId };
+  if (role === 0 || role === 1) filter.role = role;
+  const r = await api.get<GaitImuRow[]>("/api/imu-data/pages", {
+    filter,
+    params: { current, pageSize },
+  });
+  return { rows: r.data ?? [], total: r.total ?? 0 };
+}
+
+// ---------- 机构级健康评估汇总 ----------
+
+export interface OrgAssessScale {
+  id: string;
+  scaleName: string;
+  category?: string;
+  isEnabled?: boolean;
+  description?: string;
+  assessmentCount?: number;
+}
+
+export interface OrgAssessStats {
+  lowRiskCount: number;
+  mediumRiskCount: number;
+  highRiskCount: number;
+  totalCount: number;
+}
+
+export interface OrgAssessItem {
+  id: string;
+  scaleId?: string;
+  memberId?: string;
+  realName?: string;
+  age?: number;
+  gender?: number;
+  assessmentTime?: string;
+  totalScore?: number;
+  riskType?: number;
+  riskLevelName?: string;
+}
+
+export async function getOrgAssessScales() {
+  return (await api.get<OrgAssessScale[]>("/api/gait-assessment-scale/pages", { params: { current: 1, page: 1, pageSize: 100 } })).data ?? [];
+}
+
+export async function getOrgAssessRecords(scaleId: string, current = 1, pageSize = 200) {
+  const r = await api.get<{ items?: OrgAssessItem[]; stats?: OrgAssessStats }>("/api/gait-assessment-record/pages", {
+    filter: { scaleId },
+    params: { current, pageSize },
+  });
+  return {
+    items: r.data?.items ?? [],
+    stats: r.data?.stats ?? { lowRiskCount: 0, mediumRiskCount: 0, highRiskCount: 0, totalCount: r.total ?? 0 },
+    total: r.total ?? r.data?.stats?.totalCount ?? 0,
+  };
 }

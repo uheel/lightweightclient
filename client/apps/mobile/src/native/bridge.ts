@@ -17,7 +17,9 @@ import {
   type Session,
 } from "@radar/core/runtime";
 import { parseRadarQr, type ParsedRadarQr } from "@radar/setup/qr";
+import { registerBleProvisioningAdapter } from "@radar/setup/provisioning";
 import { cacheDeviceBtInfo, loadInstallerPrefs } from "../storage/installerPrefs";
+import { createNativeFhkBleAdapter } from "./bleProvisioning";
 
 const SESSION_KEY = "RC_MOBILE_SESSION";
 
@@ -41,6 +43,9 @@ export function applyStatusBarTheme(dark: boolean) {
 
 /** 初始化 Capacitor 原生桥接：HTTP 传输、持久登录态、前后台唤醒、状态栏与返回键 */
 export async function initMobileBridge(): Promise<Session | null> {
+  // 注册内置 FHK 原生蓝牙 BLE 配网适配器
+  registerBleProvisioningAdapter(createNativeFhkBleAdapter());
+
   if (isNativeMobile()) {
     // 显式使用 CapacitorHttp.request 绕过 WebView CORS，不劫持全局 fetch，确保 SignalR WebSocket 不受影响
     registerNativeTransport(async (url: string, init: NativeFetchInit): Promise<NativeFetchResult> => {

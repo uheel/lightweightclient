@@ -1,14 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { freshVitals, scopeOrgTree, VITALS_STALE_MS, type OrgNode } from "@radar/core/runtime";
-import { normalizeBtMac, parseRadarQr, SAMPLE_RADAR_QRS } from "../qr";
+import { classifyRadarSn, hardwareSeriesLabel, networkTypeLabel, normalizeBtMac, parseRadarQr, SAMPLE_RADAR_QRS } from "../qr";
 import { inferFloorNumber } from "../setup/engine";
 import {
   ADD_ZONE_TEMPLATES,
   buildPresetConfig,
+  SCENE_PRESETS,
   switchWorkingType,
   tryCreateZoneForConfig,
   type ScenePresetKey,
 } from "../setup/presets";
+import {
+  ALARM_SENSITIVITY_OPTIONS,
+  buildSensitivityProperties,
+  DEFAULT_ALARM_SENSITIVITY,
+  extractSensitivityFromProperties,
+  supportsAlarmSensitivity,
+} from "../setup/sensitivity";
+import { ALARM_RECIPES } from "../scenes/synthesizer";
 import { normalizeSlimTimestamp, parseInstallationSample, supportsContinuousAngle } from "../api/device";
 import {
   boundRect,
@@ -23,52 +32,162 @@ import {
   zoneRect,
 } from "../rooms/qinglan";
 
+describe("classifyRadarSn", () => {
+  it("classifies 20-char standard SNs by 6th character (index 5): 0=Wi-Fi, 1=4G", () => {
+    expect(classifyRadarSn("0001000560dc81091515")).toEqual({
+      networkType: "wifi",
+      series: "standard",
+      inferredDeviceType: 6,
+    });
+    expect(classifyRadarSn("0001010560dc81091516")).toEqual({
+      networkType: "4g",
+      series: "standard",
+      inferredDeviceType: 6,
+    });
+    expect(classifyRadarSn("0001090560dc81091517")).toEqual({
+      networkType: "unknown",
+      series: "standard",
+      inferredDeviceType: 6,
+    });
+  });
+
+  it("classifies 16-char Ultra SNs by 4th character (index 3): 1=Wi-Fi, 2=4G", () => {
+    expect(classifyRadarSn("01513CDC7570C50D")).toEqual({
+      networkType: "wifi",
+      series: "ultra",
+      inferredDeviceType: 13,
+    });
+    expect(classifyRadarSn("01523CDC7570C50F")).toEqual({
+      networkType: "4g",
+      series: "ultra",
+      inferredDeviceType: 13,
+    });
+    // Non-0151/0152 16-char Ultra SN still detects Wi-Fi / 4G while leaving deviceType for manual selection
+    expect(classifyRadarSn("01611234567890AB")).toEqual({
+      networkType: "wifi",
+      series: "ultra",
+      inferredDeviceType: undefined,
+    });
+    expect(classifyRadarSn("01621234567890AB")).toEqual({
+      networkType: "4g",
+      series: "ultra",
+      inferredDeviceType: undefined,
+    });
+    expect(classifyRadarSn("01593CDC7570C50D")).toEqual({
+      networkType: "unknown",
+      series: "ultra",
+      inferredDeviceType: undefined,
+    });
+  });
+
+  it("returns unknown for other SN lengths and formats labels", () => {
+    expect(classifyRadarSn("869772080000031")).toEqual({
+      networkType: "unknown",
+      series: "unknown",
+      inferredDeviceType: undefined,
+    });
+    expect(classifyRadarSn("")).toEqual({
+      networkType: "unknown",
+      series: "unknown",
+      inferredDeviceType: undefined,
+    });
+    expect(networkTypeLabel("wifi")).toBe("Wi-Fi 版");
+    expect(networkTypeLabel("4g")).toBe("4G 版");
+    expect(networkTypeLabel("unknown")).toBe("未知版本");
+    expect(hardwareSeriesLabel("standard")).toBe("标准版");
+    expect(hardwareSeriesLabel("ultra")).toBe("Ultra 版");
+  });
+});
+
 describe("parseRadarQr", () => {
-  it("parses AIO 6-type JSON QR format", () => {
+  it("parses AIO 6-type JSON QR format (Wi-Fi & 4G)", () => {
     const res = parseRadarQr(SAMPLE_RADAR_QRS.aio6);
     expect(res).toEqual({
       sn: "0001000560dc81091515",
       inferredDeviceType: 6,
+      networkType: "wifi",
+      hardwareSeries: "standard",
       btName: "FHK_E98A3F95163C",
       btMac: "E9:8A:3F:95:16:3C",
       format: "aio_json",
       raw: SAMPLE_RADAR_QRS.aio6,
     });
+
+    const res4g = parseRadarQr(SAMPLE_RADAR_QRS.aio6_4g);
+    expect(res4g).toEqual({
+      sn: "0001010560dc81091516",
+      inferredDeviceType: 6,
+      networkType: "4g",
+      hardwareSeries: "standard",
+      btName: undefined,
+      btMac: undefined,
+      format: "aio_json",
+      raw: SAMPLE_RADAR_QRS.aio6_4g,
+    });
   });
 
-  it("parses Ultra 13-type JSON QR format and normalizes MAC", () => {
+  it("parses Ultra 13-type JSON QR format (Wi-Fi & 4G) and normalizes MAC", () => {
     const res = parseRadarQr(SAMPLE_RADAR_QRS.ultra13);
     expect(res).toEqual({
       sn: "01513CDC7570C50D",
       inferredDeviceType: 13,
+      networkType: "wifi",
+      hardwareSeries: "ultra",
       btName: undefined,
       btMac: "3C:DC:75:70:C5:0E",
       format: "ultra_json",
       raw: SAMPLE_RADAR_QRS.ultra13,
     });
+
+    const res4g = parseRadarQr(SAMPLE_RADAR_QRS.ultra13_4g);
+    expect(res4g).toEqual({
+      sn: "01523CDC7570C50F",
+      inferredDeviceType: 13,
+      networkType: "4g",
+      hardwareSeries: "ultra",
+      btName: undefined,
+      btMac: undefined,
+      format: "ultra_json",
+      raw: SAMPLE_RADAR_QRS.ultra13_4g,
+    });
   });
 
-  it("keeps inferredDeviceType undefined when id JSON does not start with 0151", () => {
-    const res = parseRadarQr('{"id":"01521234567890AB","bt":"aabbccddeeff"}');
-    expect(res?.sn).toBe("01521234567890AB");
+  it("keeps inferredDeviceType undefined for non-0151/0152 16-char Ultra SN while still detecting 4G/Wi-Fi", () => {
+    const res = parseRadarQr('{"id":"01621234567890AB","bt":"aabbccddeeff"}');
+    expect(res?.sn).toBe("01621234567890AB");
     expect(res?.inferredDeviceType).toBeUndefined();
+    expect(res?.networkType).toBe("4g");
+    expect(res?.hardwareSeries).toBe("ultra");
     expect(res?.btMac).toBe("AA:BB:CC:DD:EE:FF");
   });
 
-  it("supports URL, key-value, and plain SN fallbacks", () => {
+  it("supports URL, key-value, and plain SN fallbacks with network classification", () => {
     expect(parseRadarQr("https://rd.igoodlife.com/bind?sn=0151AAAABBBBCCCC&bt=112233445566")).toMatchObject({
       sn: "0151AAAABBBBCCCC",
       inferredDeviceType: 13,
+      networkType: "wifi",
+      hardwareSeries: "ultra",
       btMac: "11:22:33:44:55:66",
       format: "url",
     });
     expect(parseRadarQr("SN: 00010005AABBCCDD")).toMatchObject({
       sn: "00010005AABBCCDD",
+      networkType: "wifi",
+      hardwareSeries: "ultra",
       format: "kv",
+    });
+    expect(parseRadarQr("0001010560dc81091516")).toMatchObject({
+      sn: "0001010560dc81091516",
+      inferredDeviceType: 6,
+      networkType: "4g",
+      hardwareSeries: "standard",
+      format: "plain",
     });
     expect(parseRadarQr("0151999988887777")).toMatchObject({
       sn: "0151999988887777",
       inferredDeviceType: 13,
+      networkType: "wifi",
+      hardwareSeries: "ultra",
       format: "plain",
     });
   });
@@ -486,5 +605,142 @@ describe("inferFloorNumber", () => {
     expect(inferFloorNumber("0层", [1, 2])).toBe(3);
     expect(inferFloorNumber("100层", [])).toBe(1);
     expect(inferFloorNumber("夹层", [1, 2])).toBe(3);
+  });
+});
+
+describe("alarm sensitivity presets and device property mapping", () => {
+  it("defines exact 3-tier durations for fall and floor_sit", () => {
+    expect(DEFAULT_ALARM_SENSITIVITY).toBe("medium");
+    expect(ALARM_SENSITIVITY_OPTIONS.fall).toEqual([
+      { level: "low", label: "低", seconds: 60, units10s: 6 },
+      { level: "medium", label: "中", seconds: 30, units10s: 3 },
+      { level: "high", label: "高", seconds: 10, units10s: 1 },
+    ]);
+    expect(ALARM_SENSITIVITY_OPTIONS.floor_sit).toEqual([
+      { level: "low", label: "低", seconds: 90, units10s: 9 },
+      { level: "medium", label: "中", seconds: 60, units10s: 6 },
+      { level: "high", label: "高", seconds: 30, units10s: 3 },
+    ]);
+  });
+
+  it("checks device and recipe support accurately", () => {
+    expect(supportsAlarmSensitivity(6, "fall")).toBe(true);
+    expect(supportsAlarmSensitivity(6, "floor_sit")).toBe(true);
+    expect(supportsAlarmSensitivity(13, "fall")).toBe(true);
+    expect(supportsAlarmSensitivity(15, "floor_sit")).toBe(true);
+    expect(supportsAlarmSensitivity(6, "suspected_fall")).toBe(false);
+    expect(supportsAlarmSensitivity(6, "leave_bed")).toBe(false);
+    expect(supportsAlarmSensitivity(12, "fall")).toBe(false);
+    expect(supportsAlarmSensitivity(1, "fall")).toBe(false);
+  });
+
+  it("excludes suspected_fall and suspected_floor_sit from default presets while keeping them in ALARM_RECIPES", () => {
+    for (const key of ["bedroom", "bathroom", "living"] as const) {
+      const ids = SCENE_PRESETS[key].alarms.map((a) => a.recipeId);
+      expect(ids).not.toContain("suspected_fall");
+      expect(ids).not.toContain("suspected_floor_sit");
+      const fallItem = SCENE_PRESETS[key].alarms.find((a) => a.recipeId === "fall");
+      expect(fallItem?.defaultSensitivity).toBe("medium");
+    }
+    const recipeIds = ALARM_RECIPES.map((r) => r.id);
+    expect(recipeIds).toContain("suspected_fall");
+    expect(recipeIds).toContain("suspected_floor_sit");
+  });
+
+  it("extracts sensitivity levels and custom values for AIO (6) and Ultra (13/15)", () => {
+    expect(
+      extractSensitivityFromProperties(6, {
+        QL_radar_para_fall: { value: 0 },
+        QL_radar_para_sit: { value: "[3,9]" },
+      }),
+    ).toEqual({
+      fall: { level: "low", seconds: 60 },
+      floor_sit: { level: "low", seconds: 90 },
+    });
+
+    expect(
+      extractSensitivityFromProperties(6, {
+        QL_radar_para_fall: { value: 4 },
+        QL_radar_para_sit: { value: [2, 10] },
+      }),
+    ).toEqual({
+      fall: { level: undefined, seconds: 40 },
+      floor_sit: { level: undefined, seconds: 100 },
+    });
+
+    expect(
+      extractSensitivityFromProperties(13, {
+        QL_falldown_config: { value: [1, 1, 1, 0, 3] },
+      }),
+    ).toEqual({
+      fall: { level: "high", seconds: 10 },
+      floor_sit: { level: "high", seconds: 30 },
+    });
+
+    expect(
+      extractSensitivityFromProperties(15, {
+        QL_falldown_config: { value: "[3,0,1,1,6]" },
+      }),
+    ).toEqual({
+      fall: { level: "medium", seconds: 30 },
+      floor_sit: { level: "medium", seconds: 60 },
+    });
+  });
+
+  it("builds AIO (6) properties without touching sit switch when floor_sit is disabled", () => {
+    const onlyFall = buildSensitivityProperties({
+      deviceType: 6,
+      alarms: [
+        { item: { recipeId: "fall" }, enabled: true, sensitivity: "high" },
+        { item: { recipeId: "floor_sit" }, enabled: false, sensitivity: "low" },
+      ],
+      stored: { QL_radar_para_sit: { value: [2, 10] } },
+    });
+    expect(onlyFall.properties).toEqual([{ propertyName: "QL_radar_para_fall", value: 1 }]);
+
+    const both = buildSensitivityProperties({
+      deviceType: 6,
+      alarms: [
+        { item: { recipeId: "fall" }, enabled: true, sensitivity: "medium" },
+        { item: { recipeId: "floor_sit" }, enabled: true, sensitivity: "low" },
+      ],
+      stored: { QL_radar_para_sit: { value: [0, 10] } },
+    });
+    expect(both.properties).toEqual([
+      { propertyName: "QL_radar_para_fall", value: 3 },
+      { propertyName: "QL_radar_para_sit", value: [3, 9] },
+    ]);
+  });
+
+  it("merges Ultra (13/15) QL_falldown_config while preserving sit-up bit and enforcing posture detection", () => {
+    const fallOnly = buildSensitivityProperties({
+      deviceType: 13,
+      alarms: [
+        { item: { recipeId: "fall" }, enabled: true, sensitivity: "high" },
+        { item: { recipeId: "floor_sit" }, enabled: false, sensitivity: "medium" },
+      ],
+      stored: { QL_falldown_config: { value: [6, 0, 1, 1, 10] } },
+    });
+    expect(fallOnly.properties).toEqual([{ propertyName: "QL_falldown_config", value: [1, 0, 1, 1, 10] }]);
+
+    // Legacy broken record [1, 1, 0, 0, 1] gets posture bit repaired to 1 when enabling floor_sit
+    const withSit = buildSensitivityProperties({
+      deviceType: 15,
+      alarms: [
+        { item: { recipeId: "fall" }, enabled: true, sensitivity: "medium" },
+        { item: { recipeId: "floor_sit" }, enabled: true, sensitivity: "high" },
+      ],
+      stored: { QL_falldown_config: { value: [1, 1, 0, 1, 1] } },
+    });
+    expect(withSit.properties).toEqual([{ propertyName: "QL_falldown_config", value: [3, 1, 1, 1, 3] }]);
+
+    // Unsupported device types return empty properties
+    expect(
+      buildSensitivityProperties({
+        deviceType: 12,
+        alarms: [{ item: { recipeId: "fall" }, enabled: true, sensitivity: "high" }],
+        stored: {},
+      }).properties,
+    ).toEqual([]);
   });
 });

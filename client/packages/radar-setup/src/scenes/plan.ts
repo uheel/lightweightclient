@@ -265,7 +265,7 @@ function toTimeout(s: Scene, minutes: number, mode: DurationMode = "stay"): Scen
   if (!conds.length || conds.some((c) => c.aggregation !== "COUNT" || !c.property)) throw new Error("模板条件不是按记录统计的，不能设时长");
   const area = conds.find((c) => AREA_PROPS.has(c.property!));
   if (!area) throw new Error("模板里没有区域条件，不能设时长");
-  const inter = conds.map((c) => count2d(c.property!, c.countOperator ?? "==", c.countTarget, c.operator ?? ">=", c.target, c.range ?? 1)).join(" and ");
+  const inter = conds.map((c) => count2d(c.property!, c.countOperator ?? "==", c.countTarget, c.operator ?? ">=", c.target, c.range ?? 5)).join(" and ");
   const exit = `${count2d(EVENT_PROP[area.property!]!, "==", mode === "leave" ? 3 : 4, ">=", 1, 3)} and ${count2d(area.property!, "==", area.countTarget, ">=", 1, 3)}`;
   const { conditions: _c, relation: _r, duration: _d, ...rest } = s;
   return { ...rest, conditionType: "timeout", timeout: minutes * 60, interExpression: inter, exitExpression: exit };
