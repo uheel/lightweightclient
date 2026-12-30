@@ -286,7 +286,7 @@ export interface ReplayData {
  * 目标编号不等于历史轨迹点的 userId（平台自己跟踪编号：16:03～16:07 帧里只有 1 号目标，轨迹点一直是 userId 2），按位置对：帧 x × 10、−帧 y × 10（厘米）用 radarToRoom 换算后和轨迹点比。
  * 格式和实测见 docs/site-analysis.md"持续时间与久坐提醒"。
  */
-interface Frame {
+export interface Frame {
   t: number;
   x: number;
   y: number;
@@ -294,40 +294,108 @@ interface Frame {
   event: number;
   area: number;
 }
+export interface DecodedLogBatch {
+  frames: Frame[];
+  /** 平台通信日志截断（2048 字符）或设备断网缓存批量补传覆盖的 deviceTime 区间 */
+  backfillSpans: [number, number][];
+}
 const signed = (b: number) => (b << 24) >> 24;
 
-function decodeFrames(logs: DeviceLog[]): Frame[] {
-  const out: Frame[] = [];
-  for (const l of logs) {
-    let msg: { params?: unknown };
-    try {
-      msg = JSON.parse(l.rawData ?? "");
-    } catch {
-      continue;
-    }
-    for (const p of (Array.isArray(msg.params) ? msg.params : [msg.params]) as { event_QL_rawdata?: number[][]; Timestamp?: number }[]) {
-      if (!p?.event_QL_rawdata) continue;
-      const t = p.Timestamp ? p.Timestamp * 1000 : parseTime(l.createdAt);
-      for (const f of p.event_QL_rawdata) {
-        if (f.length >= 22 && f[3] === 0x81 && f[6] !== 0x58)
-          out.push({ t, x: signed(f[7]) * 10, y: -signed(f[8]) * 10, posture: f[19], event: f[20], area: f[21] });
+function parseTrackParams(params: unknown, fallbackMs: number, out: Frame[]) {
+  const tsSet = new Set<number>();
+  let minTs = Infinity;
+  let maxTs = -Infinity;
+  for (const p of (Array.isArray(params) ? params : [params]) as { event_QL_rawdata?: unknown; Timestamp?: number }[]) {
+    if (!p?.event_QL_rawdata || !Array.isArray(p.event_QL_rawdata)) continue;
+    const t = p.Timestamp ? p.Timestamp * 1000 : fallbackMs;
+    if (!Number.isFinite(t)) continue;
+    let added = false;
+    for (const f of p.event_QL_rawdata) {
+      if (Array.isArray(f) && f.length >= 22 && f[3] === 0x81 && f[6] !== 0x58) {
+        out.push({ t, x: signed(f[7]) * 10, y: -signed(f[8]) * 10, posture: f[19], event: f[20], area: f[21] });
+        added = true;
       }
     }
+    if (added) {
+      tsSet.add(t);
+      if (t < minTs) minTs = t;
+      if (t > maxTs) maxTs = t;
+    }
   }
-  return out.sort((a, b) => a.t - b.t);
+  return { count: tsSet.size, minTs, maxTs };
+}
+
+export function decodeLogs(logs: DeviceLog[]): DecodedLogBatch {
+  const out: Frame[] = [];
+  const backfillSpans: [number, number][] = [];
+  for (const l of logs) {
+    const raw = l.rawData ?? "";
+    const createdMs = parseTime(l.createdAt);
+    let msg: { params?: unknown } | undefined;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      if (!raw.includes("event_QL_rawdata")) continue;
+      // 平台 device-log/pages 的 rawData 超过 2048 字符会被截断，尝试抢救截断点前的完整元素并记录补查区间
+      let minTs = Infinity;
+      for (const m of raw.matchAll(/"Timestamp"\s*:\s*(\d{10})\b/g)) {
+        const ts = Number(m[1]) * 1000;
+        if (Number.isFinite(ts) && ts < minTs) minTs = ts;
+      }
+      const cut = raw.lastIndexOf("},");
+      if (cut > 0) {
+        try {
+          const partial = JSON.parse(raw.slice(0, cut + 1) + "]}") as { params?: unknown };
+          const stats = parseTrackParams(partial.params, createdMs, out);
+          if (stats.minTs < minTs) minTs = stats.minTs;
+        } catch {
+          // 截断位置不在对象边界时直接依赖 human-position/pages 补查
+        }
+      }
+      if (Number.isFinite(createdMs)) {
+        const s = Number.isFinite(minTs) ? Math.min(minTs, createdMs) - 2000 : createdMs - 30_000;
+        backfillSpans.push([s, createdMs + 2000]);
+      }
+      continue;
+    }
+    const stats = parseTrackParams(msg?.params, createdMs, out);
+    // 单条 Device.postevent 打包了多个不同秒的帧（断网缓存批量补传），记录补查区间以还原真实 deviceTime 轨迹点
+    if (stats.count >= 2 && Number.isFinite(createdMs)) {
+      backfillSpans.push([Math.min(stats.minTs, createdMs) - 2000, Math.max(stats.maxTs, createdMs) + 2000]);
+    }
+  }
+  out.sort((a, b) => a.t - b.t);
+  return { frames: out, backfillSpans };
 }
 
 /** 帧里同一目标同一姿态、间隔在这个时长内的算一段 */
 const FRAME_GAP_MS = 3000;
-/** 帧和轨迹点按时间配对的容差 */
+/** 帧和轨迹点按时间配对的容差（轨迹接口以入库时间落点，通常滞后设备时间 1～2 秒） */
 const FRAME_MATCH_MS = 1500;
+const FRAME_MATCH_FWD_MS = 2500;
 /** 平台姿态 / 事件时间线不可靠的时段：有 userId 从 2 起的轨迹 */
 const FIRST_MISSED_UID = 2;
 
+export interface RawHumanPosRow {
+  deviceTime?: string;
+  createdAt?: string;
+  userId?: number | string;
+  posture?: number | string;
+  eventType?: number | string;
+  rangeIndex?: number | string;
+  rangeName?: string;
+  x?: number | string;
+  y?: number | string;
+  z?: number | string;
+}
+
+type TrajPt = { x: number; y: number; timestamp: number; sn: string; userId: number };
+
 type Res =
-  | { kind: "traj"; data: { x: number; y: number; timestamp: number; sn: string; userId: number }[] }
+  | { kind: "traj"; data: TrajPt[] }
   | { kind: "posture"; sn: string; data: { segments?: { posture: number; userId: number; startAt: string; endAt: string }[] } }
   | { kind: "alarmPosture"; sn: string; byUid: Map<number, PostureSeg[]> }
+  | { kind: "posBackfill"; sn: string; rows: RawHumanPosRow[] }
   | { kind: "event"; sn: string; data: { events?: { eventType: number; userId: number; occurredAt: string; rangeName?: string }[] } }
   | { kind: "alert"; data: { alertTypeName?: string; alertTypeColor?: string; sn?: string; createdAt: string }[] };
 
@@ -342,7 +410,8 @@ type Res =
  * 已经过去的格子解好的帧记在内存里，同一天再查（10 小时换 24 小时、重新打开）直接用
  */
 const FRAME_WIN_MS = 10 * 60_000;
-const frameCache = new Map<string, Frame[]>();
+const frameCache = new Map<string, DecodedLogBatch>();
+const posBackfillCache = new Map<string, RawHumanPosRow[]>();
 
 /**
  * 设备原始心率呼吸记录（/api/device/ql-respiratory-rate/pages，约每 2 秒一条，字段含 sleepStatus）：
@@ -375,6 +444,7 @@ session.subscribe((s) => {
   if (!s || (cacheScope && cacheScope !== nextScope)) {
     frameCache.clear();
     sleepCache.clear();
+    posBackfillCache.clear();
   }
   cacheScope = nextScope;
 });
@@ -702,7 +772,332 @@ async function loadAlarmPostures(sns: string[], start: number, end: number, stal
   return out;
 }
 
-async function loadFrames(pts: { timestamp: number; sn: string; userId: number }[], sns: string[], stale: () => boolean) {
+/** 将有序时间戳按 gapMs 合并成连续覆盖区间 [s, e + tailMs] */
+export function coveredSpans(timestamps: number[], gapMs = FRAME_GAP_MS, tailMs = 999): [number, number][] {
+  if (!timestamps.length) return [];
+  const sorted = [...timestamps].sort((a, b) => a - b);
+  const out: [number, number][] = [];
+  let s = sorted[0];
+  let last = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const t = sorted[i];
+    if (t - last <= gapMs) last = t;
+    else {
+      out.push([s, last + tailMs]);
+      s = last = t;
+    }
+  }
+  out.push([s, last + tailMs]);
+  return out;
+}
+
+/** 仅替换 spans 覆盖范围内的姿态段（保留 spans 之外的原有姿态），保证输出严格有序且无重叠 */
+export function splicePostures(base: PostureSeg[], replacement: PostureSeg[], spans: [number, number][]): PostureSeg[] {
+  if (!spans.length) return base;
+  const mergedSpans: [number, number][] = [];
+  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    const prev = mergedSpans[mergedSpans.length - 1];
+    if (prev && a <= prev[1] + 1) prev[1] = Math.max(prev[1], b);
+    else mergedSpans.push([a, b]);
+  }
+  const kept: PostureSeg[] = [];
+  for (const seg of base) {
+    let cursor = seg.s;
+    for (const [a, b] of mergedSpans) {
+      if (b < cursor) continue;
+      if (a > seg.e) break;
+      if (a > cursor) kept.push({ ...seg, s: cursor, e: Math.min(seg.e, a - 1) });
+      cursor = Math.max(cursor, b + 1);
+    }
+    if (cursor <= seg.e) kept.push({ ...seg, s: cursor, e: seg.e });
+  }
+  const combined = [...kept, ...replacement].sort((a, b) => a.s - b.s || a.e - b.e);
+  const out: PostureSeg[] = [];
+  for (const seg of combined) {
+    const prev = out[out.length - 1];
+    if (prev && prev.p === seg.p && prev.sleep === seg.sleep && seg.s <= prev.e + 1) {
+      prev.e = Math.max(prev.e, seg.e);
+    } else if (prev && seg.s <= prev.e) {
+      const nextS = prev.e + 1;
+      if (nextS <= seg.e) out.push({ ...seg, s: nextS });
+    } else {
+      out.push({ ...seg });
+    }
+  }
+  return out;
+}
+
+export interface BackfillWindow {
+  sn: string;
+  s: number;
+  e: number;
+  /** 优先级：0 断网批量补传 / 平台告警缺口，1 告警姿态缺口，2 普通姿态缺口 / 短空区间 */
+  priority?: number;
+}
+
+const POS_BACKFILL_GAP_MS = 3500;
+const POS_BACKFILL_BURST_WALK_GAP_MS = 2500;
+const POS_BACKFILL_MAX_GAP_MS = 120_000;
+const POS_BACKFILL_MAX_BURST_SPAN_MS = 5 * 60_000;
+const POS_BACKFILL_SHORT_EMPTY_MS = 10 * 60_000;
+const POS_BACKFILL_MERGE_MS = 5000;
+const POS_BACKFILL_MAX_WINDOWS_PER_SN = 8;
+const POS_BACKFILL_MAX_TOTAL_MS_PER_SN = 10 * 60_000;
+const POS_BACKFILL_PAGE_SIZE = 500;
+const POS_BACKFILL_MAX_ROWS = 2000;
+
+function mergeBackfillWindows(raw: BackfillWindow[], start: number, end: number): BackfillWindow[] {
+  const bySn = new Map<string, { s: number; e: number; priority: number }[]>();
+  for (const w of raw) {
+    const s = Math.max(start, Math.floor(w.s));
+    const e = Math.min(end, Math.ceil(w.e));
+    if (e <= s) continue;
+    let list = bySn.get(w.sn);
+    if (!list) bySn.set(w.sn, (list = []));
+    list.push({ s, e, priority: w.priority ?? 2 });
+  }
+  const out: BackfillWindow[] = [];
+  for (const [sn, list] of bySn) {
+    list.sort((a, b) => a.s - b.s || a.e - b.e);
+    const merged: { s: number; e: number; priority: number }[] = [];
+    for (const item of list) {
+      const prev = merged[merged.length - 1];
+      if (prev && item.s <= prev.e + POS_BACKFILL_MERGE_MS) {
+        prev.e = Math.max(prev.e, item.e);
+        prev.priority = Math.min(prev.priority, item.priority);
+      } else {
+        merged.push({ ...item });
+      }
+    }
+    // 优先保留告警与断网批量补传窗口，避免低优先级小缺口挤占配额
+    const prioritized = [...merged].sort((a, b) => a.priority - b.priority || a.s - b.s);
+    const picked: BackfillWindow[] = [];
+    let totalMs = 0;
+    for (const item of prioritized) {
+      if (picked.length >= POS_BACKFILL_MAX_WINDOWS_PER_SN) break;
+      const dur = item.e - item.s;
+      if (totalMs + dur > POS_BACKFILL_MAX_TOTAL_MS_PER_SN) continue;
+      totalMs += dur;
+      picked.push({ sn, s: item.s, e: item.e, priority: item.priority });
+    }
+    picked.sort((a, b) => a.s - b.s);
+    out.push(...picked);
+  }
+  return out;
+}
+
+/**
+ * 识别平台 trajectory-points 因按入库时间（createdAt）落点而出现断档或批量折叠的时段，
+ * 以便按设备时间（deviceTime）从 /api/device/human-position/pages 精准补全。
+ */
+export function detectPosBackfillWindows(
+  trajByChunk: TrajPt[][],
+  sns: string[],
+  start: number,
+  end: number,
+  typeOf: Record<string, number | undefined>,
+  postureSegsBySn: Map<string, { s: number; e: number; alarm: boolean }[]>,
+  alertsBySn: Map<string, number[]>,
+): BackfillWindow[] {
+  const candidates: BackfillWindow[] = [];
+  const snSet = new Set(sns);
+
+  // 先汇总每台设备合并后的轨迹时间轴（跨分片去重，用于计算缺口与回溯）
+  const rawTsBySn = new Map<string, number[]>();
+  for (const sn of sns) rawTsBySn.set(sn, []);
+  for (const chunk of trajByChunk) {
+    for (const p of chunk) {
+      if (snSet.has(p.sn)) rawTsBySn.get(p.sn)!.push(p.timestamp);
+    }
+  }
+  const mergedTsBySn = new Map<string, number[]>();
+  for (const sn of sns) {
+    const ts = rawTsBySn.get(sn)!.sort((a, b) => a - b);
+    const collapsed: number[] = [];
+    for (const t of ts) {
+      if (!collapsed.length || t - collapsed[collapsed.length - 1] > BURST_MS) collapsed.push(t);
+    }
+    mergedTsBySn.set(sn, collapsed);
+  }
+
+  // 信号 1：单个轨迹分片响应内同一目标在 BURST_MS 内集中出现多条（断网缓存批量补传导致多秒折叠到同一入库时刻）
+  for (const chunk of trajByChunk) {
+    const byKey = new Map<string, { sn: string; ts: number[] }>();
+    for (const p of chunk) {
+      if (!snSet.has(p.sn)) continue;
+      const key = `${p.sn}:${p.userId}`;
+      let rec = byKey.get(key);
+      if (!rec) byKey.set(key, (rec = { sn: p.sn, ts: [] }));
+      rec.ts.push(p.timestamp);
+    }
+    for (const { sn, ts } of byKey.values()) {
+      ts.sort((a, b) => a - b);
+      const slim = isSlim(typeOf[sn]);
+      const allSnTs = mergedTsBySn.get(sn) ?? [];
+      let i = 0;
+      while (i < ts.length) {
+        let j = i + 1;
+        while (j < ts.length && ts[j] - ts[i] <= BURST_MS) j++;
+        const count = j - i;
+        const t0 = ts[i];
+        const t1 = ts[j - 1];
+        if (count >= (slim ? 3 : 2)) {
+          const idx = Math.max(0, lowerBound(allSnTs, t0 - BURST_MS) - 1);
+          const prevGap = idx < allSnTs.length && allSnTs[idx] < t0 - BURST_MS ? t0 - allSnTs[idx] : Infinity;
+          if (count >= 3 || prevGap > POS_BACKFILL_BURST_WALK_GAP_MS) {
+            let gapStart = t0;
+            let k = lowerBound(allSnTs, t0 - BURST_MS);
+            let cur = t0;
+            while (k > 0) {
+              const prev = allSnTs[k - 1];
+              if (cur - prev > POS_BACKFILL_BURST_WALK_GAP_MS && t0 - prev <= POS_BACKFILL_MAX_BURST_SPAN_MS) {
+                gapStart = prev;
+                cur = prev;
+                k--;
+              } else {
+                break;
+              }
+            }
+            const estStart = t0 - Math.min(POS_BACKFILL_MAX_BURST_SPAN_MS, count * 1500 + 3000);
+            const winS = Math.max(t0 - POS_BACKFILL_MAX_BURST_SPAN_MS, Math.min(gapStart - 2000, estStart));
+            candidates.push({ sn, s: winS, e: t1 + 2000, priority: 0 });
+          }
+        }
+        i = j;
+      }
+    }
+  }
+
+  for (const sn of sns) {
+    const allSnTs = mergedTsBySn.get(sn) ?? [];
+    // 信号 2：平台告警落在轨迹缺口内
+    for (const at of alertsBySn.get(sn) ?? []) {
+      const idx = lowerBound(allSnTs, at);
+      const prevT = idx > 0 ? allSnTs[idx - 1] : undefined;
+      const nextT = idx < allSnTs.length ? allSnTs[idx] : undefined;
+      const gapA = prevT ?? start;
+      const gapB = nextT ?? end;
+      if ((prevT == null || at - prevT > 2000) && (nextT == null || nextT - at > 2000) && gapB - gapA > POS_BACKFILL_GAP_MS) {
+        candidates.push({
+          sn,
+          s: Math.max(gapA - 2000, at - 30_000),
+          e: Math.min(gapB + 2000, at + 30_000),
+          priority: 0,
+        });
+      }
+    }
+
+    // 信号 3：轨迹缺口内存在姿态或告警姿态（短中缺口 ≤ 2 分钟全补，告警姿态不受长缺口限制）
+    const pSegs = postureSegsBySn.get(sn) ?? [];
+    if (pSegs.length) {
+      const gaps: [number, number][] = [];
+      if (!allSnTs.length) {
+        gaps.push([start, end]);
+      } else {
+        if (allSnTs[0] - start > POS_BACKFILL_GAP_MS) gaps.push([start, allSnTs[0]]);
+        for (let i = 1; i < allSnTs.length; i++) {
+          if (allSnTs[i] - allSnTs[i - 1] > POS_BACKFILL_GAP_MS) gaps.push([allSnTs[i - 1], allSnTs[i]]);
+        }
+        if (end - allSnTs[allSnTs.length - 1] > POS_BACKFILL_GAP_MS) gaps.push([allSnTs[allSnTs.length - 1], end]);
+      }
+      for (const [gapA, gapB] of gaps) {
+        const gapDur = gapB - gapA;
+        for (const seg of pSegs) {
+          if (seg.e < gapA + 1500 || seg.s > gapB - 1500) continue;
+          if (seg.alarm) {
+            const s = Math.max(gapA - 2000, seg.s - 5000);
+            const e = Math.min(gapB + 2000, Math.min(seg.e + 5000, s + POS_BACKFILL_MAX_GAP_MS));
+            candidates.push({ sn, s, e, priority: 1 });
+          } else if (gapDur <= POS_BACKFILL_MAX_GAP_MS) {
+            candidates.push({ sn, s: gapA - 2000, e: gapB + 2000, priority: 2 });
+            break;
+          }
+        }
+      }
+    }
+
+    // 信号 4：短自定义区间（≤ 10 分钟）内轨迹点完全为空时，兜底查原始人体位置表（覆盖整段数据均在区间后补传的场景）
+    if (!allSnTs.length && end - start <= POS_BACKFILL_SHORT_EMPTY_MS) {
+      candidates.push({ sn, s: start, e: end, priority: 2 });
+    }
+  }
+
+  return mergeBackfillWindows(candidates, start, end);
+}
+
+const posBackfillKey = (w: Pick<BackfillWindow, "sn" | "s" | "e">) =>
+  `${w.sn}:${Math.floor(w.s / 1000)}:${Math.floor(w.e / 1000)}`;
+
+function takeCachedBackfill(windows: BackfillWindow[]): {
+  cached: Extract<Res, { kind: "posBackfill" }>[];
+  missing: BackfillWindow[];
+} {
+  const rowsBySn = new Map<string, RawHumanPosRow[]>();
+  const missing: BackfillWindow[] = [];
+  for (const w of windows) {
+    const hit = posBackfillCache.get(posBackfillKey(w));
+    if (hit) {
+      if (hit.length) {
+        let bucket = rowsBySn.get(w.sn);
+        if (!bucket) rowsBySn.set(w.sn, (bucket = []));
+        bucket.push(...hit);
+      }
+    } else {
+      missing.push(w);
+    }
+  }
+  const cached: Extract<Res, { kind: "posBackfill" }>[] = [];
+  for (const [sn, rows] of rowsBySn) cached.push({ kind: "posBackfill", sn, rows });
+  return { cached, missing };
+}
+
+async function loadHumanPositionBackfill(
+  windows: BackfillWindow[],
+  stale: () => boolean,
+): Promise<Extract<Res, { kind: "posBackfill" }>[]> {
+  if (!windows.length) return [];
+  const rowsBySn = new Map<string, RawHumanPosRow[]>();
+  // 按优先级与时间顺序后台低优先级补查，不抢占首屏及页面正常交互槽位
+  const ordered = [...windows].sort((a, b) => (a.priority ?? 2) - (b.priority ?? 2) || a.s - b.s);
+  const jobs = ordered.map((w) => async () => {
+    const { sn, s, e } = w;
+    const key = posBackfillKey(w);
+    let rows = posBackfillCache.get(key);
+    if (!rows) {
+      if (stale()) return;
+      try {
+        const res = await api.getAll<RawHumanPosRow>("/api/device/human-position/pages", {
+          pageSize: POS_BACKFILL_PAGE_SIZE,
+          max: POS_BACKFILL_MAX_ROWS,
+          priority: "low",
+          filter: { sn, deviceTime: `${fmt(s)},${fmt(e)}` },
+        });
+        rows = res.data ?? [];
+      } catch {
+        return;
+      }
+      if (e < platformNow() - 60_000) {
+        if (posBackfillCache.size > 500) posBackfillCache.clear();
+        posBackfillCache.set(key, rows);
+      }
+    }
+    if (!rows.length) return;
+    let bucket = rowsBySn.get(sn);
+    if (!bucket) rowsBySn.set(sn, (bucket = []));
+    bucket.push(...rows);
+  });
+  await runLimited(jobs, 2);
+  if (stale()) return [];
+  const out: Extract<Res, { kind: "posBackfill" }>[] = [];
+  for (const [sn, rows] of rowsBySn) {
+    if (rows.length) out.push({ kind: "posBackfill", sn, rows });
+  }
+  return out;
+}
+
+export type FrameSpanResult = { sn: string; frames: Frame[]; backfillSpans: [number, number][] } | Error;
+
+async function loadFrames(pts: { timestamp: number; sn: string; userId: number }[], sns: string[], stale: () => boolean): Promise<FrameSpanResult[]> {
   const spans: { sn: string; a: number; b: number }[] = [];
   for (const sn of sns) {
     const ts = pts.filter((p) => p.sn === sn && p.userId >= FIRST_MISSED_UID).map((p) => p.timestamp).sort((a, b) => a - b);
@@ -715,38 +1110,73 @@ async function loadFrames(pts: { timestamp: number; sn: string; userId: number }
   const wins = new Map<string, { sn: string; s: number }>();
   for (const { sn, a, b } of spans)
     for (let s = Math.floor((a - 5000) / FRAME_WIN_MS) * FRAME_WIN_MS; s < b + 5000; s += FRAME_WIN_MS) wins.set(`${sn}:${s}`, { sn, s });
-  const got = new Map<string, Frame[] | Error>();
+  const got = new Map<string, DecodedLogBatch | Error>();
   await runLimited(
     [...wins].map(([key, { sn, s }]) => async () => {
-      let f = frameCache.get(key);
-      if (!f) {
+      let batch = frameCache.get(key);
+      if (!batch) {
         if (stale()) return got.set(key, new Error("已取消"));
         try {
           const r = await getAllDeviceLogs({ sn, command: "Device.postevent", range: [fmt(s), fmt(s + FRAME_WIN_MS - 1000)], pageSize: 200, max: 3000 });
-          f = decodeFrames(r.list);
+          batch = decodeLogs(r.list);
         } catch (e) {
           return got.set(key, e instanceof Error ? e : new Error(String(e)));
         }
         // 还没过完的格子以后还会有新数据，不记
         if (s + FRAME_WIN_MS < platformNow() - 60_000) {
           if (frameCache.size > 5000) frameCache.clear();
-          frameCache.set(key, f);
+          frameCache.set(key, batch);
         }
       }
-      got.set(key, f);
+      got.set(key, batch);
     }),
     2,
   );
   if (stale()) return [];
   return spans.map(({ sn, a, b }) => {
     const frames: Frame[] = [];
+    const backfillSpans: [number, number][] = [];
     for (let s = Math.floor((a - 5000) / FRAME_WIN_MS) * FRAME_WIN_MS; s < b + 5000; s += FRAME_WIN_MS) {
-      const f = got.get(`${sn}:${s}`);
-      if (f instanceof Error) return f;
-      for (const x of f ?? []) if (x.t >= a - 5000 && x.t <= b + 5000) frames.push(x);
+      const batch = got.get(`${sn}:${s}`);
+      if (batch instanceof Error) return batch;
+      for (const x of batch?.frames ?? []) if (x.t >= a - 5000 && x.t <= b + 5000) frames.push(x);
+      for (const [bs, be] of batch?.backfillSpans ?? []) {
+        if (be >= a - 5000 && bs <= b + 5000) backfillSpans.push([bs, be]);
+      }
     }
-    return { sn, frames };
+    return { sn, frames, backfillSpans };
   });
+}
+
+function collectUncoveredFrameBackfillWindows(
+  logs: FrameSpanResult[],
+  covered: BackfillWindow[],
+  start: number,
+  end: number,
+): BackfillWindow[] {
+  const raw: BackfillWindow[] = [];
+  for (const r of logs) {
+    if (r instanceof Error) continue;
+    for (const [s, e] of r.backfillSpans) {
+      const cs = Math.max(start, s);
+      const ce = Math.min(end, e);
+      if (ce <= cs) continue;
+      const alreadyCovered = covered.some((w) => w.sn === r.sn && w.s <= cs + 1000 && w.e >= ce - 1000);
+      if (!alreadyCovered) raw.push({ sn: r.sn, s: cs, e: ce, priority: 0 });
+    }
+  }
+  return mergeBackfillWindows(raw, start, end);
+}
+
+export interface ReplayPending {
+  sleep?: boolean;
+  frames?: boolean;
+  backfill?: boolean;
+}
+
+export interface ReplayStage {
+  data: ReplayData;
+  pending: ReplayPending;
 }
 
 /**
@@ -754,14 +1184,12 @@ async function loadFrames(pts: { timestamp: number; sn: string; userId: number }
  * 两份一样的查询同时打平台，每个请求都慢一倍（2026-10-27 藕塘 perf 日志里每个请求都成对出现）
  */
 export interface ReplayLoad {
-  /** 平台时间线拼出来的回放数据，先显示 */
+  /** 平台时间线拼出来的首屏回放数据，先显示 */
   data: ReplayData;
-  /** 哪些后台补全仍在进行（供界面提示） */
-  pending?: "sleep" | "frames" | "both";
-  /** 若睡眠状态后于首帧到达且早于多人原始帧，先刷新一次界面（无需等帧下载完） */
-  sleepReady?: Promise<ReplayData | null>;
-  /** 全部后台补全（睡眠状态 + 多人原始帧）完成后的最终数据；无变化为 null */
-  refined: Promise<ReplayData | null>;
+  /** 仍在后台进行的补全任务（供界面提示） */
+  pending: ReplayPending;
+  /** 订阅后台分阶段补全（睡眠状态 / 多人原始帧 / 断档设备时间补全），先到先刷新，全部完成后 resolve */
+  subscribe: (onStage: (stage: ReplayStage) => void) => Promise<void>;
 }
 
 /** 正在加载的查询；stale 换成最后一个调用方的，多人帧要不要接着拉看它 */
@@ -846,12 +1274,12 @@ async function loadReplayDataOnce(
 
   // 轨迹点先单独查：一回来就开始拉多人时段的原始帧，和上面的姿态 / 事件时间线同时进行。
   // 事件时间线是最慢的（2026-10-27 藕塘社区 10 小时一台 2.4～5.8 秒，都是平台处理时间），以前要等它查完才开始拉帧
-  type TrajPt = Extract<Res, { kind: "traj" }>["data"][number];
-  const trajP = Promise.all(
+  const trajChunksP = Promise.all(
     sns.flatMap((sn) =>
       trajChunks.map(([s, e]) => get<TrajPt[]>("/api/human-exists/trajectory-points", { roomId, startAt: fmt(s), endAt: fmt(e), deviceSns: sn }).then((d) => tick(d ?? []))),
     ),
-  ).then((rs) => rs.flat());
+  );
+  const trajP = trajChunksP.then((rs) => rs.flat());
   // 原始帧只有 6 型这类上报 event_QL_rawdata 的设备能解；13 / 15 型（Ultra）走另一套报文，帧解不出来，
   // 以前照样下载（藕塘 10 小时一台 7～15 MB、3～6 秒）然后什么都没用上
   const typeOf = Object.fromEntries(devices.map((d) => [d.sn, d.deviceType]));
@@ -861,7 +1289,7 @@ async function loadReplayDataOnce(
   const framesP = trajP
     .then(
       (pts) => loadFrames(pts, frameSns, stale),
-      () => [],
+      () => [] as FrameSpanResult[],
     )
     .then((logs) => {
       framesDone = true;
@@ -883,53 +1311,173 @@ async function loadReplayDataOnce(
     return m;
   });
 
-  const [traj, baseResults, slimExtraResults, alarmPostureResults] = await Promise.all([trajP, timelinesP, slimExtraP, alarmPosturesP]);
-  const results = [...baseResults, ...slimExtraResults, ...alarmPostureResults];
+  const [trajByChunk, baseResults, slimExtraResults, alarmPostureResults] = await Promise.all([trajChunksP, timelinesP, slimExtraP, alarmPosturesP]);
+  const traj = trajByChunk.flat();
+  const baseCombined = [...baseResults, ...slimExtraResults, ...alarmPostureResults];
+  const postureSegsBySn = new Map<string, { s: number; e: number; alarm: boolean }[]>();
+  const alertsBySn = new Map<string, number[]>();
+  for (const r of baseCombined) {
+    if (!r || r instanceof Error) continue;
+    if (r.kind === "posture") {
+      let list = postureSegsBySn.get(r.sn);
+      if (!list) postureSegsBySn.set(r.sn, (list = []));
+      for (const seg of r.data.segments ?? []) {
+        const s = parseTime(seg.startAt);
+        const e = parseTime(seg.endAt) + 999;
+        if (Number.isFinite(s) && Number.isFinite(e)) list.push({ s, e, alarm: !!POSTURES[seg.posture]?.alarm });
+      }
+    } else if (r.kind === "alarmPosture") {
+      let list = postureSegsBySn.get(r.sn);
+      if (!list) postureSegsBySn.set(r.sn, (list = []));
+      for (const segs of r.byUid.values()) {
+        for (const seg of segs) list.push({ s: seg.s, e: seg.e, alarm: true });
+      }
+    } else if (r.kind === "alert") {
+      for (const a of r.data) {
+        if (!a.sn || !sns.includes(a.sn)) continue;
+        const t = parseTime(a.createdAt);
+        if (!Number.isFinite(t)) continue;
+        let list = alertsBySn.get(a.sn);
+        if (!list) alertsBySn.set(a.sn, (list = []));
+        list.push(t);
+      }
+    }
+  }
+  const initialBackfillWindows = detectPosBackfillWindows(trajByChunk, sns, start, end, typeOf, postureSegsBySn, alertsBySn);
+  // 已命中的历史补查缓存直接用于首屏；未命中的窗口放到后台异步补全，不阻塞首屏渲染
+  const { cached: cachedInitialBackfill, missing: uncachedInitialBackfill } = takeCachedBackfill(initialBackfillWindows);
+  const results = [...baseCombined, ...cachedInitialBackfill];
   pt?.lap("fetch");
   pt?.info("requests", tasks.length + trajChunks.length * sns.length);
   const errors = results.filter((r): r is Error => r instanceof Error);
   results.push({ kind: "traj", data: traj });
   const input: BuildInput = { detail, sns, results, warnings: errors.map((e) => e.message) };
-  const initialSleep = sleepDone ? sleepMap : undefined;
-  const data = build(input, [], initialSleep);
+  let curSleep = sleepDone ? sleepMap : undefined;
+  let curLogs: FrameSpanResult[] = [];
+  const curBackfill: Extract<Res, { kind: "posBackfill" }>[] = [];
+  let curData = build(input, curLogs, curSleep);
   pt?.lap("process");
-  pt?.info("points", data.allTs.length);
-  pt?.info("tracks", data.tracks.length);
+  pt?.info("points", curData.allTs.length);
+  pt?.info("tracks", curData.tracks.length);
 
   const hasMultiFrames = !framesDone && traj.some((p) => p.userId >= FIRST_MISSED_UID && frameSns.includes(p.sn));
-  const pending: ReplayLoad["pending"] = !sleepDone && hasMultiFrames ? "both" : !sleepDone ? "sleep" : hasMultiFrames ? "frames" : undefined;
-  let sleepEmitted = sleepDone;
-  const sleepReady = sleepDone
-    ? undefined
-    : sleepP.then((m) => {
-        if (stale() || framesDone || !hasAnySleep(m)) return null;
-        sleepEmitted = true;
-        return build(input, [], m);
-      });
-  // 多人时段的原始帧在后台继续拉，回来后整份重算，界面先用平台时间线显示（2026-10-27 藕塘 6 型一台 24 小时，帧 48 MB / 7 秒）
-  const refined = Promise.all([framesP, sleepP]).then(([logs, m]) => {
-    if (stale()) return null;
-    if (logs.length) return build(input, logs, m);
-    if (!sleepEmitted && hasAnySleep(m)) {
-      sleepEmitted = true;
-      return build(input, [], m);
+  const pendingState: ReplayPending = {
+    sleep: !sleepDone,
+    frames: hasMultiFrames,
+    backfill: uncachedInitialBackfill.length > 0,
+  };
+  const initialPending: ReplayPending = { ...pendingState };
+
+  const listeners = new Set<(stage: ReplayStage) => void>();
+  let latestStage: ReplayStage | null = null;
+  const emit = (rebuild: boolean) => {
+    if (stale()) return;
+    if (rebuild) {
+      const mergedInput = curBackfill.length ? { ...input, results: [...input.results, ...curBackfill] } : input;
+      curData = build(mergedInput, curLogs, curSleep);
     }
-    return null;
+    latestStage = { data: curData, pending: { ...pendingState } };
+    for (const fn of listeners) fn(latestStage);
+  };
+
+  // 三个后台通道独立推进、先到先刷：睡眠状态、多人原始帧（可能额外发现截断报文补查区间）、断档原始位置补查
+  let initialBackfillPending = uncachedInitialBackfill.length > 0;
+  let extraBackfillPending = false;
+  const syncBackfillPending = () => {
+    pendingState.backfill = initialBackfillPending || extraBackfillPending;
+  };
+  const bgJobs: Promise<void>[] = [];
+  if (!sleepDone) {
+    bgJobs.push(
+      sleepP.then((m) => {
+        pendingState.sleep = false;
+        const changed = hasAnySleep(m);
+        if (changed) curSleep = m;
+        emit(changed);
+      }),
+    );
+  }
+  if (uncachedInitialBackfill.length) {
+    bgJobs.push(
+      loadHumanPositionBackfill(uncachedInitialBackfill, stale)
+        .catch(() => [] as Extract<Res, { kind: "posBackfill" }>[])
+        .then((rows) => {
+          initialBackfillPending = false;
+          syncBackfillPending();
+          const changed = rows.length > 0;
+          if (changed) curBackfill.push(...rows);
+          emit(changed);
+        }),
+    );
+  }
+  if (hasMultiFrames || framesDone) {
+    bgJobs.push(
+      framesP.then(async (logs) => {
+        pendingState.frames = false;
+        if (stale()) return;
+        const extraWins = collectUncoveredFrameBackfillWindows(logs, initialBackfillWindows, start, end);
+        const { cached: cachedExtra, missing: missingExtra } = takeCachedBackfill(extraWins);
+        if (cachedExtra.length) curBackfill.push(...cachedExtra);
+        if (logs.length) curLogs = logs;
+        if (missingExtra.length) extraBackfillPending = true;
+        syncBackfillPending();
+        emit(logs.length > 0 || cachedExtra.length > 0);
+
+        if (missingExtra.length) {
+          const extraRows = await loadHumanPositionBackfill(missingExtra, stale).catch(() => [] as Extract<Res, { kind: "posBackfill" }>[]);
+          extraBackfillPending = false;
+          syncBackfillPending();
+          if (stale()) return;
+          if (extraRows.length) curBackfill.push(...extraRows);
+          emit(extraRows.length > 0);
+        }
+      }),
+    );
+  }
+
+  const doneP = Promise.all(bgJobs).then(() => {
+    if (stale()) return;
+    if (pendingState.sleep || pendingState.frames || pendingState.backfill) {
+      pendingState.sleep = false;
+      pendingState.frames = false;
+      pendingState.backfill = false;
+      emit(false);
+    }
   });
-  return { data, pending, sleepReady, refined };
+
+  const subscribe = (onStage: (stage: ReplayStage) => void) => {
+    if (latestStage) onStage(latestStage);
+    listeners.add(onStage);
+    return doneP.finally(() => {
+      listeners.delete(onStage);
+    });
+  };
+
+  return { data: curData, pending: initialPending, subscribe };
 }
 
-interface BuildInput {
+export interface BuildInput {
   detail: RoomDetail;
   sns: string[];
   results: (Res | Error)[];
   warnings: string[];
 }
 
+interface ParsedBackfillRow {
+  t: number;
+  createdMs: number;
+  uid: number;
+  rx?: number;
+  ry?: number;
+  posture?: number;
+  event?: number;
+  range?: string;
+}
+
 /** 把拉回来的数据整理成回放数据；logs 是多人时段的原始上报（还没到时传空数组）。不改 input，可以重复调用 */
-function build(
+export function build(
   { detail, sns, results, warnings }: BuildInput,
-  logs: Awaited<ReturnType<typeof loadFrames>>,
+  logs: FrameSpanResult[],
   sleepBySn?: SleepMap,
 ): ReplayData {
   const nameOf = Object.fromEntries((detail.devices ?? []).filter((d) => d.sn).map((d) => [d.sn, d.deviceName || d.sn]));
@@ -946,6 +1494,7 @@ function build(
   const seenPosture = new Set<string>();
   const seenEvent = new Set<string>();
   const alarmExtras = new Map<string, PostureSeg[]>();
+  const backfillBySn = new Map<string, RawHumanPosRow[]>();
   const events: ReplayData["events"] = [];
   const alerts: { t: number; sn: string; name: string; color?: string }[] = [];
   for (const r of results) {
@@ -974,6 +1523,11 @@ function build(
         list.push(...segs);
         alarmExtras.set(tr.key, list);
       }
+    } else if (r.kind === "posBackfill") {
+      if (!sns.includes(r.sn)) continue;
+      let list = backfillBySn.get(r.sn);
+      if (!list) backfillBySn.set(r.sn, (list = []));
+      list.push(...r.rows);
     } else if (r.kind === "alert") {
       for (const a of r.data) {
         if (a.sn && sns.includes(a.sn)) alerts.push({ t: parseTime(a.createdAt), sn: a.sn, name: a.alertTypeName || "告警", color: a.alertTypeColor });
@@ -1035,6 +1589,142 @@ function build(
     }
   }
 
+  // 解析原始人体位置补全数据（deviceTime 基准），先把真实轨迹点补进 trackMap，再供后续多人帧配对
+  const parsedBackfillBySn = new Map<string, Map<number, ParsedBackfillRow[]>>();
+  for (const [sn, rawRows] of backfillBySn) {
+    const qc = qcBySn[sn];
+    const ranges = qc?.ranges;
+    const rawByUid = new Map<number, ParsedBackfillRow[]>();
+    const createdSecCount = new Map<string, number>();
+    let minDevT = Infinity;
+    let maxDevT = -Infinity;
+    for (const row of rawRows) {
+      if (!row.deviceTime) continue;
+      const t = parseTime(row.deviceTime);
+      if (!Number.isFinite(t)) continue;
+      const createdMs = row.createdAt ? parseTime(row.createdAt) : NaN;
+      const uid = Number(row.userId) || 1;
+      const rawX = row.x !== undefined && row.x !== null && row.x !== "" ? Number(row.x) : NaN;
+      const rawY = row.y !== undefined && row.y !== null && row.y !== "" ? Number(row.y) : NaN;
+      let rx: number | undefined;
+      let ry: number | undefined;
+      if (qc && Number.isFinite(rawX) && Number.isFinite(rawY)) {
+        [rx, ry] = radarToRoom(qc, rawX, -rawY);
+      }
+      const pCode = row.posture !== undefined && row.posture !== null && row.posture !== "" ? Number(row.posture) : NaN;
+      const eCode = row.eventType !== undefined && row.eventType !== null && row.eventType !== "" ? Number(row.eventType) : NaN;
+      const rIdx = row.rangeIndex !== undefined && row.rangeIndex !== null && row.rangeIndex !== "" ? Number(row.rangeIndex) : NaN;
+      const range =
+        row.rangeName ||
+        (Number.isFinite(rIdx) && rIdx !== 255 ? (ranges?.[rIdx]?.text ?? `区域 ${rIdx}`) : undefined);
+      let list = rawByUid.get(uid);
+      if (!list) rawByUid.set(uid, (list = []));
+      list.push({
+        t,
+        createdMs,
+        uid,
+        rx,
+        ry,
+        posture: POSTURES[pCode] ? pCode : undefined,
+        event: EVENTS[eCode] ? eCode : undefined,
+        range,
+      });
+      if (t < minDevT) minDevT = t;
+      if (t > maxDevT) maxDevT = t;
+      if (Number.isFinite(createdMs)) {
+        const ck = `${uid}:${Math.floor(createdMs / 1000)}`;
+        createdSecCount.set(ck, (createdSecCount.get(ck) ?? 0) + 1);
+      }
+    }
+    if (!rawByUid.size) continue;
+
+    // 确认补全行的 userId 与现有轨迹的映射关系（优先直连同号；仅在同号附近无轨迹点且邻近轨道贴合时按位置映射）
+    const existingOfSn = [...trackMap.values()].filter((tr) => tr.sn === sn && tr.points.length > 0);
+    const uidMap = new Map<number, number>();
+    const claimed = new Set<number>();
+    const sortedUids = [...rawByUid.keys()].sort((a, b) => a - b);
+    for (const uid of sortedUids) {
+      const same = trackMap.get(`${sn}:${uid}`);
+      if (!existingOfSn.length || (same && same.points.some((p) => p.t >= minDevT - 15_000 && p.t <= maxDevT + 15_000))) {
+        uidMap.set(uid, uid);
+        claimed.add(uid);
+      }
+    }
+    for (const uid of sortedUids) {
+      if (uidMap.has(uid)) continue;
+      const rows = rawByUid.get(uid)!.filter((r) => r.rx !== undefined && r.ry !== undefined).sort((a, b) => a.t - b.t);
+      let best: { uid: number; d: number } | undefined;
+      if (rows.length) {
+        const anchors = rows.length > 1 ? [rows[0], rows[rows.length - 1]] : [rows[0]];
+        for (const tr of existingOfSn) {
+          if (claimed.has(tr.uid)) continue;
+          let minD = Infinity;
+          for (const anc of anchors) {
+            for (const p of tr.points) {
+              if (Math.abs(p.t - anc.t) <= 15_000) {
+                const d = Math.hypot(p.x - anc.rx!, p.y - anc.ry!);
+                if (d < minD) minD = d;
+              }
+            }
+          }
+          if (minD <= 100 && (!best || minD < best.d)) best = { uid: tr.uid, d: minD };
+        }
+      }
+      const mapped = best ? best.uid : uid;
+      uidMap.set(uid, mapped);
+      claimed.add(mapped);
+    }
+
+    const mappedByUid = new Map<number, ParsedBackfillRow[]>();
+    for (const [origUid, rows] of rawByUid) {
+      const targetUid = uidMap.get(origUid) ?? origUid;
+      let bucket = mappedByUid.get(targetUid);
+      if (!bucket) mappedByUid.set(targetUid, (bucket = []));
+      bucket.push(...rows);
+
+      // 识别因断网延迟或批量补传而被挤到错误入库时刻的旧轨迹点（以非批量行的中位延迟为基准，避免设备时钟固定偏移误判）
+      const singleDelays = rows
+        .filter((r) => Number.isFinite(r.createdMs) && (createdSecCount.get(`${origUid}:${Math.floor(r.createdMs / 1000)}`) ?? 0) === 1)
+        .map((r) => r.createdMs - r.t)
+        .sort((a, b) => a - b);
+      const baseDelay = singleDelays.length ? Math.max(0, singleDelays[singleDelays.length >> 1]) : 1000;
+      const staleCreatedSecs = new Set<number>();
+      for (const r of rows) {
+        if (!Number.isFinite(r.createdMs)) continue;
+        const cSec = Math.floor(r.createdMs / 1000);
+        if (r.createdMs - r.t >= baseDelay + 2000 || (createdSecCount.get(`${origUid}:${cSec}`) ?? 0) >= 2) {
+          staleCreatedSecs.add(cSec);
+        }
+      }
+
+      const withCoords = rows.filter((r) => r.rx !== undefined && r.ry !== undefined).sort((a, b) => a.t - b.t);
+      if (!withCoords.length) continue;
+      // 同一毫秒若有多条，取平均坐标
+      const dedupPts: { t: number; x: number; y: number }[] = [];
+      for (let i = 0; i < withCoords.length; ) {
+        let j = i + 1;
+        let sx = withCoords[i].rx!;
+        let sy = withCoords[i].ry!;
+        while (j < withCoords.length && withCoords[j].t === withCoords[i].t) {
+          sx += withCoords[j].rx!;
+          sy += withCoords[j].ry!;
+          j++;
+        }
+        const n = j - i;
+        dedupPts.push({ t: withCoords[i].t, x: sx / n, y: sy / n });
+        i = j;
+      }
+      const ptSpans = coveredSpans(dedupPts.map((p) => p.t), FRAME_GAP_MS, 500);
+      const tr = getTrack(sn, targetUid);
+      tr.points = tr.points.filter((p) => {
+        if (staleCreatedSecs.has(Math.floor(p.t / 1000))) return false;
+        return !ptSpans.some(([a, b]) => p.t >= a && p.t <= b);
+      });
+      tr.points.push(...dedupPts);
+    }
+    parsedBackfillBySn.set(sn, mappedByUid);
+  }
+
   {
     for (const r of logs) {
       if (r instanceof Error) {
@@ -1043,48 +1733,92 @@ function build(
       }
       const { frames } = r;
       if (!frames.length) continue;
-      const a = frames[0].t;
-      const b = frames[frames.length - 1].t + 999;
       const ranges = qcBySn[r.sn]?.ranges;
       // 轨迹点上面已换算成房间坐标，帧也换算后再比
       const tracksOfSn = [...trackMap.values()].filter((tr) => tr.sn === r.sn);
-      // 这一段里平台的姿态、事件作废，换成帧里的（跨段边界的姿态段截掉段内部分）
-      for (const tr of tracksOfSn)
-        tr.postures = tr.postures.flatMap((s) => {
-          if (s.e < a || s.s > b) return [s];
-          return [...(s.s < a ? [{ ...s, e: a - 1 }] : []), ...(s.e > b ? [{ ...s, s: b + 1 }] : [])];
-        });
-      for (let i = events.length - 1; i >= 0; i--) if (events[i].sn === r.sn && events[i].t >= a && events[i].t <= b) events.splice(i, 1);
       const sorted = tracksOfSn.map((tr) => ({ tr, pts: [...tr.points].sort((p, q) => p.t - q.t) }));
       const qc = qcBySn[r.sn];
       const owner = (f: Frame) => {
         let best: { tr: (typeof sorted)[number]["tr"]; d: number } | undefined;
         const [fx, fy] = qc ? radarToRoom(qc, f.x, f.y) : [f.x, f.y];
         for (const { tr, pts } of sorted) {
-          for (let i = lowerBound(pts, f.t - FRAME_MATCH_MS, (p) => p.t); i < pts.length && pts[i].t <= f.t + FRAME_MATCH_MS; i++) {
+          for (let i = lowerBound(pts, f.t - FRAME_MATCH_MS, (p) => p.t); i < pts.length && pts[i].t <= f.t + FRAME_MATCH_FWD_MS; i++) {
             const d = Math.hypot(pts[i].x - fx, pts[i].y - fy);
             if (!best || d < best.d) best = { tr, d };
           }
         }
         return best?.tr;
       };
-      const open = new Map<string, { s: number; e: number; p: number }>();
-      const made: { e: number }[] = [];
+      const matched: { f: Frame; tr: (typeof sorted)[number]["tr"] }[] = [];
       for (const f of frames) {
         const tr = owner(f);
-        if (!tr) continue;
+        if (tr) matched.push({ f, tr });
+      }
+      if (!matched.length) continue;
+      // 仅在帧实际连续覆盖的区间内替换平台姿态和事件，帧缺失（如日志 2048 字符截断）的缺口不清空平台记录
+      const spans = coveredSpans(matched.map((m) => m.f.t), FRAME_GAP_MS);
+      for (let i = events.length - 1; i >= 0; i--) {
+        if (events[i].sn === r.sn && spans.some(([a, b]) => events[i].t >= a && events[i].t <= b)) events.splice(i, 1);
+      }
+      const open = new Map<string, { s: number; e: number; p: number; lastT: number }>();
+      const builtByKey = new Map<string, PostureSeg[]>();
+      for (const { f, tr } of matched) {
         const seg = open.get(tr.key);
-        if (seg && seg.p === f.posture && f.t - seg.e <= FRAME_GAP_MS) seg.e = f.t;
-        else if (f.posture) {
-          const next = { s: f.t, e: f.t, p: f.posture };
-          tr.postures.push(next);
-          made.push(next);
+        if (seg && seg.p === f.posture && f.t - seg.lastT <= FRAME_GAP_MS) {
+          seg.lastT = f.t;
+          seg.e = Math.max(seg.e, f.t + 999);
+        } else if (f.posture) {
+          if (seg && f.t <= seg.e) seg.e = Math.max(seg.s, f.t - 1);
+          const next = { s: f.t, e: f.t + 999, p: f.posture, lastT: f.t };
+          let list = builtByKey.get(tr.key);
+          if (!list) builtByKey.set(tr.key, (list = []));
+          list.push(next);
           open.set(tr.key, next);
         }
-        if (EVENTS[f.event]) events.push({ t: f.t, sn: r.sn, uid: tr.uid, type: f.event, range: f.area === 255 ? undefined : (ranges?.[f.area]?.text ?? `区域 ${f.area}`) });
+        if (EVENTS[f.event]) {
+          events.push({
+            t: f.t,
+            sn: r.sn,
+            uid: tr.uid,
+            type: f.event,
+            range: f.area === 255 ? undefined : (ranges?.[f.area]?.text ?? `区域 ${f.area}`),
+          });
+        }
       }
-      // 段尾和平台一样按"最后一个样本 + 1 秒"算
-      for (const s of made) s.e += 999;
+      for (const tr of tracksOfSn) {
+        const made = (builtByKey.get(tr.key) ?? []).map(({ s, e, p }) => ({ s, e, p }));
+        tr.postures = splicePostures(tr.postures, made, spans);
+      }
+    }
+  }
+
+  // 把原始人体位置补全的姿态与进出事件切入对应目标（覆盖截断或延迟缺口，保留区间外原有分段）
+  for (const [sn, mappedByUid] of parsedBackfillBySn) {
+    for (const [uid, rows] of mappedByUid) {
+      const tr = getTrack(sn, uid);
+      const postureRows = rows.filter((r) => r.posture !== undefined).sort((a, b) => a.t - b.t || a.posture! - b.posture!);
+      if (postureRows.length) {
+        const segs: (PostureSeg & { lastT: number })[] = [];
+        for (const r of postureRows) {
+          const p = r.posture!;
+          const prev = segs[segs.length - 1];
+          if (prev && prev.p === p && r.t - prev.lastT <= FRAME_GAP_MS) {
+            prev.lastT = r.t;
+            prev.e = Math.max(prev.e, r.t + 999);
+          } else {
+            if (prev && r.t <= prev.e) prev.e = Math.max(prev.s, r.t - 1);
+            segs.push({ s: r.t, e: r.t + 999, p, lastT: r.t });
+          }
+        }
+        const bfSegs = segs.map(({ s, e, p }) => ({ s, e, p }));
+        const bfSpans = coveredSpans(postureRows.map((r) => r.t), FRAME_GAP_MS);
+        tr.postures = splicePostures(tr.postures, bfSegs, bfSpans);
+      }
+      for (const r of rows) {
+        if (r.event === undefined) continue;
+        const dup = events.some((ev) => ev.sn === sn && ev.uid === uid && ev.type === r.event && Math.abs(ev.t - r.t) <= 1500);
+        if (!dup) events.push({ t: r.t, sn, uid, type: r.event, range: r.range });
+      }
     }
   }
 

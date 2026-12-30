@@ -32,6 +32,7 @@ import {
   loadReplayData,
   type Mark,
   type ReplayData,
+  type ReplayPending,
   type RoomDetail,
   type SleepStatus,
 } from "./data";
@@ -104,6 +105,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
   const [roomError, setRoomError] = useState<string>();
   const [sns, setSns] = useState<string[]>(sn ? [sn] : []);
   const [data, setData] = useState<ReplayData | null>(null);
+  const [backfilling, setBackfilling] = useState(false);
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<{ text: string; err?: boolean }>();
   const [clock] = useState(createClock);
@@ -161,6 +163,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
     engine.current?.pause();
     const id = ++queryId.current;
     setLoading(true);
+    setBackfilling(false);
     setMsg({ text: "加载中…" });
     try {
       const pt = perfTimer("轨迹回放");
@@ -175,36 +178,40 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
       engine.current?.setData(res, start, end);
       pt.lap("engine");
       pt.endAfterPaint();
-      const pendingText =
-        load.pending === "both" ? "睡眠状态与多人姿态补全中…" : load.pending === "sleep" ? "睡眠状态加载中…" : load.pending === "frames" ? "多人时段的姿态补全中…" : undefined;
-      setMsg({ text: summary(res, pendingText), err: res.warnings.length > 0 });
+      setBackfilling(!!load.pending.backfill);
+      setMsg({ text: summary(res, pendingLabel(load.pending)), err: res.warnings.length > 0 });
       setLoading(false);
+
       let latest = res;
-      if (load.sleepReady) {
-        const withSleep = await load.sleepReady;
-        if (id !== queryId.current) return;
-        if (withSleep) {
-          latest = withSleep;
-          setData(withSleep);
-          engine.current?.updateData(withSleep);
-          if (load.pending === "both") setMsg({ text: summary(withSleep, "多人时段的姿态补全中…"), err: withSleep.warnings.length > 0 });
-        }
-      }
-      // 从第一份显示出来算起，多人姿态还要等多久
+      let hadVisualData = hasVisualData(res);
       const pt2 = perfTimer("轨迹回放补全");
-      const more = await load.refined;
+      await load.subscribe((stage) => {
+        if (id !== queryId.current) return;
+        setBackfilling(!!stage.pending.backfill);
+        if (stage.data !== latest) {
+          latest = stage.data;
+          setData(stage.data);
+          const nowHasData = hasVisualData(stage.data);
+          if (!hadVisualData && nowHasData) {
+            hadVisualData = true;
+            engine.current?.setData(stage.data, start, end);
+          } else {
+            engine.current?.updateData(stage.data);
+          }
+        }
+        setMsg({ text: summary(latest, pendingLabel(stage.pending)), err: latest.warnings.length > 0 });
+      });
       if (id !== queryId.current) return;
-      pt2.lap("frames");
-      if (more) {
-        latest = more;
-        setData(more);
-        engine.current?.updateData(more);
-        pt2.info("tracks", more.tracks.length);
-        pt2.endAfterPaint();
-      }
+      setBackfilling(false);
+      pt2.lap("done");
+      pt2.info("tracks", latest.tracks.length);
+      pt2.endAfterPaint();
       setMsg({ text: summary(latest), err: latest.warnings.length > 0 });
     } catch (e) {
-      if (id === queryId.current) setMsg({ text: e instanceof Error ? e.message : String(e), err: true });
+      if (id === queryId.current) {
+        setBackfilling(false);
+        setMsg({ text: e instanceof Error ? e.message : String(e), err: true });
+      }
     } finally {
       if (id === queryId.current) setLoading(false);
     }
@@ -452,8 +459,8 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
               </button>
             )}
           </div>
-          {(!detail || (data && !data.allTs.length && !data.tracks.length && !data.sleepLanes.length)) && (
-            <div className="rp-empty">{detail ? "这段时间没有轨迹数据" : "加载房间…"}</div>
+          {(!detail || (data && !hasVisualData(data))) && (
+            <div className="rp-empty">{detail ? (backfilling ? "正在后台补查设备原始记录…" : "这段时间没有轨迹数据") : "加载房间…"}</div>
           )}
         </div>
         <aside className="rp-side">
@@ -562,6 +569,18 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
       </div>
     </div>
   );
+}
+
+function hasVisualData(d: ReplayData) {
+  return d.allTs.length > 0 || d.tracks.length > 0 || d.sleepLanes.length > 0;
+}
+
+function pendingLabel(p: ReplayPending): string | undefined {
+  const parts: string[] = [];
+  if (p.sleep) parts.push("睡眠状态");
+  if (p.frames) parts.push("多人姿态");
+  if (p.backfill) parts.push("断档数据");
+  return parts.length ? `${parts.join("、")}后台补全中…` : undefined;
 }
 
 function summary(res: ReplayData, extra?: string) {
