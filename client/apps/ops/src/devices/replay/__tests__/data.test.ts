@@ -209,9 +209,9 @@ describe("replay data: detectPosBackfillWindows", () => {
     expect(wins).toEqual([{ sn: SN, s: start, e: end, priority: 2 }]);
   });
 
-  it("prioritizes alert/burst windows over ordinary posture gaps when capping windows per device", () => {
+  it("prioritizes alert/burst windows over ordinary posture gaps and prefers most recent within the same priority", () => {
     const start = t("2026-12-30 08:00:00");
-    const end = t("2026-12-30 12:00:00");
+    const end = t("2026-12-30 13:00:00");
     const chunk: { x: number; y: number; timestamp: number; sn: string; userId: number }[] = [];
     const postures: { s: number; e: number; alarm: boolean }[] = [];
     // 10 ordinary 20-second posture gaps spaced 10 minutes apart
@@ -221,15 +221,42 @@ describe("replay data: detectPosBackfillWindows", () => {
       chunk.push({ sn: SN, userId: 1, timestamp: base + 20_000, x: 200, y: 100 });
       postures.push({ s: base, e: base + 20_000, alarm: false });
     }
-    // 1 high-priority alert gap near the end
-    const alertBase = start + 11 * 10 * 60_000;
-    chunk.push({ sn: SN, userId: 1, timestamp: alertBase, x: 200, y: 100 });
-    chunk.push({ sn: SN, userId: 1, timestamp: alertBase + 20_000, x: 200, y: 100 });
-    const alerts = new Map([[SN, [alertBase + 10_000]]]);
+    // 10 high-priority alert gaps later in the day; the most recent one must be kept under default cap
+    const alertTimes: number[] = [];
+    for (let i = 0; i < 10; i++) {
+      const base = start + (11 + i) * 10 * 60_000;
+      chunk.push({ sn: SN, userId: 1, timestamp: base, x: 200, y: 100 });
+      chunk.push({ sn: SN, userId: 1, timestamp: base + 20_000, x: 200, y: 100 });
+      alertTimes.push(base + 10_000);
+    }
+    const latestAlert = alertTimes[alertTimes.length - 1];
 
-    const wins = detectPosBackfillWindows([chunk], [SN], start, end, { [SN]: 6 }, new Map([[SN, postures]]), alerts);
-    expect(wins.length).toBe(8);
-    expect(wins.some((w) => w.s <= alertBase + 10_000 && w.e >= alertBase + 10_000 && w.priority === 0)).toBe(true);
+    const capped = detectPosBackfillWindows([chunk], [SN], start, end, { [SN]: 6 }, new Map([[SN, postures]]), new Map([[SN, alertTimes]]));
+    expect(capped.length).toBe(8);
+    expect(capped.some((w) => w.s <= latestAlert && w.e >= latestAlert && w.priority === 0)).toBe(true);
+
+    const uncapped = detectPosBackfillWindows([chunk], [SN], start, end, { [SN]: 6 }, new Map([[SN, postures]]), new Map([[SN, alertTimes]]), {
+      maxPerSn: Infinity,
+      maxTotalMs: Infinity,
+    });
+    expect(uncapped.length).toBe(20);
+  });
+
+  it("detects an alert gap even when a single delayed trajectory tick lands right before the alert", () => {
+    const start = t("2026-12-30 12:33:30");
+    const end = t("2026-12-30 12:34:10");
+    const chunk = [
+      { sn: SN, userId: 1, timestamp: t("2026-12-30 12:33:46.328"), x: 270, y: 40 },
+      { sn: SN, userId: 1, timestamp: t("2026-12-30 12:33:47.849"), x: 270, y: 40 },
+      { sn: SN, userId: 1, timestamp: t("2026-12-30 12:33:53.961"), x: 270, y: 40 },
+      { sn: SN, userId: 1, timestamp: t("2026-12-30 12:33:59.434"), x: 250, y: 80 },
+      { sn: SN, userId: 1, timestamp: t("2026-12-30 12:34:00.460"), x: 250, y: 80 },
+    ];
+    const alerts = new Map([[SN, [t("2026-12-30 12:33:54")]]]);
+    const wins = detectPosBackfillWindows([chunk], [SN], start, end, { [SN]: 6 }, new Map(), alerts);
+    expect(wins.length).toBe(1);
+    expect(wins[0].s).toBeLessThanOrEqual(t("2026-12-30 12:33:46"));
+    expect(wins[0].e).toBeGreaterThanOrEqual(t("2026-12-30 12:34:01"));
   });
 });
 
@@ -326,6 +353,49 @@ describe("replay data: end-to-end buffered reconnect recovery (0001000560dc81096
 
     return { traj, logs, postureRes, alertRes, backfillRows };
   }
+
+  it("matches rescued truncated frames at 12:33:50..51 via fallback and synthesizes gap points even before posBackfill arrives", () => {
+    const { traj, logs, postureRes, alertRes } = makeScenario();
+    // Simulate rescued frames 12:33:48..53 from the 2048-char truncated Device.postevent row
+    const rescued = [
+      { t: t("2026-12-30 12:33:48"), x: 130, y: -90, posture: 2, event: 0, area: 0 },
+      { t: t("2026-12-30 12:33:48"), x: -10, y: -90, posture: 3, event: 0, area: 1 },
+      { t: t("2026-12-30 12:33:49"), x: 150, y: -90, posture: 2, event: 0, area: 0 },
+      { t: t("2026-12-30 12:33:49"), x: -20, y: -80, posture: 3, event: 0, area: 1 },
+      { t: t("2026-12-30 12:33:50"), x: 150, y: -80, posture: 2, event: 0, area: 0 },
+      { t: t("2026-12-30 12:33:50"), x: 0, y: -110, posture: 4, event: 0, area: 1 },
+      { t: t("2026-12-30 12:33:51"), x: 150, y: -80, posture: 5, event: 0, area: 0 },
+      { t: t("2026-12-30 12:33:51"), x: 0, y: -100, posture: 4, event: 0, area: 1 },
+      { t: t("2026-12-30 12:33:52"), x: 150, y: -80, posture: 5, event: 0, area: 0 },
+      { t: t("2026-12-30 12:33:52"), x: 0, y: -120, posture: 4, event: 0, area: 1 },
+      { t: t("2026-12-30 12:33:53"), x: 150, y: -80, posture: 5, event: 0, area: 0 },
+      { t: t("2026-12-30 12:33:53"), x: 0, y: -90, posture: 4, event: 0, area: 1 },
+    ];
+    const logsWithRescued: FrameSpanResult[] = [
+      {
+        sn: SN,
+        frames: [...(logs[0] instanceof Error ? [] : logs[0].frames), ...rescued].sort((a, b) => a.t - b.t),
+        backfillSpans: [[t("2026-12-30 12:33:46"), t("2026-12-30 12:34:01")]],
+      },
+    ];
+    const input: BuildInput = {
+      detail: ROOM_DETAIL,
+      sns: [SN],
+      results: [{ kind: "traj", data: traj }, postureRes, alertRes],
+      warnings: [],
+    };
+    const res = build(input, logsWithRescued);
+    const tr1 = res.tracks.find((tr) => tr.uid === 1)!;
+    const tr2 = res.tracks.find((tr) => tr.uid === 2)!;
+    // Zero 2-second gap at 12:33:50..51 for both targets, AND 12:33:54..58 target 1 posture preserved
+    expect(postureAt(tr1, t("2026-12-30 12:33:50"))).toBe(2);
+    expect(postureAt(tr1, t("2026-12-30 12:33:51"))).toBe(5);
+    expect(postureAt(tr1, t("2026-12-30 12:33:55"))).toBe(5);
+    expect(postureAt(tr2, t("2026-12-30 12:33:50"))).toBe(4);
+    expect(postureAt(tr2, t("2026-12-30 12:33:51"))).toBe(4);
+    expect(tr1.points.some((p) => p.t === t("2026-12-30 12:33:50"))).toBe(true);
+    expect(tr1.points.some((p) => p.t === t("2026-12-30 12:33:51"))).toBe(true);
+  });
 
   it("preserves platform postures across a frame gap even without posBackfill", () => {
     const { traj, logs, postureRes, alertRes } = makeScenario();

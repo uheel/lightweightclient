@@ -32,6 +32,7 @@ import {
   loadReplayData,
   type Mark,
   type ReplayData,
+  type ReplayLoad,
   type ReplayPending,
   type RoomDetail,
   type SleepStatus,
@@ -116,10 +117,25 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
   const [selectedStates, setSelectedStates] = useState<ReadonlySet<StateKey>>(EMPTY_STATES);
   /** 只认最后一次查询的结果（补全数据后到，期间可能又查了别的时间段） */
   const queryId = useRef(0);
-  // 关掉回溯后，后台还在拉的多人帧也停下
+  const activeLoad = useRef<{ id: number; load: ReplayLoad } | null>(null);
+  const unsubRef = useRef<(() => void) | null>(null);
+  const viewRangeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleViewBackfill = useCallback((v0: number, v1: number) => {
+    if (viewRangeTimer.current) clearTimeout(viewRangeTimer.current);
+    viewRangeTimer.current = setTimeout(() => {
+      viewRangeTimer.current = null;
+      const cur = activeLoad.current;
+      if (cur && cur.id === queryId.current) cur.load.requestRange(v0, v1);
+    }, 350);
+  }, []);
+  // 关掉回溯后，后台还在拉的多人帧与按需补查也停下
   useEffect(
     () => () => {
       queryId.current++;
+      unsubRef.current?.();
+      unsubRef.current = null;
+      activeLoad.current = null;
+      if (viewRangeTimer.current) clearTimeout(viewRangeTimer.current);
     },
     [],
   );
@@ -131,7 +147,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
     const e = new ReplayEngine(
       { stage: stage.current!, roomFloor: roomFloor.current!, decor: decor.current!, roomBase: roomBase.current!, roomDyn: roomDyn.current!, tlWrap: tlWrap.current!, tlBase: tlBase.current!, tlOver: tlOver.current!, tip: tip.current! },
       () => optsRef.current,
-      { onTime: clock.set, onPlaying: setPlaying, onView: setSpan },
+      { onTime: clock.set, onPlaying: setPlaying, onView: setSpan, onViewRange: scheduleViewBackfill },
       [platformStartOfDay(), platformNow()],
       dark && palette ? palette : !!dark,
     );
@@ -162,6 +178,13 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
     if (!list.length) return setMsg({ text: "请至少选择一台设备", err: true });
     engine.current?.pause();
     const id = ++queryId.current;
+    unsubRef.current?.();
+    unsubRef.current = null;
+    activeLoad.current = null;
+    if (viewRangeTimer.current) {
+      clearTimeout(viewRangeTimer.current);
+      viewRangeTimer.current = null;
+    }
     setLoading(true);
     setBackfilling(false);
     setMsg({ text: "加载中…" });
@@ -173,6 +196,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
       // 同一份查询被复用时（开发模式下自动查今天跑两遍）只有最后一次接着往下走
       if (id !== queryId.current) return;
       const res = load.data;
+      activeLoad.current = { id, load };
       setData(res);
       setQ([start, end]);
       engine.current?.setData(res, start, end);
@@ -185,7 +209,7 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
       let latest = res;
       let hadVisualData = hasVisualData(res);
       const pt2 = perfTimer("轨迹回放补全");
-      await load.subscribe((stage) => {
+      unsubRef.current = load.subscribe((stage) => {
         if (id !== queryId.current) return;
         setBackfilling(!!stage.pending.backfill);
         if (stage.data !== latest) {
@@ -201,12 +225,11 @@ function ReplayView({ roomId, sn, dark, palette, fill }: { roomId?: string; /** 
         }
         setMsg({ text: summary(latest, pendingLabel(stage.pending)), err: latest.warnings.length > 0 });
       });
+      await load.done;
       if (id !== queryId.current) return;
-      setBackfilling(false);
       pt2.lap("done");
       pt2.info("tracks", latest.tracks.length);
       pt2.endAfterPaint();
-      setMsg({ text: summary(latest), err: latest.warnings.length > 0 });
     } catch (e) {
       if (id === queryId.current) {
         setBackfilling(false);

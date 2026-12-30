@@ -58,6 +58,8 @@ export interface ReplayCallbacks {
   onTime: (t: number) => void;
   onPlaying: (playing: boolean) => void;
   onView: (spanText: string) => void;
+  /** 时间轴可见窗口 [v0, v1] 变化时回调，供按需补全当前视图内的断档数据 */
+  onViewRange?: (v0: number, v1: number) => void;
 }
 
 /** 时间线状态筛选键：p:<姿态码> 或 s:<睡眠状态码> */
@@ -700,6 +702,7 @@ export class ReplayEngine {
     this.drawTimelineOverlay(this.hover?.x);
     if (this.hover) this.showTip(this.hover.x, this.hover.y);
     else this.els.tip.style.display = "none";
+    this.cb.onViewRange?.(this.v0, this.v1);
   }
 
   zoomTimeline(factor: number, anchorT?: number) {

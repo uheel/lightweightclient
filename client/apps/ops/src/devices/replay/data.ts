@@ -842,11 +842,20 @@ const POS_BACKFILL_MAX_BURST_SPAN_MS = 5 * 60_000;
 const POS_BACKFILL_SHORT_EMPTY_MS = 10 * 60_000;
 const POS_BACKFILL_MERGE_MS = 5000;
 const POS_BACKFILL_MAX_WINDOWS_PER_SN = 8;
+const POS_BACKFILL_AUTO_WINDOWS_PER_SN = 4;
 const POS_BACKFILL_MAX_TOTAL_MS_PER_SN = 10 * 60_000;
-const POS_BACKFILL_PAGE_SIZE = 500;
-const POS_BACKFILL_MAX_ROWS = 2000;
+const POS_BACKFILL_PAGE_SIZE = 100;
+const POS_BACKFILL_MAX_ROWS = 500;
+const POS_BACKFILL_VIEWPORT_SPAN_MS = 5 * 60_000;
+const POS_BACKFILL_VIEWPORT_BATCH_LIMIT = 3;
 
-function mergeBackfillWindows(raw: BackfillWindow[], start: number, end: number): BackfillWindow[] {
+function mergeBackfillWindows(
+  raw: BackfillWindow[],
+  start: number,
+  end: number,
+  maxPerSn = POS_BACKFILL_MAX_WINDOWS_PER_SN,
+  maxTotalMs = POS_BACKFILL_MAX_TOTAL_MS_PER_SN,
+): BackfillWindow[] {
   const bySn = new Map<string, { s: number; e: number; priority: number }[]>();
   for (const w of raw) {
     const s = Math.max(start, Math.floor(w.s));
@@ -869,14 +878,14 @@ function mergeBackfillWindows(raw: BackfillWindow[], start: number, end: number)
         merged.push({ ...item });
       }
     }
-    // 优先保留告警与断网批量补传窗口，避免低优先级小缺口挤占配额
-    const prioritized = [...merged].sort((a, b) => a.priority - b.priority || a.s - b.s);
+    // 优先保留高优先级且时间更近的告警/补传窗口（同优先级优先近期）
+    const prioritized = [...merged].sort((a, b) => a.priority - b.priority || b.s - a.s);
     const picked: BackfillWindow[] = [];
     let totalMs = 0;
     for (const item of prioritized) {
-      if (picked.length >= POS_BACKFILL_MAX_WINDOWS_PER_SN) break;
+      if (picked.length >= maxPerSn) break;
       const dur = item.e - item.s;
-      if (totalMs + dur > POS_BACKFILL_MAX_TOTAL_MS_PER_SN) continue;
+      if (totalMs + dur > maxTotalMs) continue;
       totalMs += dur;
       picked.push({ sn, s: item.s, e: item.e, priority: item.priority });
     }
@@ -898,6 +907,7 @@ export function detectPosBackfillWindows(
   typeOf: Record<string, number | undefined>,
   postureSegsBySn: Map<string, { s: number; e: number; alarm: boolean }[]>,
   alertsBySn: Map<string, number[]>,
+  opts?: { maxPerSn?: number; maxTotalMs?: number },
 ): BackfillWindow[] {
   const candidates: BackfillWindow[] = [];
   const snSet = new Set(sns);
@@ -970,14 +980,23 @@ export function detectPosBackfillWindows(
 
   for (const sn of sns) {
     const allSnTs = mergedTsBySn.get(sn) ?? [];
-    // 信号 2：平台告警落在轨迹缺口内
+    // 信号 2：平台告警落在轨迹缺口内或紧邻延迟孤立点前后存在大缺口
     for (const at of alertsBySn.get(sn) ?? []) {
       const idx = lowerBound(allSnTs, at);
       const prevT = idx > 0 ? allSnTs[idx - 1] : undefined;
       const nextT = idx < allSnTs.length ? allSnTs[idx] : undefined;
-      const gapA = prevT ?? start;
-      const gapB = nextT ?? end;
-      if ((prevT == null || at - prevT > 2000) && (nextT == null || nextT - at > 2000) && gapB - gapA > POS_BACKFILL_GAP_MS) {
+      const prevGap = prevT != null ? at - prevT : Infinity;
+      const nextGap = nextT != null ? nextT - at : Infinity;
+      let gapA = prevT ?? start;
+      let gapB = nextT ?? end;
+      // 若告警前刚巧落了一个单秒延迟点（如 12:33:53.961 对 12:33:54 告警），继续向前回溯到正常密集点
+      if (prevT != null && idx >= 2 && prevT - allSnTs[idx - 2] > POS_BACKFILL_GAP_MS) {
+        gapA = allSnTs[idx - 2];
+      }
+      if (nextT != null && idx + 1 < allSnTs.length && allSnTs[idx + 1] - nextT > POS_BACKFILL_GAP_MS) {
+        gapB = allSnTs[idx + 1];
+      }
+      if ((prevGap > 2000 || nextGap > 2000) && gapB - gapA > POS_BACKFILL_GAP_MS) {
         candidates.push({
           sn,
           s: Math.max(gapA - 2000, at - 30_000),
@@ -1022,7 +1041,7 @@ export function detectPosBackfillWindows(
     }
   }
 
-  return mergeBackfillWindows(candidates, start, end);
+  return mergeBackfillWindows(candidates, start, end, opts?.maxPerSn, opts?.maxTotalMs);
 }
 
 const posBackfillKey = (w: Pick<BackfillWindow, "sn" | "s" | "e">) =>
@@ -1054,11 +1073,11 @@ function takeCachedBackfill(windows: BackfillWindow[]): {
 async function loadHumanPositionBackfill(
   windows: BackfillWindow[],
   stale: () => boolean,
+  reqPriority: "normal" | "low" = "low",
 ): Promise<Extract<Res, { kind: "posBackfill" }>[]> {
   if (!windows.length) return [];
   const rowsBySn = new Map<string, RawHumanPosRow[]>();
-  // 按优先级与时间顺序后台低优先级补查，不抢占首屏及页面正常交互槽位
-  const ordered = [...windows].sort((a, b) => (a.priority ?? 2) - (b.priority ?? 2) || a.s - b.s);
+  const ordered = [...windows].sort((a, b) => (a.priority ?? 2) - (b.priority ?? 2) || b.s - a.s);
   const jobs = ordered.map((w) => async () => {
     const { sn, s, e } = w;
     const key = posBackfillKey(w);
@@ -1069,7 +1088,7 @@ async function loadHumanPositionBackfill(
         const res = await api.getAll<RawHumanPosRow>("/api/device/human-position/pages", {
           pageSize: POS_BACKFILL_PAGE_SIZE,
           max: POS_BACKFILL_MAX_ROWS,
-          priority: "low",
+          priority: reqPriority,
           filter: { sn, deviceTime: `${fmt(s)},${fmt(e)}` },
         });
         rows = res.data ?? [];
@@ -1165,7 +1184,7 @@ function collectUncoveredFrameBackfillWindows(
       if (!alreadyCovered) raw.push({ sn: r.sn, s: cs, e: ce, priority: 0 });
     }
   }
-  return mergeBackfillWindows(raw, start, end);
+  return mergeBackfillWindows(raw, start, end, Infinity, Infinity);
 }
 
 export interface ReplayPending {
@@ -1188,8 +1207,12 @@ export interface ReplayLoad {
   data: ReplayData;
   /** 仍在后台进行的补全任务（供界面提示） */
   pending: ReplayPending;
-  /** 订阅后台分阶段补全（睡眠状态 / 多人原始帧 / 断档设备时间补全），先到先刷新，全部完成后 resolve */
-  subscribe: (onStage: (stage: ReplayStage) => void) => Promise<void>;
+  /** 订阅后台分阶段补全及视口按需补查结果；返回取消订阅函数 */
+  subscribe: (onStage: (stage: ReplayStage) => void) => () => void;
+  /** 首轮后台补全（睡眠 / 多人帧 / 自动断档补查）完成后 resolve */
+  done: Promise<void>;
+  /** 按当前时间轴可见范围 [v0, v1] 按需补查尚未拉取的断档（含缩放后的可见缺口） */
+  requestRange: (v0: number, v1: number) => void;
 }
 
 /** 正在加载的查询；stale 换成最后一个调用方的，多人帧要不要接着拉看它 */
@@ -1343,9 +1366,19 @@ async function loadReplayDataOnce(
       }
     }
   }
-  const initialBackfillWindows = detectPosBackfillWindows(trajByChunk, sns, start, end, typeOf, postureSegsBySn, alertsBySn);
+  // 保留全量候选补查窗口池供视口按需补查；首轮后台只自动拉取最高优先级且最近的少量窗口
+  const allBackfillPool = detectPosBackfillWindows(trajByChunk, sns, start, end, typeOf, postureSegsBySn, alertsBySn, {
+    maxPerSn: Infinity,
+    maxTotalMs: Infinity,
+  });
+  const autoBackfillWindows = mergeBackfillWindows(allBackfillPool, start, end, POS_BACKFILL_AUTO_WINDOWS_PER_SN, POS_BACKFILL_MAX_TOTAL_MS_PER_SN);
   // 已命中的历史补查缓存直接用于首屏；未命中的窗口放到后台异步补全，不阻塞首屏渲染
-  const { cached: cachedInitialBackfill, missing: uncachedInitialBackfill } = takeCachedBackfill(initialBackfillWindows);
+  const { cached: cachedInitialBackfill } = takeCachedBackfill(allBackfillPool);
+  const { missing: uncachedAutoBackfill } = takeCachedBackfill(autoBackfillWindows);
+  const requestedSpans: BackfillWindow[] = [...allBackfillPool.filter((w) => posBackfillCache.has(posBackfillKey(w))), ...uncachedAutoBackfill];
+  const isCoveredByRequested = (w: Pick<BackfillWindow, "sn" | "s" | "e">) =>
+    requestedSpans.some((r) => r.sn === w.sn && r.s <= w.s + 1000 && r.e >= w.e - 1000);
+
   const results = [...baseCombined, ...cachedInitialBackfill];
   pt?.lap("fetch");
   pt?.info("requests", tasks.length + trajChunks.length * sns.length);
@@ -1364,12 +1397,16 @@ async function loadReplayDataOnce(
   const pendingState: ReplayPending = {
     sleep: !sleepDone,
     frames: hasMultiFrames,
-    backfill: uncachedInitialBackfill.length > 0,
+    backfill: uncachedAutoBackfill.length > 0,
   };
   const initialPending: ReplayPending = { ...pendingState };
 
   const listeners = new Set<(stage: ReplayStage) => void>();
   let latestStage: ReplayStage | null = null;
+  let activeBackfillJobs = uncachedAutoBackfill.length > 0 ? 1 : 0;
+  const syncBackfillPending = () => {
+    pendingState.backfill = activeBackfillJobs > 0;
+  };
   const emit = (rebuild: boolean) => {
     if (stale()) return;
     if (rebuild) {
@@ -1380,12 +1417,77 @@ async function loadReplayDataOnce(
     for (const fn of listeners) fn(latestStage);
   };
 
-  // 三个后台通道独立推进、先到先刷：睡眠状态、多人原始帧（可能额外发现截断报文补查区间）、断档原始位置补查
-  let initialBackfillPending = uncachedInitialBackfill.length > 0;
-  let extraBackfillPending = false;
-  const syncBackfillPending = () => {
-    pendingState.backfill = initialBackfillPending || extraBackfillPending;
+  let lastView: [number, number] | null = null;
+  const runBackfillBatch = (windows: BackfillWindow[], reqPriority: "normal" | "low") => {
+    if (!windows.length || stale()) return Promise.resolve();
+    const { cached, missing } = takeCachedBackfill(windows);
+    for (const w of windows) requestedSpans.push(w);
+    if (cached.length) {
+      curBackfill.push(...cached);
+      emit(true);
+    }
+    if (!missing.length) return Promise.resolve();
+    activeBackfillJobs++;
+    syncBackfillPending();
+    emit(false);
+    return loadHumanPositionBackfill(missing, stale, reqPriority)
+      .catch(() => [] as Extract<Res, { kind: "posBackfill" }>[])
+      .then((rows) => {
+        activeBackfillJobs = Math.max(0, activeBackfillJobs - 1);
+        syncBackfillPending();
+        if (stale()) return;
+        const changed = rows.length > 0;
+        if (changed) curBackfill.push(...rows);
+        emit(changed);
+      });
   };
+
+  const requestRange = (v0: number, v1: number) => {
+    lastView = [v0, v1];
+    if (stale()) return;
+    const pad = 5000;
+    const fromPool = allBackfillPool.filter((w) => w.e >= v0 - pad && w.s <= v1 + pad && !isCoveredByRequested(w));
+    const viewGaps: BackfillWindow[] = [];
+    // 当用户缩放至 ≤ 5 分钟视图查看细节时，直接检查当前可见轨迹缺口并按需补查
+    if (v1 - v0 <= POS_BACKFILL_VIEWPORT_SPAN_MS) {
+      const lo = Math.max(start, v0 - pad);
+      const hi = Math.min(end, v1 + pad);
+      for (const sn of sns) {
+        const ts: number[] = [];
+        for (const tr of curData.tracks) {
+          if (tr.sn !== sn) continue;
+          for (const p of tr.points) if (p.t >= lo && p.t <= hi) ts.push(p.t);
+        }
+        ts.sort((a, b) => a - b);
+        const collapsed: number[] = [];
+        for (const t of ts) if (!collapsed.length || t - collapsed[collapsed.length - 1] > BURST_MS) collapsed.push(t);
+        const gaps: [number, number][] = [];
+        if (collapsed.length) {
+          if (collapsed[0] - Math.max(start, v0) > POS_BACKFILL_GAP_MS) gaps.push([Math.max(start, v0), collapsed[0]]);
+          for (let i = 1; i < collapsed.length; i++) {
+            if (collapsed[i] - collapsed[i - 1] > POS_BACKFILL_GAP_MS) gaps.push([collapsed[i - 1], collapsed[i]]);
+          }
+          if (Math.min(end, v1) - collapsed[collapsed.length - 1] > POS_BACKFILL_GAP_MS) {
+            gaps.push([collapsed[collapsed.length - 1], Math.min(end, v1)]);
+          }
+        } else if (v1 - v0 <= POS_BACKFILL_MAX_GAP_MS) {
+          gaps.push([Math.max(start, v0), Math.min(end, v1)]);
+        }
+        for (const [ga, gb] of gaps) {
+          if (gb - ga > POS_BACKFILL_MAX_GAP_MS) continue;
+          const cand: BackfillWindow = { sn, s: Math.max(start, ga - 2000), e: Math.min(end, gb + 2000), priority: 0 };
+          if (!isCoveredByRequested(cand)) viewGaps.push(cand);
+        }
+      }
+    }
+    const merged = mergeBackfillWindows([...fromPool, ...viewGaps], start, end, Infinity, Infinity).filter((w) => !isCoveredByRequested(w));
+    if (!merged.length) return;
+    const center = (v0 + v1) / 2;
+    merged.sort((a, b) => (a.priority ?? 2) - (b.priority ?? 2) || Math.abs((a.s + a.e) / 2 - center) - Math.abs((b.s + b.e) / 2 - center));
+    void runBackfillBatch(merged.slice(0, POS_BACKFILL_VIEWPORT_BATCH_LIMIT), "normal");
+  };
+
+  // 三个后台通道独立推进、先到先刷：睡眠状态、多人原始帧（并把截断报文补查区间加入候选池）、首批断档补查
   const bgJobs: Promise<void>[] = [];
   if (!sleepDone) {
     bgJobs.push(
@@ -1397,13 +1499,14 @@ async function loadReplayDataOnce(
       }),
     );
   }
-  if (uncachedInitialBackfill.length) {
+  if (uncachedAutoBackfill.length) {
     bgJobs.push(
-      loadHumanPositionBackfill(uncachedInitialBackfill, stale)
+      loadHumanPositionBackfill(uncachedAutoBackfill, stale, "low")
         .catch(() => [] as Extract<Res, { kind: "posBackfill" }>[])
         .then((rows) => {
-          initialBackfillPending = false;
+          activeBackfillJobs = Math.max(0, activeBackfillJobs - 1);
           syncBackfillPending();
+          if (stale()) return;
           const changed = rows.length > 0;
           if (changed) curBackfill.push(...rows);
           emit(changed);
@@ -1415,21 +1518,17 @@ async function loadReplayDataOnce(
       framesP.then(async (logs) => {
         pendingState.frames = false;
         if (stale()) return;
-        const extraWins = collectUncoveredFrameBackfillWindows(logs, initialBackfillWindows, start, end);
-        const { cached: cachedExtra, missing: missingExtra } = takeCachedBackfill(extraWins);
+        const extraWins = collectUncoveredFrameBackfillWindows(logs, requestedSpans, start, end);
+        for (const w of extraWins) allBackfillPool.push(w);
+        const { cached: cachedExtra } = takeCachedBackfill(extraWins);
         if (cachedExtra.length) curBackfill.push(...cachedExtra);
         if (logs.length) curLogs = logs;
-        if (missingExtra.length) extraBackfillPending = true;
-        syncBackfillPending();
         emit(logs.length > 0 || cachedExtra.length > 0);
-
-        if (missingExtra.length) {
-          const extraRows = await loadHumanPositionBackfill(missingExtra, stale).catch(() => [] as Extract<Res, { kind: "posBackfill" }>[]);
-          extraBackfillPending = false;
-          syncBackfillPending();
-          if (stale()) return;
-          if (extraRows.length) curBackfill.push(...extraRows);
-          emit(extraRows.length > 0);
+        if (lastView) {
+          requestRange(lastView[0], lastView[1]);
+        } else if (extraWins.length) {
+          const autoExtra = mergeBackfillWindows(extraWins, start, end, 2, POS_BACKFILL_MAX_TOTAL_MS_PER_SN).filter((w) => !isCoveredByRequested(w));
+          await runBackfillBatch(autoExtra, "low");
         }
       }),
     );
@@ -1437,10 +1536,10 @@ async function loadReplayDataOnce(
 
   const doneP = Promise.all(bgJobs).then(() => {
     if (stale()) return;
-    if (pendingState.sleep || pendingState.frames || pendingState.backfill) {
+    if (pendingState.sleep || pendingState.frames || (!activeBackfillJobs && pendingState.backfill)) {
       pendingState.sleep = false;
       pendingState.frames = false;
-      pendingState.backfill = false;
+      syncBackfillPending();
       emit(false);
     }
   });
@@ -1448,12 +1547,12 @@ async function loadReplayDataOnce(
   const subscribe = (onStage: (stage: ReplayStage) => void) => {
     if (latestStage) onStage(latestStage);
     listeners.add(onStage);
-    return doneP.finally(() => {
+    return () => {
       listeners.delete(onStage);
-    });
+    };
   };
 
-  return { data: curData, pending: initialPending, subscribe };
+  return { data: curData, pending: initialPending, subscribe, done: doneP, requestRange };
 }
 
 export interface BuildInput {
@@ -1739,24 +1838,35 @@ export function build(
       const sorted = tracksOfSn.map((tr) => ({ tr, pts: [...tr.points].sort((p, q) => p.t - q.t) }));
       const qc = qcBySn[r.sn];
       const owner = (f: Frame) => {
-        let best: { tr: (typeof sorted)[number]["tr"]; d: number } | undefined;
         const [fx, fy] = qc ? radarToRoom(qc, f.x, f.y) : [f.x, f.y];
+        let best: { tr: (typeof sorted)[number]["tr"]; d: number } | undefined;
         for (const { tr, pts } of sorted) {
           for (let i = lowerBound(pts, f.t - FRAME_MATCH_MS, (p) => p.t); i < pts.length && pts[i].t <= f.t + FRAME_MATCH_FWD_MS; i++) {
             const d = Math.hypot(pts[i].x - fx, pts[i].y - fy);
             if (!best || d < best.d) best = { tr, d };
           }
         }
-        return best?.tr;
+        if (best) return { tr: best.tr, fx, fy, near: true };
+        // 轨迹点因断网延迟出现短缺口时，回退到 ±LINK_MS 内最近邻目标（距离 ≤ 120 cm）
+        for (const { tr, pts } of sorted) {
+          for (let i = lowerBound(pts, f.t - LINK_MS, (p) => p.t); i < pts.length && pts[i].t <= f.t + LINK_MS; i++) {
+            const d = Math.hypot(pts[i].x - fx, pts[i].y - fy);
+            if (d <= 120 && (!best || d < best.d)) best = { tr, d };
+          }
+        }
+        return best ? { tr: best.tr, fx, fy, near: false } : undefined;
       };
       const matched: { f: Frame; tr: (typeof sorted)[number]["tr"] }[] = [];
       for (const f of frames) {
-        const tr = owner(f);
-        if (tr) matched.push({ f, tr });
+        const m = owner(f);
+        if (!m) continue;
+        matched.push({ f, tr: m.tr });
+        // 仅当轨迹点在该时刻前后缺失且具备雷达安装配置时，直接用原始帧坐标补齐该秒轨迹点
+        if (!m.near && qc) m.tr.points.push({ t: f.t, x: m.fx, y: m.fy });
       }
       if (!matched.length) continue;
-      // 仅在帧实际连续覆盖的区间内替换平台姿态和事件，帧缺失（如日志 2048 字符截断）的缺口不清空平台记录
-      const spans = coveredSpans(matched.map((m) => m.f.t), FRAME_GAP_MS);
+      // 仅在帧逐秒连续覆盖的区间内（间隔 ≤ 1.5s）替换平台姿态与事件，缺秒不清空平台原有记录
+      const spans = coveredSpans(matched.map((m) => m.f.t), 1500);
       for (let i = events.length - 1; i >= 0; i--) {
         if (events[i].sn === r.sn && spans.some(([a, b]) => events[i].t >= a && events[i].t <= b)) events.splice(i, 1);
       }
