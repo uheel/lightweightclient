@@ -1,6 +1,6 @@
 [package]
 name = "radar-ops"
-version = "0.4.2"
+version = "0.5.0"
 description = "雷达平台运维端"
 authors = ["lihu"]
 edition = "2024"
