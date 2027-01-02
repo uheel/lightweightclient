@@ -347,6 +347,66 @@ export function assetUrl(src: string) {
   return apiBase(server) + (src.startsWith("/") ? src : "/" + src);
 }
 
+/**
+ * 以二进制字节读取静态资源（如 /sapi/oss/<fileId> 图片）：
+ * - Tauri 桌面端复用 Rust api_request 绕过 WebView CORS，支持 PDF 截屏内联与原图下载；
+ * - 浏览器环境通过同源代理直接 fetch。
+ */
+export async function fetchAssetBytes(
+  src: string,
+  opts?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<Uint8Array> {
+  const url = assetUrl(src);
+  if (isTauri) {
+    return schedule("normal", opts?.signal, async (innerSignal) => {
+      if (innerSignal.aborted) throw abortedError();
+      const requestId = nextRequestId();
+      const onAbort = () => cancelRust(requestId);
+      innerSignal.addEventListener("abort", onAbort, { once: true });
+      try {
+        const buf = await invoke<ArrayBuffer>("api_request", {
+          method: "GET",
+          url,
+          headers: {},
+          body: null,
+          timeoutMs: opts?.timeoutMs ?? 30_000,
+          requestId,
+        });
+        const bytes = new Uint8Array(buf);
+        const nl = bytes.indexOf(10);
+        if (nl < 0) throw new ApiError("资源响应格式异常");
+        const meta = JSON.parse(utf8.decode(bytes.subarray(0, nl))) as { status: number };
+        if (meta.status < 200 || meta.status >= 300) throw new ApiError(`HTTP ${meta.status}`, meta.status);
+        return bytes.slice(nl + 1);
+      } catch (e) {
+        if (innerSignal.aborted || String(e) === "ABORTED") throw abortedError();
+        throw e;
+      } finally {
+        innerSignal.removeEventListener("abort", onAbort);
+      }
+    });
+  }
+  const ac = opts?.timeoutMs || opts?.signal ? new AbortController() : undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = () => ac?.abort();
+  if (ac) {
+    if (opts?.signal?.aborted) throw abortedError();
+    opts?.signal?.addEventListener("abort", onAbort, { once: true });
+    if (opts?.timeoutMs) timer = setTimeout(() => ac.abort(), opts.timeoutMs);
+  }
+  try {
+    const res = await window.fetch(url, { signal: ac?.signal });
+    if (!res.ok) throw new ApiError(`HTTP ${res.status}`, res.status);
+    return new Uint8Array(await res.arrayBuffer());
+  } catch (e) {
+    if (opts?.signal?.aborted) throw abortedError();
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+    opts?.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 export interface PingResult {
   ok: boolean;
   latencyMs?: number;

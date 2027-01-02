@@ -16,21 +16,16 @@ import {
   type NativeFetchResult,
   type Session,
 } from "@radar/core/runtime";
-import { parseRadarQr, type ParsedRadarQr } from "@radar/setup/qr";
+import { parseBleTargetQr, parseRadarQr, type ParsedBleQr, type ParsedRadarQr } from "@radar/setup/qr";
 import { registerBleProvisioningAdapter } from "@radar/setup/provisioning";
 import { cacheDeviceBtInfo, loadInstallerPrefs } from "../storage/installerPrefs";
 import { createNativeFhkBleAdapter } from "./bleProvisioning";
+import { serializeFormDataForCapacitor } from "./formData";
+import { initPredictiveBack } from "./predictiveBack";
 
 const SESSION_KEY = "RC_MOBILE_SESSION";
 
 export const isNativeMobile = () => Capacitor.isNativePlatform();
-
-let backHandler: (() => boolean) | null = null;
-
-/** 注册 Android 物理返回键拦截器（返回 true 表示已消费，不退出应用） */
-export function setBackButtonHandler(fn: (() => boolean) | null) {
-  backHandler = fn;
-}
 
 /** 同步原生状态栏浅色/深色主题（浏览器环境静默忽略） */
 export function applyStatusBarTheme(dark: boolean) {
@@ -52,7 +47,15 @@ export async function initMobileBridge(): Promise<Session | null> {
       if (init.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const headers: Record<string, string> = { ...init.headers };
       let data: unknown = undefined;
-      if (typeof init.body === "string") {
+      let dataType: "formData" | undefined = undefined;
+      if (init.body instanceof FormData) {
+        data = await serializeFormDataForCapacitor(init.body);
+        dataType = "formData";
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === "content-type") delete headers[k];
+        }
+        headers["Content-Type"] = "multipart/form-data";
+      } else if (typeof init.body === "string") {
         // 如果声明了 JSON，优先传字符串或对象；CapacitorHttp 对字符串 body 透传最稳定
         const ct = headers["content-type"] ?? headers["Content-Type"] ?? "";
         if (ct.includes("application/json")) {
@@ -65,12 +68,13 @@ export async function initMobileBridge(): Promise<Session | null> {
           data = init.body;
         }
       }
-      const timeout = init.timeoutMs ?? 30_000;
+      const timeout = init.timeoutMs ?? (dataType === "formData" ? 60_000 : 30_000);
       const res = await CapacitorHttp.request({
         url,
         method: init.method,
         headers,
         data,
+        ...(dataType ? { dataType } : {}),
         connectTimeout: timeout,
         readTimeout: timeout,
         responseType: "text",
@@ -86,12 +90,6 @@ export async function initMobileBridge(): Promise<Session | null> {
       if (isActive) wakeRealtime();
     }).catch(() => {});
 
-    // Android 物理返回键
-    App.addListener("backButton", () => {
-      if (backHandler && backHandler()) return;
-      App.minimizeApp().catch(() => {});
-    }).catch(() => {});
-
     // 状态栏随主题同步（启动后由 applyAppTheme 立即刷新）
     applyStatusBarTheme(
       typeof window !== "undefined" &&
@@ -99,6 +97,9 @@ export async function initMobileBridge(): Promise<Session | null> {
         window.matchMedia("(prefers-color-scheme: dark)").matches,
     );
   }
+
+  // 初始化预见性返回调度器（Android 端绑定 PredictiveBackPlugin，浏览器端绑定 Esc）
+  initPredictiveBack();
 
   // 手机端启用持久化会话（Preferences 原生端走 SharedPreferences/UserDefaults，浏览器端自动回退 localStorage）
   return configureSessionStorage({
@@ -117,11 +118,13 @@ export async function initMobileBridge(): Promise<Session | null> {
   });
 }
 
-/** 扫描雷达机身二维码（原生端使用离线 ZXing 扫描库，不依赖 Google Play 服务，适配国内安卓机） */
-export async function nativeScanBarcode(): Promise<ParsedRadarQr | null> {
+/** 调用原生离线 ZXing 扫码并返回原始字符串（取消时返回 null） */
+async function nativeScanRawBarcode(
+  scanInstructions = "请将雷达机身二维码或条形码放入框内",
+): Promise<string | null> {
   const res = await CapacitorBarcodeScanner.scanBarcode({
     hint: CapacitorBarcodeScannerTypeHint.ALL,
-    scanInstructions: "请将雷达机身二维码或条形码放入框内",
+    scanInstructions,
     scanButton: false,
     scanText: "扫码",
     android: {
@@ -130,6 +133,12 @@ export async function nativeScanBarcode(): Promise<ParsedRadarQr | null> {
     },
   });
   const raw = res?.ScanResult?.trim();
+  return raw || null;
+}
+
+/** 扫描雷达机身二维码（原生端使用离线 ZXing 扫描库，不依赖 Google Play 服务，适配国内安卓机） */
+export async function nativeScanBarcode(): Promise<ParsedRadarQr | null> {
+  const raw = await nativeScanRawBarcode();
   if (!raw) return null;
   const parsed = parseRadarQr(raw);
   if (parsed) {
@@ -140,6 +149,21 @@ export async function nativeScanBarcode(): Promise<ParsedRadarQr | null> {
     });
   }
   return parsed;
+}
+
+/** 扫描雷达二维码以识别并连接蓝牙（支持完整机身码、纯 MAC、FHK_ 广播名及仅含蓝牙字段的码） */
+export async function nativeScanBleQr(): Promise<{ raw: string; parsed: ParsedBleQr | null } | null> {
+  const raw = await nativeScanRawBarcode("请扫描雷达机身二维码以连接蓝牙");
+  if (!raw) return null;
+  const parsed = parseBleTargetQr(raw);
+  if (parsed?.sn && (parsed.btName || parsed.btMac)) {
+    cacheDeviceBtInfo(parsed.sn, {
+      btName: parsed.btName,
+      btMac: parsed.btMac,
+      deviceType: parsed.inferredDeviceType,
+    });
+  }
+  return { raw, parsed };
 }
 
 /** 轻触反馈 */

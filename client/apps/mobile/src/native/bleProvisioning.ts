@@ -208,6 +208,7 @@ export function createNativeFhkBleAdapter(): ProvisioningAdapter {
     ): Promise<{ found: boolean; rssi?: number }> {
       if (!isNativeBleAvailable()) return { found: false };
       const targetMac = target.mac?.trim().toUpperCase();
+      const targetMacCompact = targetMac ? targetMac.replace(/:/g, "") : "";
       const targetName = target.name?.trim().toLowerCase();
       if (!targetMac && !targetName) return { found: false };
 
@@ -240,7 +241,10 @@ export function createNativeFhkBleAdapter(): ProvisioningAdapter {
             foundHandle = await FhkBle.addListener("bleDeviceFound", (dev) => {
               const mac = (dev.mac || dev.id || "").trim().toUpperCase();
               const name = (dev.name || "").trim().toLowerCase();
-              const matched = (!!targetMac && mac === targetMac) || (!!targetName && name === targetName);
+              const matched =
+                (!!targetMac && mac === targetMac) ||
+                (!!targetName && name === targetName) ||
+                (!!targetMacCompact && name.toUpperCase().includes(targetMacCompact));
               if (matched) {
                 finish({ found: true, rssi: dev.rssi });
               }

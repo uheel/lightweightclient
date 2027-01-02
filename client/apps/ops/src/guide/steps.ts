@@ -13,7 +13,7 @@ import { pool } from "../scenes/plan";
  * 安装、布置、场景、体检这几步要逐台取心跳、场景、逐间取布置，和诊断页同一套数据，用 rooms/check.ts 的规则判断。
  */
 
-export type NavKey = "devices" | "spaces" | "rooms" | "scenes" | "members" | "caregivers" | "alerts" | "processTypes" | "realtime" | "settings" | "menus" | "dataWall" | "wallSettings" | "gaitSensors" | "gaitUsers" | "gaitRecords";
+export type NavKey = "devices" | "spaces" | "delivery" | "rooms" | "scenes" | "members" | "caregivers" | "alerts" | "processTypes" | "realtime" | "settings" | "menus" | "dataWall" | "wallSettings" | "gaitSensors" | "gaitUsers" | "gaitRecords";
 export type StepKey = "spaces" | "radars" | "install" | "layout" | "scenes" | "members" | "diagnose";
 
 /** 跳过去后要打开、闪一下的那一项：设备详情里的位置（见 rooms/qinglan.ts 的 Spot），beds 是楼宇页房间面板的床位 */
@@ -24,7 +24,7 @@ export interface Target {
   nav: NavKey;
   id?: string;
   filter?: string;
-  action?: "add" | "diagnose";
+  action?: "add" | "diagnose" | "batch-relatives";
   /** add 时默认选中的设备类型 */
   addType?: number;
   /** add 完不切到新建的那一项（从详情里的选择框跳过来，加完还要回去选） */

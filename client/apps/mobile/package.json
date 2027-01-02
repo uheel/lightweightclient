@@ -1,9 +1,9 @@
 {
   "name": "@radar/mobile",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "雷达快配 — 现场安装运维手机 App (Capacitor)",
+  "description": "Radar Config — 现场安装运维与日常看护手机 App (Capacitor)",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",

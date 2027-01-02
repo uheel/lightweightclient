@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   monitorScheme: "ops:monitor-scheme",
   trustedLinkOrigins: "ops:trusted-link-origins",
   devListWidth: "ops:dev-list-width",
+  deliveryListWidth: "ops:delivery-list-width",
   devCat: "ops:dev-cat",
   angleWindow: "ops:angle-window",
   exprHistory: "ops:expr-history",

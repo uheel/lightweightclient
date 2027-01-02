@@ -1,1 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#111441"/><g fill="none" stroke="#556FF7" stroke-width="4" stroke-linecap="round"><path d="M20 44a17 17 0 0 1 0-24"/><path d="M44 20a17 17 0 0 1 0 24"/><path d="M13 51a27 27 0 0 1 0-38"/><path d="M51 13a27 27 0 0 1 0 38"/></g><circle cx="32" cy="32" r="6" fill="#fff"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <linearGradient id="radar-bg" x1="50" y1="0" x2="50" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111B25" />
+      <stop offset="50%" stop-color="#172532" />
+      <stop offset="100%" stop-color="#1E2E3E" />
+    </linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="22" fill="url(#radar-bg)" />
+  <path
+    d="M 64.164 26.428 A 27.5 27.5 0 1 0 73.572 35.836"
+    stroke="#F5F9FC"
+    stroke-width="5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 55.195 35.396 A 15.5 15.5 0 1 0 64.604 44.805"
+    stroke="#F5F9FC"
+    stroke-width="5"
+    stroke-linecap="round"
+  />
+  <circle cx="50" cy="50" r="5" fill="#54DCC8" />
+</svg>

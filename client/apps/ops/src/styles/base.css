@@ -30,6 +30,14 @@
 .grade.ok { background: var(--rc-online-bg); color: var(--rc-online-fg); }
 .grade.warn { background: var(--rc-warn-bg); color: var(--rc-warn-fg); }
 .grade.bad { background: var(--rc-alert-bg); color: var(--rc-alert-fg); }
+.dev-accept-tag {
+  font-size: 12px; padding: 1px 8px; border-radius: 4px; border: 0; cursor: pointer;
+  font-family: inherit; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+}
+.dev-accept-tag.ok { background: var(--rc-online-bg); color: var(--rc-online-fg); }
+.dev-accept-tag.warn { background: var(--rc-warn-bg); color: var(--rc-warn-fg); }
+.dev-accept-tag.err { background: var(--rc-alert-bg); color: var(--rc-alert-fg); }
+.dev-accept-tag:hover { filter: brightness(0.95); }
 
 /* 指标卡片与键值列表 */
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }

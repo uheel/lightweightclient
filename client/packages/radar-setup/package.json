@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "桌面运维端与手机「雷达快配」共用：雷达接口、坐标换算与校验、场景预设、一键配置引擎、二维码解析",
+  "description": "桌面端与移动端 Radar Config 共用：雷达接口、坐标换算与校验、场景预设、一键配置引擎、二维码解析",
   "exports": {
     ".": "./src/index.ts",
     "./qr": "./src/qr.ts",

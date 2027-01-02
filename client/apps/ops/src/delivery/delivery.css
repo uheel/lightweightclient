@@ -1,0 +1,208 @@
+/* 实施验收模块（pages/DeliveryPage.tsx 与 delivery/*） */
+.dlv-workbench { position: relative; }
+.dlv-workbench [hidden] { display: none; }
+
+/* 左侧项目列表 */
+.dlv-all-row {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer;
+  border-bottom: 1px solid var(--rc-border); background: var(--rc-canvas-bg);
+}
+.dlv-all-row:hover { background: var(--rc-hover-bg); }
+.dlv-all-row.on { background: var(--rc-selected-bg); }
+.dlv-all-row.on b { color: var(--rc-primary-text); }
+.dlv-all-ico {
+  width: 26px; height: 26px; border-radius: 6px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: #E6F4F1; color: #0F766E; font-size: 13px;
+}
+
+.dot.stage-survey { background: #3B4FD8; }
+.dot.stage-installing { background: #1E83A3; }
+.dot.stage-point_accepting { background: #D97706; }
+.dot.stage-accepted { background: #17794A; }
+
+.dlv-proj-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.dlv-proj-rate { font-size: 11px; font-weight: 600; color: var(--rc-text-secondary); font-variant-numeric: tabular-nums; }
+.dlv-proj-rate.done { color: #17794A; }
+.dlv-proj-bar { width: 44px; height: 4px; border-radius: 2px; background: var(--rc-border); overflow: hidden; }
+.dlv-proj-bar i { display: block; height: 100%; border-radius: 2px; background: #0F766E; }
+
+/* 右侧主体区 */
+.dlv-main { padding: 14px 20px 24px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.dlv-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.dlv-head-left { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.dlv-head-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dlv-head-title h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.dlv-head-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--rc-text-secondary); }
+.dlv-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dlv-sync-time { font-size: 12px; color: var(--rc-text-muted); font-variant-numeric: tabular-nums; }
+
+.dlv-kpi-sub { font-size: 11.5px; color: var(--rc-text-muted); margin-top: 2px; }
+.dlv-kpi-bar { margin-top: 6px; height: 5px; border-radius: 3px; background: var(--rc-muted-bg); overflow: hidden; }
+.dlv-kpi-bar i { display: block; height: 100%; border-radius: 3px; background: #0F766E; transition: width 0.2s; }
+
+.dlv-tabs .ant-tabs-nav { margin-bottom: 12px; }
+.dlv-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+
+/* 表格缩略图列 */
+.dlv-thumb-cell { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.dlv-thumb-img {
+  width: 34px; height: 26px; border-radius: 4px; object-fit: cover;
+  border: 1px solid var(--rc-border); background: var(--rc-canvas-bg); display: block;
+}
+.dlv-thumb-count { font-size: 12px; color: var(--rc-text-secondary); font-variant-numeric: tabular-nums; }
+
+/* 详情抽屉与照片/签名展示 */
+.dlv-drawer-body { display: flex; flex-direction: column; gap: 16px; }
+.dlv-drawer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; border-radius: 8px; background: var(--rc-canvas-bg); border: 1px solid var(--rc-border-subtle);
+}
+.dlv-drawer-head-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: var(--rc-text-secondary); }
+.dlv-section { display: flex; flex-direction: column; gap: 8px; }
+.dlv-section-title {
+  margin: 0; font-size: 13.5px; font-weight: 600; color: var(--rc-text);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+
+.dlv-photo-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 10px;
+}
+.dlv-photo-card {
+  border: 1px solid var(--rc-border); border-radius: 8px; overflow: hidden;
+  background: var(--rc-surface); display: flex; flex-direction: column;
+}
+.dlv-photo-box {
+  position: relative; width: 100%; aspect-ratio: 4 / 3; background: var(--rc-canvas-bg); overflow: hidden;
+}
+.dlv-photo-box .ant-image { width: 100%; height: 100%; display: block; }
+.dlv-photo-box .ant-image-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dlv-photo-cat {
+  position: absolute; top: 6px; left: 6px; z-index: 1; pointer-events: none;
+  padding: 1px 6px; border-radius: 4px; font-size: 11px; color: #fff; background: rgba(17, 20, 65, 0.72);
+}
+.dlv-photo-foot {
+  padding: 6px 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 11.5px; color: var(--rc-text-secondary);
+}
+.dlv-photo-cap {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.dlv-sig-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 680px) { .dlv-sig-grid { grid-template-columns: 1fr; } }
+.dlv-sig-card {
+  border: 1px solid var(--rc-border); border-radius: 8px; padding: 10px 12px;
+  background: var(--rc-surface); display: flex; flex-direction: column; gap: 8px;
+}
+.dlv-sig-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.dlv-sig-frame {
+  height: 116px; border: 1px solid #E3E6EF; border-radius: 6px; background: #fff;
+  display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 6px;
+}
+.dlv-sig-frame .ant-image { max-width: 100%; max-height: 100%; display: flex; align-items: center; justify-content: center; }
+.dlv-sig-frame .ant-image-img { max-width: 100%; max-height: 104px; object-fit: contain; display: block; }
+.dlv-sig-empty { color: var(--rc-text-muted); font-size: 12px; }
+
+/* 项目总验收内嵌展示卡 */
+.dlv-pa-wrap { display: flex; flex-direction: column; gap: 14px; max-width: 1120px; }
+.dlv-pa-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 14px 18px; border-radius: 8px; background: var(--rc-surface); border: 1px solid var(--rc-border);
+}
+.dlv-pa-banner-main { display: flex; flex-direction: column; gap: 4px; }
+.dlv-pa-banner-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dlv-pa-banner-title b { font-size: 15px; }
+
+/* A4 正式报告全屏覆盖层（宽度 794px 与 gait/pdf.ts 的 PAGE_W 一致） */
+.dlv-report-page {
+  position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; background: #E7EAF3;
+}
+.dlv-report-bar {
+  flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 16px; background: #fff; border-bottom: 1px solid #E8EAF2;
+}
+.dlv-report-scroll { flex: 1; overflow: auto; padding: 20px 16px 32px; }
+
+.dlv-paper {
+  width: 794px; margin: 0 auto; background: #fff; color: #1B1D2E;
+  box-shadow: 0 1px 2px rgba(17, 20, 65, 0.1), 0 8px 28px rgba(17, 20, 65, 0.08);
+  font-size: 12.5px; line-height: 1.55; font-variant-numeric: tabular-nums;
+}
+.dlv-paper-hero { padding: 24px 36px 18px; background: #111441; color: #fff; }
+.dlv-paper-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
+.dlv-paper-hero h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: 0.04em; color: #fff; }
+.dlv-paper-hero p { margin: 4px 0 0; font-size: 12.5px; color: #AEB4DC; }
+.dlv-paper-hero-meta { margin: 2px 0 0; display: grid; grid-template-columns: auto auto; gap: 2px 12px; font-size: 12px; }
+.dlv-paper-hero-meta dt { color: #AEB4DC; }
+.dlv-paper-hero-meta dd { margin: 0; text-align: right; color: #fff; }
+.dlv-paper-verdict {
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.18);
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+}
+.dlv-paper-badge {
+  display: inline-block; padding: 2px 10px; border-radius: 4px; font-size: 12.5px; font-weight: 600;
+}
+.dlv-paper-badge.ok { background: #17794A; color: #fff; }
+.dlv-paper-badge.warn { background: #D97706; color: #fff; }
+.dlv-paper-badge.err { background: #C93A3A; color: #fff; }
+
+.dlv-paper-sec { padding: 14px 36px 8px; }
+.dlv-paper-sec h2 {
+  margin: 0 0 8px; font-size: 14px; font-weight: 600; color: #111441;
+  padding-left: 8px; border-left: 3px solid #0F766E;
+}
+
+.dlv-paper-grid {
+  width: 100%; border-collapse: collapse; table-layout: fixed;
+}
+.dlv-paper-grid th, .dlv-paper-grid td {
+  border: 1px solid #DDE1EC; padding: 6px 10px; text-align: left; vertical-align: top; word-break: break-word;
+}
+.dlv-paper-grid th {
+  background: #F5F7FC; color: #5B6078; font-weight: 500; width: 17%;
+}
+.dlv-paper-grid td { width: 33%; color: #1B1D2E; }
+
+.dlv-paper-table {
+  width: 100%; border-collapse: collapse;
+}
+.dlv-paper-table th, .dlv-paper-table td {
+  border: 1px solid #DDE1EC; padding: 5px 8px; text-align: left; vertical-align: middle; font-size: 12px;
+}
+.dlv-paper-table th { background: #F5F7FC; color: #4A4F68; font-weight: 600; }
+.dlv-paper-pass { color: #17794A; font-weight: 600; }
+.dlv-paper-fail { color: #C93A3A; font-weight: 600; }
+
+.dlv-paper-photos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.dlv-paper-photo { border: 1px solid #DDE1EC; border-radius: 4px; overflow: hidden; background: #fff; }
+.dlv-paper-photo img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block; background: #F5F7FC; }
+.dlv-paper-photo-cap {
+  padding: 5px 8px; font-size: 11px; color: #5B6078; display: flex; justify-content: space-between; gap: 8px;
+}
+
+.dlv-paper-sigs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.dlv-paper-sig {
+  border: 1px solid #DDE1EC; border-radius: 4px; padding: 10px 12px; background: #fff;
+}
+.dlv-paper-sig-label { font-size: 12px; color: #5B6078; margin-bottom: 6px; display: flex; justify-content: space-between; }
+.dlv-paper-sig-box {
+  height: 92px; display: flex; align-items: center; justify-content: center;
+  border: 1px dashed #DDE1EC; border-radius: 4px; background: #fff;
+}
+.dlv-paper-sig-box img { max-width: 100%; max-height: 84px; object-fit: contain; display: block; }
+.dlv-paper-foot { padding: 12px 36px 20px; font-size: 11px; color: #7A8096; text-align: center; }
+
+/* 矢量打印样式（使用 body.dlv-printing 严格隔离，避免与步态报告互相干扰） */
+@media print {
+  body.dlv-printing * { visibility: hidden; }
+  body.dlv-printing .gr-paper { display: none !important; }
+  body.dlv-printing .dlv-paper,
+  body.dlv-printing .dlv-paper * { visibility: visible; }
+  body.dlv-printing .dlv-paper {
+    position: fixed; inset: 0; width: 100%; margin: 0; box-shadow: none;
+  }
+  body.dlv-printing [data-pdf-skip] { display: none !important; }
+}

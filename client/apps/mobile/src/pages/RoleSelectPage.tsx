@@ -1,4 +1,5 @@
-import { ArrowRight, CheckCircle2, HeartHandshake, Radio, Wrench } from "lucide-react";
+import { ArrowRight, CheckCircle2, HeartHandshake, Wrench } from "lucide-react";
+import { APP_NAME, BrandLogo } from "../components/BrandLogo";
 import type { AppRoleMode } from "../storage/installerPrefs";
 
 /** 首次打开 App 的双架构身份选择页：两张卡片本身就预览对应端的设计语言 */
@@ -8,9 +9,9 @@ export function RoleSelectPage({ onSelect }: { onSelect: (mode: AppRoleMode) => 
       <div className="m-role-header">
         <div className="m-role-brand">
           <div className="m-role-logo">
-            <Radio size={20} />
+            <BrandLogo size={34} />
           </div>
-          <span>雷达快配</span>
+          <span>{APP_NAME}</span>
         </div>
         <h2>请选择您的使用身份</h2>
         <p>界面会按使用习惯简化，随时可以切换</p>

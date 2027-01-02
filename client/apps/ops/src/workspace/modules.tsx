@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlertOutlined, ControlOutlined, DashboardOutlined, DeploymentUnitOutlined, FundProjectionScreenOutlined, HddOutlined, HomeOutlined, MedicineBoxOutlined, MenuOutlined, ProfileOutlined, RadarChartOutlined, SolutionOutlined, NotificationOutlined, SettingOutlined, TagsOutlined, TeamOutlined, UserOutlined } from "@ant-design/icons";
+import { AlertOutlined, AuditOutlined, ControlOutlined, DashboardOutlined, DeploymentUnitOutlined, FundProjectionScreenOutlined, HddOutlined, HomeOutlined, MedicineBoxOutlined, MenuOutlined, ProfileOutlined, RadarChartOutlined, SolutionOutlined, NotificationOutlined, SettingOutlined, TagsOutlined, TeamOutlined, UserOutlined } from "@ant-design/icons";
 import { RES, type Session } from "@radar/core";
 import type { NavKey } from "../guide/steps";
 import { matchPerm, type PermRule } from "./Perm";
@@ -24,6 +24,7 @@ export const MODULES: Record<ModuleKey, ModuleDef> = {
   processTypes: { key: "processTypes", label: "处理类型", icon: <TagsOutlined />, desc: "处理告警时可选的类型", tint: "#FDECEC", color: "#C93A3A" },
   devices: { key: "devices", label: "设备管理", icon: <HddOutlined />, desc: "添加、配置、安装校准", tint: "#EEF1FF", color: "#3B4FD8" },
   spaces: { key: "spaces", label: "楼宇管理", icon: <HomeOutlined />, desc: "楼栋、楼层、房间与床位", tint: "#E8F6EE", color: "#17794A" },
+  delivery: { key: "delivery", label: "实施验收", icon: <AuditOutlined />, desc: "现场勘察、点位验收与项目归档", tint: "#E6F4F1", color: "#0F766E" },
   scenes: { key: "scenes", label: "批量告警", icon: <DeploymentUnitOutlined />, desc: "按场景批量配置设备", tint: "#F3ECFD", color: "#7B4BD6" },
   members: { key: "members", label: "长者档案", icon: <TeamOutlined />, desc: "长者信息、入住与床位", tint: "#FFF4E0", color: "#9A5B00" },
   caregivers: { key: "caregivers", label: "护理班组", icon: <SolutionOutlined />, desc: "护理员、护理组与负责的设备", tint: "#FFF4E0", color: "#9A5B00" },
@@ -43,7 +44,7 @@ export type GroupKey = "duty" | "dashboard" | "gait" | "deploy" | "debug" | "ala
 /** 工作台的分组（类别）和顺序；key 用来存自定义名字，别改。保留旧 debug 键在类型里兼容历史配置 */
 export const GROUPS: { key: GroupKey; title: string; keys: ModuleKey[] }[] = [
   { key: "duty", title: "日常值守", keys: ["monitor"] },
-  { key: "deploy", title: "基础管理", keys: ["devices", "spaces", "members", "caregivers"] },
+  { key: "deploy", title: "基础管理", keys: ["devices", "spaces", "delivery", "members", "caregivers"] },
   { key: "alarm", title: "告警管理", keys: ["scenes", "alerts", "processTypes"] },
   { key: "gait", title: "步态分析", keys: ["gaitSensors", "gaitUsers", "gaitRecords"] },
   { key: "system", title: "排查与系统", keys: ["rooms", "realtime", "menus", "settings"] },
@@ -63,6 +64,7 @@ const MODULE_PERMISSION: Partial<Record<ModuleKey, PermRule>> = {
   processTypes: RES.alertProcessType,
   devices: RES.device,
   spaces: RES.spaces,
+  delivery: RES.rooms,
   rooms: RES.rooms,
   scenes: RES.scenes,
   members: RES.member,

@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { App, Button, Tabs, Tooltip } from "antd";
-import { DeleteOutlined, MenuFoldOutlined, MenuUnfoldOutlined, RocketOutlined } from "@ant-design/icons";
-import { deviceLink, formatPlatformAgo, formatPlatformDateTime, formatPlatformTime, isAbortError, platformNow, POSTURE, type LiveData } from "@radar/core";
+import { AuditOutlined, DeleteOutlined, MenuFoldOutlined, MenuUnfoldOutlined, RocketOutlined } from "@ant-design/icons";
+import { deviceLink, formatPlatformAgo, formatPlatformDateTime, formatPlatformTime, isAbortError, platformNow, POSTURE, session, type LiveData } from "@radar/core";
+import { DELIVERY_CONCLUSION_META, findLatestPointAcceptanceBySn } from "@radar/setup/api/delivery";
 import { getDeviceReport, getRoomInfo, INSTALL_DIR, INSTALL_TYPE, isSlim, supportsCall, WORKING_TYPE, type DeviceReport, type Radar, type RoomInfo } from "../api/device";
+import { formatDateTime } from "../delivery/labels";
+import { useDeliveryIndex } from "../delivery/store";
+import { useGuide } from "../guide/GuideContext";
+import { moduleAllowed } from "../workspace/modules";
 import CallTab from "./CallTab";
 import { lastSeen } from "../pages/DevicesPage";
 import { evaluate, GRADE_TEXT } from "./angle";
@@ -63,6 +68,13 @@ export default function DeviceDetail({
 }) {
   const { message } = App.useApp();
   const setup = useSetupWizard();
+  const guide = useGuide();
+  const canDelivery = moduleAllowed(session.get(), "delivery");
+  const delivery = useDeliveryIndex({ autoLoad: canDelivery });
+  const acceptance = useMemo(
+    () => (canDelivery ? findLatestPointAcceptanceBySn(delivery.index, d.sn) : undefined),
+    [canDelivery, delivery.index, d.sn],
+  );
   const { allowed: canEditArea } = usePerm(["BASIC_INFO_ROOM:update", "DEVICE_RADAR_MANAGE:update"]);
   const [room, setRoom] = useState<RoomInfo>();
   const [roomError, setRoomError] = useState<string>();
@@ -297,6 +309,42 @@ export default function DeviceDetail({
                 "—"
               )}
             </dd>
+            {canDelivery && (
+              <>
+                <dt>点位验收</dt>
+                <dd>
+                  {acceptance ? (
+                    <>
+                      <span className={`grade ${DELIVERY_CONCLUSION_META[acceptance.result].cls === "err" ? "bad" : DELIVERY_CONCLUSION_META[acceptance.result].cls}`}>
+                        {DELIVERY_CONCLUSION_META[acceptance.result].label}
+                      </span>{" "}
+                      <span className="mono">{acceptance.reportNo}</span>
+                      <span className="muted small"> · {formatDateTime(acceptance.acceptedAt)}</span>
+                      <Button
+                        type="link"
+                        size="small"
+                        style={{ height: "auto", padding: "0 6px" }}
+                        onClick={() => guide?.go({ nav: "delivery", filter: "point", id: acceptance.id })}
+                      >
+                        查看验收单
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="muted">暂无验收档案</span>
+                      <Button
+                        type="link"
+                        size="small"
+                        style={{ height: "auto", padding: "0 6px" }}
+                        onClick={() => guide?.go({ nav: "delivery" })}
+                      >
+                        实施验收
+                      </Button>
+                    </>
+                  )}
+                </dd>
+              </>
+            )}
           </dl>
         </div>
         <div className="ops-card" data-spot="angle">
@@ -363,6 +411,18 @@ export default function DeviceDetail({
           </Tooltip>
           <NameEdit d={d} onRenamed={onMoved} />
           <span className={`status-tag ${statusCls}`}>{statusText}</span>
+          {acceptance && (
+            <Tooltip title={`验收单 ${acceptance.reportNo} · 点击查看完整验收资料`}>
+              <button
+                type="button"
+                className={`dev-accept-tag ${DELIVERY_CONCLUSION_META[acceptance.result].cls}`}
+                onClick={() => guide?.go({ nav: "delivery", filter: "point", id: acceptance.id })}
+              >
+                <AuditOutlined />
+                {DELIVERY_CONCLUSION_META[acceptance.result].label}
+              </button>
+            </Tooltip>
+          )}
           {setup && !d.isDisabled && (
             <PermButton
               perm="DEVICE_RADAR_MANAGE:update"

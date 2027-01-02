@@ -80,10 +80,24 @@ public class FhkBlePlugin extends Plugin {
     private static final String DEFAULT_SERVICE_UUID = "0000ff00-0000-1000-8000-00805f9b34fb";
     private static final String DEFAULT_NOTIFY_UUID = "0000ff01-0000-1000-8000-00805f9b34fb";
     private static final String DEFAULT_WRITE_UUID = "0000ff02-0000-1000-8000-00805f9b34fb";
+    private static final long DISCOVERY_CACHE_TTL_MS = 60_000L;
+
+    private static final class CachedBleDevice {
+        final BluetoothDevice device;
+        final String name;
+        final long seenAtMs;
+
+        CachedBleDevice(BluetoothDevice device, String name, long seenAtMs) {
+            this.device = device;
+            this.name = name;
+            this.seenAtMs = seenAtMs;
+        }
+    }
 
     private final Object lock = new Object();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService probeExecutor = Executors.newSingleThreadExecutor();
+    private final Map<String, CachedBleDevice> discoveredDevices = new LinkedHashMap<>();
 
     private BluetoothGatt activeGatt;
     private BluetoothGattCharacteristic writeChar;
@@ -278,6 +292,7 @@ public class FhkBlePlugin extends Plugin {
                 }
 
                 String address = dev.getAddress();
+                recordDiscoveredDevice(dev, name);
                 JSObject payload = new JSObject();
                 payload.put("id", address);
                 payload.put("mac", address);
@@ -425,6 +440,18 @@ public class FhkBlePlugin extends Plugin {
             synchronized (lock) {
                 if (pendingConnectCall == null) return;
             }
+            CachedBleDevice cached = findCachedDevice(deviceId, pendingTargetName);
+            if (cached != null) {
+                connectToBluetoothDevice(cached.device);
+                return;
+            }
+            boolean canScan =
+                adapter.getBluetoothLeScanner() != null &&
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || isLocationEnabled());
+            if (canScan) {
+                scanAndConnectTarget(adapter, deviceId, pendingTargetName, timeoutMs);
+                return;
+            }
             if (deviceId != null && BluetoothAdapter.checkBluetoothAddress(deviceId)) {
                 try {
                     BluetoothDevice device = adapter.getRemoteDevice(deviceId);
@@ -434,49 +461,109 @@ public class FhkBlePlugin extends Plugin {
                     rejectPendingConnect("无法解析蓝牙地址 " + deviceId + ": " + e.getMessage());
                 }
             } else {
-                scanAndConnectByName(adapter, pendingTargetName, timeoutMs);
+                rejectPendingConnect("当前设备不支持 BLE 扫描或未开启定位服务");
             }
         }, 200);
     }
 
+    private void recordDiscoveredDevice(BluetoothDevice device, String name) {
+        if (device == null) return;
+        String addr = device.getAddress();
+        if (addr == null || addr.isEmpty()) return;
+        String key = addr.toUpperCase(Locale.US);
+        synchronized (lock) {
+            discoveredDevices.put(key, new CachedBleDevice(device, name, System.currentTimeMillis()));
+        }
+    }
+
+    private CachedBleDevice findCachedDevice(String targetMac, String targetName) {
+        long now = System.currentTimeMillis();
+        String macUpper = targetMac != null ? targetMac.trim().toUpperCase(Locale.US) : null;
+        String macCompact = macUpper != null ? macUpper.replace(":", "") : null;
+        String nameLower = targetName != null ? targetName.trim().toLowerCase(Locale.US) : null;
+        synchronized (lock) {
+            discoveredDevices.entrySet().removeIf(entry -> now - entry.getValue().seenAtMs > DISCOVERY_CACHE_TTL_MS);
+            if (macUpper != null) {
+                CachedBleDevice direct = discoveredDevices.get(macUpper);
+                if (direct != null) return direct;
+            }
+            for (CachedBleDevice entry : discoveredDevices.values()) {
+                if (entry.name == null) continue;
+                if (nameLower != null && !nameLower.isEmpty() && entry.name.toLowerCase(Locale.US).equals(nameLower)) {
+                    return entry;
+                }
+                if (macCompact != null && !macCompact.isEmpty() && entry.name.toUpperCase(Locale.US).contains(macCompact)) {
+                    return entry;
+                }
+            }
+        }
+        return null;
+    }
+
     @SuppressLint("MissingPermission")
-    private void scanAndConnectByName(BluetoothAdapter adapter, String targetName, int timeoutMs) {
+    private void scanAndConnectTarget(BluetoothAdapter adapter, String targetMac, String targetName, int timeoutMs) {
         BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) {
-            rejectPendingConnect("当前设备不支持 BLE 扫描");
+            fallbackConnectByMacOrReject(adapter, targetMac, targetName, "当前设备不支持 BLE 扫描");
             return;
         }
+        final String targetMacCompact =
+            targetMac != null ? targetMac.replace(":", "").toUpperCase(Locale.US) : null;
 
         ScanCallback cb = new ScanCallback() {
             @Override
             public void onScanResult(int callbackType, ScanResult result) {
                 if (result == null || result.getDevice() == null) return;
                 BluetoothDevice dev = result.getDevice();
+                String addr = dev.getAddress();
                 String name = dev.getName();
                 if ((name == null || name.isEmpty()) && result.getScanRecord() != null) {
                     name = result.getScanRecord().getDeviceName();
                 }
-                if (name != null && targetName != null && name.equalsIgnoreCase(targetName)) {
-                    stopTargetScanInternal();
-                    connectToBluetoothDevice(dev);
+                recordDiscoveredDevice(dev, name);
+                boolean matched =
+                    (targetMac != null && addr != null && addr.equalsIgnoreCase(targetMac)) ||
+                    (targetName != null && name != null && name.equalsIgnoreCase(targetName)) ||
+                    (targetMacCompact != null && name != null && name.toUpperCase(Locale.US).contains(targetMacCompact));
+                if (!matched) return;
+                synchronized (lock) {
+                    if (pendingConnectCall == null || targetScanCallback != this) return;
                 }
+                stopTargetScanInternal();
+                connectToBluetoothDevice(dev);
             }
 
             @Override
             public void onScanFailed(int errorCode) {
+                synchronized (lock) {
+                    if (pendingConnectCall == null || targetScanCallback != this) return;
+                }
                 stopTargetScanInternal();
-                rejectPendingConnect("扫描目标设备失败 (code=" + errorCode + ")");
+                fallbackConnectByMacOrReject(adapter, targetMac, targetName, "扫描目标设备失败 (code=" + errorCode + ")");
             }
         };
+
+        int scanTimeoutMs =
+            targetMac != null
+                ? Math.min(6000, Math.max(3000, timeoutMs - 5000))
+                : Math.max(3000, timeoutMs - 500);
 
         synchronized (lock) {
             if (pendingConnectCall == null) return;
             targetScanCallback = cb;
             targetScanTimeoutRunnable = () -> {
+                synchronized (lock) {
+                    if (pendingConnectCall == null) return;
+                }
                 stopTargetScanInternal();
-                rejectPendingConnect("未扫描到蓝牙设备 " + targetName + "，请确认设备蓝灯闪烁");
+                fallbackConnectByMacOrReject(
+                    adapter,
+                    targetMac,
+                    targetName,
+                    "未扫描到蓝牙设备 " + (targetName != null ? targetName : targetMac) + "，请确认设备蓝灯闪烁"
+                );
             };
-            mainHandler.postDelayed(targetScanTimeoutRunnable, Math.max(3000, timeoutMs - 500));
+            mainHandler.postDelayed(targetScanTimeoutRunnable, scanTimeoutMs);
         }
 
         try {
@@ -486,8 +573,28 @@ public class FhkBlePlugin extends Plugin {
             scanner.startScan(null, settings, cb);
         } catch (Exception e) {
             stopTargetScanInternal();
-            rejectPendingConnect("扫描目标设备出错: " + e.getMessage());
+            fallbackConnectByMacOrReject(adapter, targetMac, targetName, "扫描目标设备出错: " + e.getMessage());
         }
+    }
+
+    private void fallbackConnectByMacOrReject(
+        BluetoothAdapter adapter,
+        String targetMac,
+        String targetName,
+        String rejectMessage
+    ) {
+        if (targetMac != null && BluetoothAdapter.checkBluetoothAddress(targetMac)) {
+            try {
+                BluetoothDevice device = adapter.getRemoteDevice(targetMac);
+                connectToBluetoothDevice(device);
+                return;
+            } catch (Exception e) {
+                closeGattInternal(true);
+                rejectPendingConnect("无法解析蓝牙地址 " + targetMac + ": " + e.getMessage());
+                return;
+            }
+        }
+        rejectPendingConnect(rejectMessage);
     }
 
     @SuppressLint("MissingPermission")
@@ -1127,6 +1234,9 @@ public class FhkBlePlugin extends Plugin {
         stopNearbyScanInternal();
         stopTargetScanInternal();
         closeGattInternal(true);
+        synchronized (lock) {
+            discoveredDevices.clear();
+        }
         probeExecutor.shutdownNow();
         super.handleOnDestroy();
     }

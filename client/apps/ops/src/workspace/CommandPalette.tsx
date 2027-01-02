@@ -12,6 +12,7 @@ import {
   SearchOutlined,
   TeamOutlined,
   ThunderboltOutlined,
+  UsergroupAddOutlined,
 } from "@ant-design/icons";
 import type { Session } from "@radar/core";
 import { getMembers, type MemberRow } from "../api/member";
@@ -20,12 +21,14 @@ import { useSetupWizard } from "../setup/SetupContext";
 import { ItemIcon } from "./icons";
 import { MODULES, moduleAllowed, type ModuleKey } from "./modules";
 import { isLink, useNames, type ItemKey } from "./names";
+import { matchPerm } from "./Perm";
 
 /** 常用模块拼音 / 缩写别名，方便运维直接敲键盘直达 */
 const ALIASES: Partial<Record<ModuleKey, string>> = {
   monitor: "jk jiankong zhishou 监控 值守",
   devices: "sb shebei leida radar 设备 雷达",
   spaces: "ly louyu loudong fangjian chuangwei 楼宇 楼栋 房间 床位",
+  delivery: "ss ys kc jf da xm shishi yanshou kancha jiaofu dangan 实施 验收 勘察 交付 档案 项目",
   rooms: "fj zd zhenduan buzhi 房间 诊断 布置",
   scenes: "cj plgj changjing 场景 批量告警",
   members: "lz zhangzhe laoren ruzhu 长者 老人 入住",
@@ -181,6 +184,19 @@ export function CommandPalette({
               icon: <AlertOutlined />,
               keys: "gj weichuli pending 待处理 告警",
               run: () => guide?.go({ nav: "alerts", filter: "pending" }),
+            },
+          ]
+        : []),
+      ...(moduleAllowed(s, "members") && matchPerm(s, "BASIC_INFO_MEMBER:update")
+        ? [
+            {
+              id: "act:batch-relatives",
+              group: "快捷指令" as const,
+              title: "批量管理亲友（添加 / 删除）",
+              sub: "按机构或床位范围批量添加、解除长者亲友关系",
+              icon: <UsergroupAddOutlined />,
+              keys: "qy qinyou piliang 亲友 批量 添加 删除 解除 绑定",
+              run: () => guide?.go({ nav: "members", action: "batch-relatives" }),
             },
           ]
         : []),

@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import { BellRing, ChevronRight, QrCode } from "lucide-react";
 import {
   getOrgTree,
@@ -36,9 +36,11 @@ import { applyAppTheme, subscribeSystemTheme } from "./theme";
 import { CareHomeView } from "./tabs/CareHomeView";
 import { DevicesTab } from "./tabs/DevicesTab";
 import { ProfileTab } from "./tabs/ProfileTab";
+import { ProjectsTab } from "./tabs/ProjectsTab";
 import { QuickSetupTab } from "./tabs/QuickSetupTab";
+import { deliverySync, subscribeDeliveryChanges } from "./delivery/syncEngine";
 
-type TabKey = "setup" | "devices";
+type TabKey = "setup" | "devices" | "projects";
 
 export default function App({ initialSession }: { initialSession: Session | null }) {
   const [roleMode, setRoleModeState] = useState<AppRoleMode | undefined>(() => loadInstallerPrefs().roleMode);
@@ -47,10 +49,12 @@ export default function App({ initialSession }: { initialSession: Session | null
   const [cur, setCur] = useState<Session | null>(initialSession);
   const [expired, setExpired] = useState(false);
   const [tab, setTab] = useState<TabKey>("setup");
-  const [visited, setVisited] = useState<Record<TabKey, boolean>>({ setup: true, devices: false });
+  const [visited, setVisited] = useState<Record<TabKey, boolean>>({ setup: true, devices: false, projects: false });
   const [rt, setRt] = useState<RealtimeState>(realtime.state);
   const [pendingDevice, setPendingDevice] = useState<Radar | null>(null);
+  const [configureOrigin, setConfigureOrigin] = useState<"devices" | "projects" | null>(null);
   const [devicesRefresh, setDevicesRefresh] = useState(0);
+  const [pendingDeliveryCount, setPendingDeliveryCount] = useState(0);
   const [profileOpen, setProfileOpen] = useState(false);
   const [orgPickerOpen, setOrgPickerOpen] = useState(false);
   const [orgs, setOrgs] = useState<FlatOrgItem[]>([]);
@@ -59,6 +63,11 @@ export default function App({ initialSession }: { initialSession: Session | null
   const [jumpAlert, setJumpAlert] = useState<MobileAlert | null>(null);
   const [dockVisible, setDockVisible] = useState(true);
   const [pendingScan, setPendingScan] = useState(false);
+  const roleUnderlayRef = useRef<HTMLDivElement>(null);
+  const authScrimRef = useRef<HTMLDivElement>(null);
+  const devicesUnderlayRef = useRef<HTMLDivElement>(null);
+  const projectsUnderlayRef = useRef<HTMLDivElement>(null);
+  const externalScrimRef = useRef<HTMLDivElement>(null);
 
   const alerts = useMobileAlerts(cur?.orgId, !!(roleMode && cur), () => hapticAlert());
 
@@ -112,6 +121,21 @@ export default function App({ initialSession }: { initialSession: Session | null
   }, [cur?.server, cur?.userId, rootOrgId]);
 
   useEffect(() => {
+    if (!cur || roleMode === "simple") {
+      setPendingDeliveryCount(0);
+      return;
+    }
+    const refreshCount = () => {
+      void deliverySync
+        .listCurrentOrgDrafts()
+        .then((list) => setPendingDeliveryCount(list.length))
+        .catch(() => {});
+    };
+    refreshCount();
+    return subscribeDeliveryChanges(refreshCount);
+  }, [cur?.server, cur?.orgId, roleMode]);
+
+  useEffect(() => {
     applyAppTheme(themeMode);
     if (themeMode !== "system") return;
     return subscribeSystemTheme(() => {
@@ -133,8 +157,9 @@ export default function App({ initialSession }: { initialSession: Session | null
     setRoleMode(mode);
     setRoleModeState(mode);
     setTab("setup");
-    setVisited({ setup: true, devices: false });
+    setVisited({ setup: true, devices: false, projects: false });
     setPendingDevice(null);
+    setConfigureOrigin(null);
     setPendingScan(false);
     setProfileOpen(false);
     setOrgPickerOpen(false);
@@ -153,36 +178,47 @@ export default function App({ initialSession }: { initialSession: Session | null
   }
 
   function switchTab(next: TabKey) {
+    setConfigureOrigin(null);
     setVisited((v) => (v[next] ? v : { ...v, [next]: true }));
     setTab(next);
     setPendingScan(false);
-    setDockVisible(true);
   }
 
-  // 1. 首次打开 App：先弹出双身份架构引导页
-  if (!roleMode) {
+  // 1 & 2. 身份选择页 + 登录页（同栈叠层：从登录页返回选身份页时执行双层曲线过渡）
+  if (!roleMode || !cur) {
     return (
       <ToastProvider>
-        <RoleSelectPage onSelect={handleSelectRole} />
-      </ToastProvider>
-    );
-  }
-
-  // 2. 登录页（按身份模式适配主题与服务器入口）
-  if (!cur) {
-    return (
-      <ToastProvider>
-        <LoginPage
-          roleMode={roleMode}
-          onSwitchRole={() => setRoleModeState(undefined)}
-          onLoggedIn={(s) => setCur(s)}
-          expiredHint={expired}
-        />
+        <div className="m-pb-stack m-pb-auth-stack">
+          <div
+            ref={roleUnderlayRef}
+            className="m-pb-auth-underlay"
+            aria-hidden={!!(roleMode && !cur)}
+            style={roleMode && !cur ? { pointerEvents: "none" } : undefined}
+          >
+            <RoleSelectPage onSelect={handleSelectRole} />
+          </div>
+          {roleMode && !cur && (
+            <>
+              <div ref={authScrimRef} className="m-pb-underlay-scrim" aria-hidden="true" />
+              <LoginPage
+                roleMode={roleMode}
+                underlayRef={roleUnderlayRef}
+                scrimRef={authScrimRef}
+                onSwitchRole={() => setRoleModeState(undefined)}
+                onLoggedIn={(s) => setCur(s)}
+                expiredHint={expired}
+              />
+            </>
+          )}
+        </div>
       </ToastProvider>
     );
   }
 
   const isSimple = roleMode === "simple";
+  const editingFromDevices = tab === "setup" && configureOrigin === "devices";
+  const editingFromProjects = tab === "setup" && configureOrigin === "projects";
+  const editingFromExternal = editingFromDevices || editingFromProjects;
   const canSwitchOrg = orgs.length > 1;
   const displayName = cur.realName || cur.nickName || cur.userName || "我";
   const userInitial = displayName.trim().slice(0, 1).toUpperCase();
@@ -232,9 +268,16 @@ export default function App({ initialSession }: { initialSession: Session | null
         ) : (
           <>
             {visited.setup && (
-              <div style={{ display: tab === "setup" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
+              <div
+                style={
+                  editingFromExternal
+                    ? { position: "absolute", inset: 0, zIndex: 35, display: "flex", flexDirection: "column", minHeight: 0 }
+                    : { display: tab === "setup" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }
+                }
+              >
                 <QuickSetupTab
                   s={cur}
+                  active={tab === "setup"}
                   orgName={cur.orgName}
                   canSwitchOrg={canSwitchOrg}
                   onOpenOrgPicker={() => setOrgPickerOpen(true)}
@@ -245,14 +288,37 @@ export default function App({ initialSession }: { initialSession: Session | null
                   onOpenProfile={() => setProfileOpen(true)}
                   onDockVisibleChange={setDockVisible}
                   externalDevice={pendingDevice}
+                  externalOrigin={editingFromExternal}
+                  externalUnderlayRef={
+                    editingFromDevices
+                      ? devicesUnderlayRef
+                      : editingFromProjects
+                        ? projectsUnderlayRef
+                        : undefined
+                  }
+                  externalScrimRef={editingFromExternal ? externalScrimRef : undefined}
                   onClearExternal={() => setPendingDevice(null)}
+                  onReturnToOrigin={() => {
+                    const target = configureOrigin ?? "devices";
+                    setConfigureOrigin(null);
+                    setTab(target);
+                  }}
+                  onClearOrigin={() => setConfigureOrigin(null)}
                   onRefreshTrigger={() => setDevicesRefresh((n) => n + 1)}
                 />
               </div>
             )}
 
             {visited.devices && (
-              <div style={{ display: tab === "devices" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
+              <div
+                ref={devicesUnderlayRef}
+                aria-hidden={editingFromDevices || undefined}
+                style={
+                  editingFromDevices
+                    ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, position: "relative", zIndex: 25, pointerEvents: "none" }
+                    : { display: tab === "devices" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }
+                }
+              >
                 <DevicesTab
                   orgId={cur.orgId}
                   refreshKey={devicesRefresh}
@@ -268,39 +334,96 @@ export default function App({ initialSession }: { initialSession: Session | null
                   jumpAlert={jumpAlert}
                   onJumpAlertConsumed={() => setJumpAlert(null)}
                   onOpenProfile={() => setProfileOpen(true)}
+                  onDockVisibleChange={setDockVisible}
+                  keepDetailWhileInactive={configureOrigin === "devices"}
                   onConfigureDevice={(d) => {
+                    setConfigureOrigin("devices");
                     setPendingDevice(d);
-                    switchTab("setup");
+                    setVisited((v) => (v.setup ? v : { ...v, setup: true }));
+                    setTab("setup");
+                    setPendingScan(false);
+                    setDockVisible(false);
                   }}
                 />
               </div>
             )}
 
-            {dockVisible && (
-              <nav className="m-pro-dock" aria-label="主导航">
-                <div className="m-pro-dock-pill">
-                  <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => switchTab("setup")}>
-                    快配
-                  </button>
-                  <button type="button" className={tab === "devices" ? "active" : ""} onClick={() => switchTab("devices")}>
-                    设备
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  className="m-scan-shutter"
-                  aria-label="扫码添加或配置设备"
-                  onClick={() => {
+            {visited.projects && (
+              <div
+                ref={projectsUnderlayRef}
+                aria-hidden={editingFromProjects || undefined}
+                style={
+                  editingFromProjects
+                    ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, position: "relative", zIndex: 25, pointerEvents: "none" }
+                    : { display: tab === "projects" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }
+                }
+              >
+                <ProjectsTab
+                  orgId={cur.orgId}
+                  orgName={cur.orgName}
+                  refreshKey={devicesRefresh}
+                  active={tab === "projects"}
+                  canSwitchOrg={canSwitchOrg}
+                  onOpenOrgPicker={() => setOrgPickerOpen(true)}
+                  userInitial={userInitial}
+                  rtState={rt}
+                  onOpenProfile={() => setProfileOpen(true)}
+                  onDockVisibleChange={setDockVisible}
+                  onConfigureDevice={(d) => {
+                    setConfigureOrigin("projects");
+                    setPendingDevice(d);
                     setVisited((v) => (v.setup ? v : { ...v, setup: true }));
                     setTab("setup");
-                    setDockVisible(true);
-                    setPendingScan(true);
+                    setPendingScan(false);
+                    setDockVisible(false);
                   }}
-                >
-                  <QrCode size={21} />
-                </button>
-              </nav>
+                  onMutated={() => setDevicesRefresh((n) => n + 1)}
+                />
+              </div>
             )}
+
+            {editingFromExternal && (
+              <div
+                ref={externalScrimRef}
+                className="m-pb-underlay-scrim"
+                style={{ zIndex: 30 }}
+                aria-hidden="true"
+              />
+            )}
+
+            {/* 底栏常驻渲染于 m-pb-overlay (z-index:25) 之下，从配置页侧滑返回时自然透出、零卸载重建闪烁 */}
+            <nav
+              className={dockVisible ? "m-pro-dock" : "m-pro-dock behind"}
+              aria-label="主导航"
+              aria-hidden={!dockVisible}
+            >
+              <div className="m-pro-dock-pill">
+                <button type="button" className={tab === "setup" ? "active" : ""} onClick={() => switchTab("setup")}>
+                  快配
+                </button>
+                <button type="button" className={tab === "devices" ? "active" : ""} onClick={() => switchTab("devices")}>
+                  设备
+                </button>
+                <button type="button" className={tab === "projects" ? "active" : ""} onClick={() => switchTab("projects")}>
+                  项目
+                  {pendingDeliveryCount > 0 && <span className="m-dock-badge-dot" aria-hidden="true" />}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="m-scan-shutter"
+                aria-label="扫码添加或配置设备"
+                onClick={() => {
+                  setConfigureOrigin(null);
+                  setVisited((v) => (v.setup ? v : { ...v, setup: true }));
+                  setTab("setup");
+                  setDockVisible(true);
+                  setPendingScan(true);
+                }}
+              >
+                <QrCode size={21} />
+              </button>
+            </nav>
           </>
         )}
 
@@ -324,6 +447,7 @@ export default function App({ initialSession }: { initialSession: Session | null
               if (!next) {
                 clearMobileCache();
                 clearSleepSummaryCache();
+                setConfigureOrigin(null);
                 setPendingScan(false);
                 setProfileOpen(false);
                 setOrgPickerOpen(false);

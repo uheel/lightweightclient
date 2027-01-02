@@ -1181,3 +1181,49 @@ export function awaitDeviceResponse<T>(sn: string, command: string, send: () => 
     );
   });
 }
+
+// ---------- 远程重启与通信日志脱敏 ----------
+
+export function restartEndpointForDevice(deviceType?: number): string {
+  return isSlim(deviceType) ? "/api/slim-device-config/restart" : "/api/device-config/restart";
+}
+
+/** 远程重启雷达：自动按设备协议分流至常规 / Slim 重启接口 */
+export async function restartRadar(sn: string, deviceType?: number, opts?: CallOptions): Promise<void> {
+  const trimmed = sn.trim();
+  if (!trimmed) throw new Error("设备 SN 不能为空");
+  await api.post(restartEndpointForDevice(deviceType), { sn: trimmed }, opts);
+}
+
+const SENSITIVE_KEY_RE =
+  /^(?:talk_auth_pass|.*pass(?:word|wd)?.*|.*pwd.*|.*secret.*|.*token.*|wifi_key|mqtt_key)$/i;
+
+function maskJsonValue(val: unknown): unknown {
+  if (Array.isArray(val)) return val.map(maskJsonValue);
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (SENSITIVE_KEY_RE.test(k) && v !== null && v !== undefined && v !== "") {
+        out[k] = "***";
+      } else {
+        out[k] = maskJsonValue(v);
+      }
+    }
+    return out;
+  }
+  return val;
+}
+
+/** 对通信日志 rawData 中的明文凭据（SIP 密码、Wi-Fi/MQTT 密码、调试 token）进行脱敏 */
+export function maskSensitiveLogRaw(raw?: string): string {
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(raw);
+    return JSON.stringify(maskJsonValue(parsed));
+  } catch {
+    return raw.replace(
+      /("(?:talk_auth_pass|[^"]*(?:pass(?:word|wd)?|pwd|secret|token)[^"]*)"\s*:\s*)"([^"]*)"/gi,
+      '$1"***"',
+    );
+  }
+}

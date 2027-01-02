@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { freshVitals, scopeOrgTree, VITALS_STALE_MS, type OrgNode } from "@radar/core/runtime";
-import { classifyRadarSn, hardwareSeriesLabel, networkTypeLabel, normalizeBtMac, parseRadarQr, SAMPLE_RADAR_QRS } from "../qr";
+import {
+  classifyRadarSn,
+  hardwareSeriesLabel,
+  networkTypeLabel,
+  normalizeBtMac,
+  parseBleTargetQr,
+  parseRadarQr,
+  SAMPLE_RADAR_QRS,
+} from "../qr";
 import { inferFloorNumber } from "../setup/engine";
 import {
   ADD_ZONE_TEMPLATES,
@@ -199,10 +207,120 @@ describe("parseRadarQr", () => {
     expect(parseRadarQr("https://example.com/no-param")).toBeNull();
   });
 
+  it("extracts extended Bluetooth field aliases in JSON, URL, and KV formats", () => {
+    expect(
+      parseRadarQr('{"radar_DID":"0001000560dc81091515","bt_name":"FHK_AABBCCDDEEFF","ble_mac":"aa-bb-cc-dd-ee-ff"}'),
+    ).toMatchObject({
+      sn: "0001000560dc81091515",
+      btName: "FHK_AABBCCDDEEFF",
+      btMac: "AA:BB:CC:DD:EE:FF",
+      format: "aio_json",
+    });
+
+    expect(
+      parseRadarQr("https://rd.igoodlife.com/bind?sn=0151AAAABBBBCCCC&BT_name=FHK_112233445566&BT_DID=11:22:33:44:55:66"),
+    ).toMatchObject({
+      sn: "0151AAAABBBBCCCC",
+      btName: "FHK_112233445566",
+      btMac: "11:22:33:44:55:66",
+      format: "url",
+    });
+
+    expect(parseRadarQr("SN=0151AAAABBBBCCCC;BT_DID=112233445566;bt_name=FHK_112233445566")).toMatchObject({
+      sn: "0151AAAABBBBCCCC",
+      btName: "FHK_112233445566",
+      btMac: "11:22:33:44:55:66",
+      format: "kv",
+    });
+  });
+
   it("normalizes MAC variations", () => {
     expect(normalizeBtMac("3cdc7570c50e")).toBe("3C:DC:75:70:C5:0E");
     expect(normalizeBtMac("3c-dc-75-70-c5-0e")).toBe("3C:DC:75:70:C5:0E");
     expect(normalizeBtMac("invalid")).toBeUndefined();
+  });
+});
+
+describe("parseBleTargetQr", () => {
+  it("parses full radar QR codes across standard and Ultra Wi-Fi/4G models", () => {
+    expect(parseBleTargetQr(SAMPLE_RADAR_QRS.aio6)).toMatchObject({
+      sn: "0001000560dc81091515",
+      btName: "FHK_E98A3F95163C",
+      btMac: "E9:8A:3F:95:16:3C",
+      networkType: "wifi",
+      inferredDeviceType: 6,
+      format: "aio_json",
+    });
+    expect(parseBleTargetQr(SAMPLE_RADAR_QRS.aio6_4g)).toMatchObject({
+      sn: "0001010560dc81091516",
+      networkType: "4g",
+      format: "aio_json",
+    });
+    expect(parseBleTargetQr(SAMPLE_RADAR_QRS.ultra13)).toMatchObject({
+      sn: "01513CDC7570C50D",
+      btMac: "3C:DC:75:70:C5:0E",
+      networkType: "wifi",
+      inferredDeviceType: 13,
+      format: "ultra_json",
+    });
+    expect(parseBleTargetQr(SAMPLE_RADAR_QRS.ultra13_4g)).toMatchObject({
+      sn: "01523CDC7570C50F",
+      networkType: "4g",
+      format: "ultra_json",
+    });
+  });
+
+  it("parses pure MAC addresses and FHK_ broadcast names", () => {
+    expect(parseBleTargetQr("E9:8A:3F:95:16:3C")).toMatchObject({
+      btMac: "E9:8A:3F:95:16:3C",
+      format: "ble_mac",
+    });
+    expect(parseBleTargetQr("e9-8a-3f-95-16-3c")).toMatchObject({
+      btMac: "E9:8A:3F:95:16:3C",
+      format: "ble_mac",
+    });
+    expect(parseBleTargetQr("E98A3F95163C")).toMatchObject({
+      btMac: "E9:8A:3F:95:16:3C",
+      format: "ble_mac",
+    });
+
+    const byName = parseBleTargetQr("FHK_E98A3F95163C");
+    expect(byName).toMatchObject({
+      btName: "FHK_E98A3F95163C",
+      btMac: "E9:8A:3F:95:16:3C",
+      format: "ble_name",
+    });
+    expect(byName?.sn).toBeUndefined();
+  });
+
+  it("parses BT-only JSON, URL, KV, and plain SN fallback", () => {
+    expect(parseBleTargetQr('{"bt_name":"FHK_112233445566","ble_mac":"11-22-33-44-55-66"}')).toMatchObject({
+      btName: "FHK_112233445566",
+      btMac: "11:22:33:44:55:66",
+      format: "bt_json",
+    });
+    expect(parseBleTargetQr("https://rd.igoodlife.com/ble?BT_name=FHK_AABBCCDDEEFF&ble_mac=aabbccddeeff")).toMatchObject({
+      btName: "FHK_AABBCCDDEEFF",
+      btMac: "AA:BB:CC:DD:EE:FF",
+      format: "url",
+    });
+    expect(parseBleTargetQr("BT_DID:AA:BB:CC:DD:EE:FF")).toMatchObject({
+      btMac: "AA:BB:CC:DD:EE:FF",
+      format: "kv",
+    });
+    expect(parseBleTargetQr("0001000560dc81091515")).toMatchObject({
+      sn: "0001000560dc81091515",
+      networkType: "wifi",
+      format: "plain",
+    });
+  });
+
+  it("returns null for empty or unrecognized strings", () => {
+    expect(parseBleTargetQr("")).toBeNull();
+    expect(parseBleTargetQr("   ")).toBeNull();
+    expect(parseBleTargetQr("abc")).toBeNull();
+    expect(parseBleTargetQr('{"foo":"bar"}')).toBeNull();
+    expect(parseBleTargetQr("https://example.com/no-bt")).toBeNull();
   });
 });
 

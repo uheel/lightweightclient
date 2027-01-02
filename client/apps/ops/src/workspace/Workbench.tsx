@@ -3,6 +3,7 @@ import { Button, Spin } from "antd";
 import { CheckCircleFilled, RightOutlined, RocketOutlined } from "@ant-design/icons";
 import { platformParts, type Session } from "@radar/core";
 import { getUnprocessedAlertCount } from "../api/device";
+import { useDeliveryIndex } from "../delivery/store";
 import { useGuide } from "../guide/GuideContext";
 import { useSetupWizard } from "../setup/SetupContext";
 import { MODULES, moduleAllowed, type ModuleKey } from "./modules";
@@ -26,6 +27,8 @@ export function Workbench({ s, unread, onOpen }: { s: Session; unread: number; o
   const canAlerts = moduleAllowed(s, "alerts");
   const canDevices = moduleAllowed(s, "devices");
   const canRooms = moduleAllowed(s, "rooms");
+  const canDelivery = moduleAllowed(s, "delivery");
+  const delivery = useDeliveryIndex({ autoLoad: canDelivery });
   const [pendingAlerts, setPendingAlerts] = useState<number>();
 
   // 快速开始全部完成的机构进来时不检查，工作台的数字就没有：补一次（只取楼栋和雷达列表，大机构不做逐台检查）
@@ -56,14 +59,26 @@ export function Workbench({ s, unread, onOpen }: { s: Session; unread: number; o
   }, [d]);
 
   const stats = useMemo<Partial<Record<ModuleKey, string>>>(() => {
-    if (!d || !radarSummary) return {};
-    return {
-      devices: `${radarSummary.total} 台雷达${radarSummary.offline ? ` · ${radarSummary.offline} 台离线` : radarSummary.unbound ? ` · ${radarSummary.unbound} 台未绑` : ""}`,
-      spaces: `${d.buildings.length} 栋 · ${d.rooms.length} 间房 · ${d.beds.length} 张床`,
-      rooms: `${d.rooms.length} 间房`,
-      ...(pendingAlerts !== undefined ? { alerts: pendingAlerts > 0 ? `${pendingAlerts} 条待处理` : "暂无未处理告警" } : {}),
-    };
-  }, [d, radarSummary, pendingAlerts]);
+    const out: Partial<Record<ModuleKey, string>> = {};
+    if (d && radarSummary) {
+      out.devices = `${radarSummary.total} 台雷达${radarSummary.offline ? ` · ${radarSummary.offline} 台离线` : radarSummary.unbound ? ` · ${radarSummary.unbound} 台未绑` : ""}`;
+      out.spaces = `${d.buildings.length} 栋 · ${d.rooms.length} 间房 · ${d.beds.length} 张床`;
+      out.rooms = `${d.rooms.length} 间房`;
+    }
+    if (pendingAlerts !== undefined) {
+      out.alerts = pendingAlerts > 0 ? `${pendingAlerts} 条待处理` : "暂无未处理告警";
+    }
+    if (canDelivery && delivery.loaded) {
+      const idx = delivery.index;
+      const parts = [
+        idx.projects.length ? `${idx.projects.length} 个项目` : "",
+        idx.pointAcceptances.length ? `${idx.pointAcceptances.length} 份点位验收` : "",
+        idx.surveys.length ? `${idx.surveys.length} 份勘察` : "",
+      ].filter(Boolean);
+      if (parts.length) out.delivery = parts.join(" · ");
+    }
+    return out;
+  }, [d, radarSummary, pendingAlerts, canDelivery, delivery.loaded, delivery.index]);
 
   const flags: Partial<Record<ModuleKey, string>> = {
     ...(unread ? { realtime: `${unread > 99 ? "99+" : unread} 条新` } : {}),

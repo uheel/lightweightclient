@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bell,
@@ -25,8 +25,12 @@ import {
 import { buildCareRooms, findRoomForAlert } from "../care/roomModel";
 import { CareRoomList } from "../components/care/CareRoomList";
 import { CareRoomPager } from "../components/care/CareRoomPager";
+import {
+  PredictiveBackSurface,
+  type PredictiveBackSurfaceHandle,
+} from "../components/PredictiveBackSurface";
 import { useToast } from "../components/Toast";
-import { setBackButtonHandler } from "../native/bridge";
+import { BACK_PRIORITY } from "../native/predictiveBack";
 import type { UserHomeViewMode } from "../storage/installerPrefs";
 
 /**
@@ -73,6 +77,9 @@ export function CareHomeView({
   const [listDetailOpen, setListDetailOpen] = useState(false);
   /** 手动刷新时递增，通知卡片页按最新优先级重排房间顺序 */
   const [pagerOrderVersion, setPagerOrderVersion] = useState(0);
+  const listUnderlayRef = useRef<HTMLDivElement>(null);
+  const listScrimRef = useRef<HTMLDivElement>(null);
+  const detailSurfaceRef = useRef<PredictiveBackSurfaceHandle>(null);
 
   const sns = useMemo(() => radars.slice(0, 60).map((d) => d.sn), [radars]);
   const liveMap = useLiveMap(sns, false);
@@ -104,18 +111,6 @@ export function CareHomeView({
   useEffect(() => {
     if (homeView === "card") setListDetailOpen(false);
   }, [homeView]);
-
-  // 列表模式进入单房详情时，拦截 Android 物理返回键退回列表
-  useEffect(() => {
-    if (homeView === "list" && listDetailOpen) {
-      setBackButtonHandler(() => {
-        setListDetailOpen(false);
-        return true;
-      });
-      return () => setBackButtonHandler(null);
-    }
-    return undefined;
-  }, [homeView, listDetailOpen]);
 
   async function load(force = false) {
     setLoading(true);
@@ -189,7 +184,7 @@ export function CareHomeView({
   }, [jumpAlert, careRooms, homeView]);
 
   const rtOk = rtState === "connected";
-  const showPager = homeView === "card" || listDetailOpen;
+  const isListDetail = homeView === "list" && listDetailOpen && careRooms.length > 0;
 
   function handleToggleView() {
     const next: UserHomeViewMode = homeView === "card" ? "list" : "card";
@@ -198,20 +193,70 @@ export function CareHomeView({
     toast(next === "card" ? "已切换为卡片式滑动首页" : "已切换为列表式首页", "info");
   }
 
-  return (
-    <div className="m-care-shell">
-      {/* 极简吸顶顶栏（无底部导航栏） */}
-      <header className="m-care-topbar">
-        {homeView === "list" && listDetailOpen ? (
+  function renderTopActions(showViewToggle: boolean) {
+    return (
+      <div className="m-row" style={{ gap: 8 }}>
+        {showViewToggle && (
           <button
             type="button"
-            className="m-care-back-btn"
-            onClick={() => setListDetailOpen(false)}
+            className="m-round-icon-btn"
+            onClick={handleToggleView}
+            aria-label={homeView === "card" ? "切换为列表视图" : "切换为卡片视图"}
+            title={homeView === "card" ? "切换为列表视图" : "切换为卡片视图"}
           >
-            <ArrowLeft size={17} />
-            <span>返回列表</span>
+            {homeView === "card" ? <LayoutList size={16} /> : <GalleryHorizontalEnd size={16} />}
           </button>
-        ) : (
+        )}
+
+        <button
+          type="button"
+          className={`m-round-icon-btn m-icon-badge-wrap${alerts.urgentCount > 0 ? " alarm" : ""}`}
+          onClick={onOpenAlerts}
+          aria-label="告警动态"
+        >
+          <Bell size={15} />
+          {alerts.pendingTotal > 0 && (
+            <span className="m-icon-badge">
+              {alerts.pendingTotal > 99 ? "99+" : alerts.pendingTotal}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className="m-round-icon-btn"
+          onClick={() => {
+            setPagerOrderVersion((v) => v + 1);
+            void load(true);
+            void alerts.reload({ includeRecent: true });
+          }}
+          aria-label="刷新"
+        >
+          <RefreshCw size={15} className={loading ? "spin" : undefined} />
+        </button>
+
+        <button
+          type="button"
+          className="m-avatar-btn"
+          onClick={onOpenProfile}
+          aria-label="个人与设置"
+        >
+          {userInitial}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="m-pb-stack">
+      <div
+        ref={listUnderlayRef}
+        className="m-care-shell"
+        aria-hidden={isListDetail}
+        style={isListDetail ? { pointerEvents: "none" } : undefined}
+      >
+        {/* 极简吸顶顶栏（无底部导航栏） */}
+        <header className="m-care-topbar">
           <div className="m-simple-org">
             {canSwitchOrg && onOpenOrgPicker ? (
               <button
@@ -230,101 +275,91 @@ export function CareHomeView({
               <i /> {rtOk ? "实时守护中" : "同步中"}
             </span>
           </div>
-        )}
+          {renderTopActions(true)}
+        </header>
 
-        <div className="m-row" style={{ gap: 8 }}>
-          {!(homeView === "list" && listDetailOpen) && (
-            <button
-              type="button"
-              className="m-round-icon-btn"
-              onClick={handleToggleView}
-              aria-label={homeView === "card" ? "切换为列表视图" : "切换为卡片视图"}
-              title={homeView === "card" ? "切换为列表视图" : "切换为卡片视图"}
-            >
-              {homeView === "card" ? <LayoutList size={16} /> : <GalleryHorizontalEnd size={16} />}
-            </button>
-          )}
-
-          <button
-            type="button"
-            className={`m-round-icon-btn m-icon-badge-wrap${alerts.urgentCount > 0 ? " alarm" : ""}`}
-            onClick={onOpenAlerts}
-            aria-label="告警动态"
-          >
-            <Bell size={15} />
-            {alerts.pendingTotal > 0 && (
-              <span className="m-icon-badge">
-                {alerts.pendingTotal > 99 ? "99+" : alerts.pendingTotal}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="m-round-icon-btn"
-            onClick={() => {
-              setPagerOrderVersion((v) => v + 1);
-              void load(true);
-              void alerts.reload({ includeRecent: true });
+        {/* 内容主体 */}
+        {careRooms.length === 0 ? (
+          <div className="m-care-empty-wrap">
+            <div className="m-care-empty-card">
+              <h3>{loading ? "正在加载房间数据…" : "暂无守护中的房间"}</h3>
+              <p>
+                {loading
+                  ? "请稍候，正在同步当前机构的房间与设备状态"
+                  : "当前账号下还没有已启用的看护房间，请联系运维人员完成设备安装与绑定。"}
+              </p>
+              {!loading && (
+                <button
+                  type="button"
+                  className="m-btn m-btn-soft"
+                  onClick={() => void load(true)}
+                >
+                  <RefreshCw size={14} /> 重新加载
+                </button>
+              )}
+            </div>
+          </div>
+        ) : homeView === "card" ? (
+          <CareRoomPager
+            key={orgId}
+            orgId={orgId}
+            rooms={careRooms}
+            orderResetKey={`${orgId}:${pagerOrderVersion}`}
+            activeRoomId={activeRoomId}
+            now={now}
+            onSelectRoom={setActiveRoomId}
+            onOpenAlerts={onOpenAlerts}
+          />
+        ) : (
+          <CareRoomList
+            rooms={careRooms}
+            urgentAlertCount={alerts.urgentCount}
+            onSelectRoom={(id) => {
+              setActiveRoomId(id);
+              setListDetailOpen(true);
             }}
-            aria-label="刷新"
-          >
-            <RefreshCw size={15} className={loading ? "spin" : undefined} />
-          </button>
+            onOpenAlerts={onOpenAlerts}
+          />
+        )}
+      </div>
 
-          <button
-            type="button"
-            className="m-avatar-btn"
-            onClick={onOpenProfile}
-            aria-label="个人与设置"
+      {/* 列表模式点进单房详情时作为覆盖层挂载，侧滑/点击返回均执行双层曲线过渡且保留列表滚动位置 */}
+      {isListDetail && (
+        <>
+          <div ref={listScrimRef} className="m-pb-underlay-scrim" aria-hidden="true" />
+          <PredictiveBackSurface
+            enabled={true}
+            priority={BACK_PRIORITY.SUBVIEW}
+            hasUnderlay={true}
+            underlayRef={listUnderlayRef}
+            scrimRef={listScrimRef}
+            surfaceRef={detailSurfaceRef}
+            onBack={() => setListDetailOpen(false)}
+            className="m-care-shell m-pb-overlay"
           >
-            {userInitial}
-          </button>
-        </div>
-      </header>
-
-      {/* 内容主体 */}
-      {careRooms.length === 0 ? (
-        <div className="m-care-empty-wrap">
-          <div className="m-care-empty-card">
-            <h3>{loading ? "正在加载房间数据…" : "暂无守护中的房间"}</h3>
-            <p>
-              {loading
-                ? "请稍候，正在同步当前机构的房间与设备状态"
-                : "当前账号下还没有已启用的看护房间，请联系运维人员完成设备安装与绑定。"}
-            </p>
-            {!loading && (
+            <header className="m-care-topbar">
               <button
                 type="button"
-                className="m-btn m-btn-soft"
-                onClick={() => void load(true)}
+                className="m-care-back-btn"
+                onClick={() => detailSurfaceRef.current?.triggerBack()}
               >
-                <RefreshCw size={14} /> 重新加载
+                <ArrowLeft size={17} />
+                <span>返回列表</span>
               </button>
-            )}
-          </div>
-        </div>
-      ) : showPager ? (
-        <CareRoomPager
-          key={orgId}
-          orgId={orgId}
-          rooms={careRooms}
-          orderResetKey={`${orgId}:${pagerOrderVersion}`}
-          activeRoomId={activeRoomId}
-          now={now}
-          onSelectRoom={setActiveRoomId}
-          onOpenAlerts={onOpenAlerts}
-        />
-      ) : (
-        <CareRoomList
-          rooms={careRooms}
-          urgentAlertCount={alerts.urgentCount}
-          onSelectRoom={(id) => {
-            setActiveRoomId(id);
-            setListDetailOpen(true);
-          }}
-          onOpenAlerts={onOpenAlerts}
-        />
+              {renderTopActions(false)}
+            </header>
+            <CareRoomPager
+              key={`${orgId}:detail`}
+              orgId={orgId}
+              rooms={careRooms}
+              orderResetKey={`${orgId}:${pagerOrderVersion}`}
+              activeRoomId={activeRoomId}
+              now={now}
+              onSelectRoom={setActiveRoomId}
+              onOpenAlerts={onOpenAlerts}
+            />
+          </PredictiveBackSurface>
+        </>
       )}
     </div>
   );

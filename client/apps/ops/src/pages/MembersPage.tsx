@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Empty, Input } from "antd";
-import { PlusOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, UploadOutlined } from "@ant-design/icons";
+import { PlusOutlined, ReloadOutlined, SearchOutlined, TeamOutlined, UploadOutlined, UsergroupAddOutlined } from "@ant-design/icons";
 import { perfTimer } from "@radar/core";
 import { deleteMember, getAllBeds, getCodes, getMembers, type Bed, type MemberRow } from "../api/member";
+import BatchRelativesView from "../members/BatchRelativesView";
 import ImportView from "../members/ImportView";
 import MemberDetail, { memberState, STATE_TEXT, type MemberState } from "../members/MemberDetail";
 import { BedDialog, CheckOutDialog, MemberFormDialog, SwapDialog, type MemberDicts } from "../members/dialogs";
@@ -39,6 +40,7 @@ export default function MembersPage() {
   const [dicts, setDicts] = useState<MemberDicts>({ idTypes: [], memberTypes: [], relations: [] });
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [batchRelOpen, setBatchRelOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const [selId, setSelId] = useState<string>();
@@ -121,12 +123,17 @@ export default function MembersPage() {
   useGuideFocus("members", (f) => {
     if (f.id) {
       setImporting(false);
+      setBatchRelOpen(false);
       setFilter("all");
       setQ("");
       pick(f.id);
     } else if (f.action === "add" && checkPerm("BASIC_INFO_MEMBER:add")) {
       setImporting(false);
+      setBatchRelOpen(false);
       setForm({});
+    } else if (f.action === "batch-relatives" && checkPerm("BASIC_INFO_MEMBER:update")) {
+      setImporting(false);
+      setBatchRelOpen(true);
     }
   });
 
@@ -166,6 +173,19 @@ export default function MembersPage() {
       />
     );
 
+  if (batchRelOpen)
+    return (
+      <BatchRelativesView
+        members={members}
+        beds={beds}
+        dicts={dicts}
+        onBack={(changed) => {
+          setBatchRelOpen(false);
+          if (changed) refresh();
+        }}
+      />
+    );
+
   return (
     <MasterDetailLayout
       storageKey="ops:mem-list-width"
@@ -176,6 +196,7 @@ export default function MembersPage() {
         <>
           <PermButton perm="BASIC_INFO_MEMBER:add" type="primary" size="small" icon={<PlusOutlined />} onClick={() => setForm({})} title="新建长者" />
           <PermButton perm="BASIC_INFO_MEMBER:add" type="text" size="small" icon={<UploadOutlined />} onClick={() => setImporting(true)} title="批量导入" />
+          <PermButton perm="BASIC_INFO_MEMBER:update" type="text" size="small" icon={<UsergroupAddOutlined />} onClick={() => setBatchRelOpen(true)} title="批量管理亲友" />
           <Button type="text" size="small" icon={<ReloadOutlined />} onClick={() => load()} title="刷新" />
         </>
       }

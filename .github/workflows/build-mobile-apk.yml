@@ -1,4 +1,4 @@
-name: Build Mobile APK (雷达快配)
+name: Build Mobile APK (Radar Config)
 
 on:
   workflow_dispatch:
@@ -86,7 +86,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: radar-setup-apk
+          name: radar-config-apk
           path: |
             client/apps/mobile/android/app/build/outputs/apk/debug/*.apk
             client/apps/mobile/android/app/build/outputs/apk/release/*.apk

@@ -9,6 +9,8 @@
 
 export type RadarQrFormat = "aio_json" | "ultra_json" | "url" | "kv" | "plain";
 
+export type BleQrFormat = RadarQrFormat | "bt_json" | "ble_name" | "ble_mac";
+
 export type RadarNetworkType = "wifi" | "4g" | "unknown";
 
 export type RadarHardwareSeries = "standard" | "ultra" | "unknown";
@@ -28,11 +30,22 @@ export interface ParsedRadarQr {
   networkType: RadarNetworkType;
   /** 根据 SN 长度识别的硬件系列（标准版 / Ultra 版 / 未知） */
   hardwareSeries: RadarHardwareSeries;
-  /** 蓝牙广播名称（预留二期 BLE 配网） */
+  /** 蓝牙广播名称 */
   btName?: string;
-  /** 规范化后的蓝牙 MAC 地址 XX:XX:XX:XX:XX:XX（预留二期 BLE 配网） */
+  /** 规范化后的蓝牙 MAC 地址 XX:XX:XX:XX:XX:XX */
   btMac?: string;
   format: RadarQrFormat;
+  raw: string;
+}
+
+export interface ParsedBleQr {
+  sn?: string;
+  btName?: string;
+  btMac?: string;
+  inferredDeviceType?: number;
+  networkType: RadarNetworkType;
+  hardwareSeries: RadarHardwareSeries;
+  format: BleQrFormat;
   raw: string;
 }
 
@@ -91,6 +104,52 @@ const cleanSn = (v: unknown): string | undefined => {
   return s.length >= 4 && !/\s/.test(s) ? s : undefined;
 };
 
+const cleanBtName = (v: unknown): string | undefined => {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  return s.length > 0 ? s : undefined;
+};
+
+function extractBtFromObj(obj: Record<string, unknown>): { btName?: string; btMac?: string } {
+  const btName = cleanBtName(obj.BT_name ?? obj.bt_name ?? obj.btName ?? obj.ble_name ?? obj.bleName);
+  const btMac = normalizeBtMac(
+    obj.BT_DID ?? obj.bt_did ?? obj.bt ?? obj.btMac ?? obj.bt_mac ?? obj.ble_mac ?? obj.bleMac ?? obj.mac,
+  );
+  return { btName, btMac };
+}
+
+function extractBtFromUrl(u: URL): { btName?: string; btMac?: string } {
+  const btName = cleanBtName(
+    u.searchParams.get("BT_name") ??
+      u.searchParams.get("bt_name") ??
+      u.searchParams.get("btName") ??
+      u.searchParams.get("ble_name") ??
+      undefined,
+  );
+  const btMac = normalizeBtMac(
+    u.searchParams.get("BT_DID") ??
+      u.searchParams.get("bt_did") ??
+      u.searchParams.get("bt") ??
+      u.searchParams.get("mac") ??
+      u.searchParams.get("ble_mac") ??
+      undefined,
+  );
+  return { btName, btMac };
+}
+
+function extractBtFromKv(raw: string): { btName?: string; btMac?: string } {
+  const nameMatch = /(?:^|[\s,;|])(?:BT_name|bt_name|btName|ble_name)\s*[:=]\s*([A-Za-z0-9_-]{3,64})(?:$|[\s,;|])/.exec(
+    raw,
+  );
+  const macMatch = /(?:^|[\s,;|])(?:BT_DID|bt_did|bt|mac|ble_mac)\s*[:=]\s*([0-9A-Fa-f:-]{12,17})(?:$|[\s,;|])/.exec(
+    raw,
+  );
+  return {
+    btName: nameMatch?.[1]?.trim(),
+    btMac: macMatch?.[1] ? normalizeBtMac(macMatch[1]) : undefined,
+  };
+}
+
 /** 解析雷达机身条码 / 二维码原始文本 */
 export function parseRadarQr(rawInput: string): ParsedRadarQr | null {
   const raw = rawInput.trim();
@@ -101,6 +160,7 @@ export function parseRadarQr(rawInput: string): ParsedRadarQr | null {
     try {
       const obj = JSON.parse(raw) as Record<string, unknown>;
       if (obj && typeof obj === "object") {
+        const bt = extractBtFromObj(obj);
         // 示例 1：AIO 6 型 {"radar_DID":"...","BT_name":"...","BT_DID":"..."}
         const radarDid = cleanSn(obj.radar_DID);
         if (radarDid) {
@@ -110,8 +170,8 @@ export function parseRadarQr(rawInput: string): ParsedRadarQr | null {
             inferredDeviceType: snInfo.inferredDeviceType ?? 6,
             networkType: snInfo.networkType,
             hardwareSeries: snInfo.series,
-            btName: typeof obj.BT_name === "string" && obj.BT_name.trim() ? obj.BT_name.trim() : undefined,
-            btMac: normalizeBtMac(obj.BT_DID ?? obj.bt_did ?? obj.bt),
+            btName: bt.btName,
+            btMac: bt.btMac,
             format: "aio_json",
             raw,
           };
@@ -125,8 +185,8 @@ export function parseRadarQr(rawInput: string): ParsedRadarQr | null {
             inferredDeviceType: snInfo.inferredDeviceType,
             networkType: snInfo.networkType,
             hardwareSeries: snInfo.series,
-            btName: typeof obj.btName === "string" && obj.btName.trim() ? obj.btName.trim() : undefined,
-            btMac: normalizeBtMac(obj.bt ?? obj.BT_DID ?? obj.mac),
+            btName: bt.btName,
+            btMac: bt.btMac,
             format: "ultra_json",
             raw,
           };
@@ -150,12 +210,14 @@ export function parseRadarQr(rawInput: string): ParsedRadarQr | null {
       const sn = cleanSn(val);
       if (sn) {
         const snInfo = classifyRadarSn(sn);
+        const bt = extractBtFromUrl(u);
         return {
           sn,
           inferredDeviceType: snInfo.inferredDeviceType,
           networkType: snInfo.networkType,
           hardwareSeries: snInfo.series,
-          btMac: normalizeBtMac(u.searchParams.get("bt") ?? u.searchParams.get("mac") ?? undefined),
+          btName: bt.btName,
+          btMac: bt.btMac,
           format: "url",
           raw,
         };
@@ -171,11 +233,14 @@ export function parseRadarQr(rawInput: string): ParsedRadarQr | null {
   if (kvMatch?.[1]) {
     const sn = kvMatch[1].trim();
     const snInfo = classifyRadarSn(sn);
+    const bt = extractBtFromKv(raw);
     return {
       sn,
       inferredDeviceType: snInfo.inferredDeviceType,
       networkType: snInfo.networkType,
       hardwareSeries: snInfo.series,
+      btName: bt.btName,
+      btMac: bt.btMac,
       format: "kv",
       raw,
     };
@@ -190,6 +255,109 @@ export function parseRadarQr(rawInput: string): ParsedRadarQr | null {
       networkType: snInfo.networkType,
       hardwareSeries: snInfo.series,
       format: "plain",
+      raw,
+    };
+  }
+
+  return null;
+}
+
+/** 解析用于蓝牙配网的扫码内容（兼容完整雷达码、纯 MAC、FHK_ 广播名及仅含蓝牙字段的 JSON/URL/KV） */
+export function parseBleTargetQr(rawInput: string): ParsedBleQr | null {
+  const raw = rawInput.trim();
+  if (!raw) return null;
+
+  // 1. 纯 MAC 地址（12 位十六进制，可带冒号或短横线，不会与 16/20 位 SN 冲突）
+  const pureMac = normalizeBtMac(raw);
+  if (pureMac) {
+    return {
+      btMac: pureMac,
+      networkType: "unknown",
+      hardwareSeries: "unknown",
+      format: "ble_mac",
+      raw,
+    };
+  }
+
+  // 2. 纯 BLE 广播名称（如 FHK_E98A3F95163C）
+  if (/^FHK_[A-Za-z0-9_-]{4,32}$/i.test(raw)) {
+    const suffix = /([0-9A-Fa-f]{12})$/.exec(raw);
+    return {
+      btName: raw,
+      btMac: suffix ? normalizeBtMac(suffix[1]) : undefined,
+      networkType: "unknown",
+      hardwareSeries: "unknown",
+      format: "ble_name",
+      raw,
+    };
+  }
+
+  // 3. 完整雷达机身码
+  const full = parseRadarQr(raw);
+  if (full) {
+    return {
+      sn: full.sn,
+      btName: full.btName,
+      btMac: full.btMac,
+      inferredDeviceType: full.inferredDeviceType,
+      networkType: full.networkType,
+      hardwareSeries: full.hardwareSeries,
+      format: full.format,
+      raw,
+    };
+  }
+
+  // 4. 仅含蓝牙字段的 JSON
+  if (raw.startsWith("{") && raw.endsWith("}")) {
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>;
+      if (obj && typeof obj === "object") {
+        const bt = extractBtFromObj(obj);
+        if (bt.btName || bt.btMac) {
+          return {
+            btName: bt.btName,
+            btMac: bt.btMac,
+            networkType: "unknown",
+            hardwareSeries: "unknown",
+            format: "bt_json",
+            raw,
+          };
+        }
+      }
+    } catch {
+      /* 忽略非法 JSON */
+    }
+  }
+
+  // 5. 仅含蓝牙字段的 URL
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const bt = extractBtFromUrl(new URL(raw));
+      if (bt.btName || bt.btMac) {
+        return {
+          btName: bt.btName,
+          btMac: bt.btMac,
+          networkType: "unknown",
+          hardwareSeries: "unknown",
+          format: "url",
+          raw,
+        };
+      }
+    } catch {
+      /* 忽略 URL 解析失败 */
+    }
+    return null;
+  }
+
+  // 6. 仅含蓝牙字段的键值对
+  const kvBt = extractBtFromKv(raw);
+  if (kvBt.btName || kvBt.btMac) {
+    return {
+      btName: kvBt.btName,
+      btMac: kvBt.btMac,
+      networkType: "unknown",
+      hardwareSeries: "unknown",
+      format: "kv",
       raw,
     };
   }

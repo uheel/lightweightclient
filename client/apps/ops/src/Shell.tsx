@@ -23,6 +23,7 @@ import "./workspace/workspace.css";
 
 // 17 个重型模块与监控模式按需拆包加载，缩短冷启动解析耗时
 const DevicesPage = lazy(() => import("./pages/DevicesPage"));
+const DeliveryPage = lazy(() => import("./pages/DeliveryPage"));
 const RoomsPage = lazy(() => import("./pages/RoomsPage"));
 const SpacesPage = lazy(() => import("./pages/SpacesPage"));
 const AlertsPage = lazy(() => import("./pages/AlertsPage"));
@@ -49,7 +50,7 @@ function PaneFallback() {
   );
 }
 
-const PANE_ORDER: NavKey[] = ["devices", "spaces", "rooms", "scenes", "members", "caregivers", "alerts", "processTypes", "realtime", "settings", "menus", "dataWall", "wallSettings", "gaitSensors", "gaitUsers", "gaitRecords"];
+const PANE_ORDER: NavKey[] = ["devices", "spaces", "delivery", "rooms", "scenes", "members", "caregivers", "alerts", "processTypes", "realtime", "settings", "menus", "dataWall", "wallSettings", "gaitSensors", "gaitUsers", "gaitRecords"];
 
 async function logout() {
   await stopRealtime();
@@ -218,6 +219,8 @@ export default function Shell({ s }: { s: Session }) {
                           <DevicesPage />
                         ) : k === "spaces" ? (
                           <SpacesPage />
+                        ) : k === "delivery" ? (
+                          <DeliveryPage />
                         ) : k === "rooms" ? (
                           <RoomsPage />
                         ) : k === "scenes" ? (

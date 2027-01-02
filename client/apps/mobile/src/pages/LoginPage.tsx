@@ -1,5 +1,5 @@
-﻿import { useState } from "react";
-import { Radio, Server, Trash2 } from "lucide-react";
+﻿import { useRef, useState, type RefObject } from "react";
+import { Server, Trash2 } from "lucide-react";
 import {
   addRecentServer,
   buildServerUrl,
@@ -15,19 +15,30 @@ import {
   type Session,
 } from "@radar/core/runtime";
 import { BottomSheet } from "../components/BottomSheet";
+import { APP_NAME, BrandLogo } from "../components/BrandLogo";
+import {
+  PredictiveBackSurface,
+  type PredictiveBackSurfaceHandle,
+} from "../components/PredictiveBackSurface";
+import { BACK_PRIORITY } from "../native/predictiveBack";
 import type { AppRoleMode } from "../storage/installerPrefs";
 
 export function LoginPage({
   roleMode,
+  underlayRef,
+  scrimRef,
   onSwitchRole,
   onLoggedIn,
   expiredHint,
 }: {
   roleMode: AppRoleMode;
+  underlayRef?: RefObject<HTMLElement | null>;
+  scrimRef?: RefObject<HTMLDivElement | null>;
   onSwitchRole: () => void;
   onLoggedIn: (s: Session) => void;
   expiredHint?: boolean;
 }) {
+  const surfaceRef = useRef<PredictiveBackSurfaceHandle>(null);
   const isSimple = roleMode === "simple";
   const saved = loadPrefs();
   const initialSrv = isSimple
@@ -81,13 +92,23 @@ export function LoginPage({
   }
 
   return (
-    <div className="m-login-page" data-role={roleMode}>
+    <PredictiveBackSurface
+      enabled={true}
+      priority={BACK_PRIORITY.TAB_OR_PAGE}
+      hasUnderlay={!!underlayRef}
+      underlayRef={underlayRef}
+      scrimRef={scrimRef}
+      surfaceRef={surfaceRef}
+      onBack={onSwitchRole}
+      className={underlayRef ? "m-login-page m-pb-overlay" : "m-login-page"}
+      dataRole={roleMode}
+    >
       <div className="m-login-brand">
         <div className="m-login-brand-row">
           <div className="m-login-logo">
-            <Radio size={22} />
+            <BrandLogo size={44} />
           </div>
-          <h1>雷达快配</h1>
+          <h1>{APP_NAME}</h1>
         </div>
         <p>{isSimple ? "智慧康养守护 · 实时看护、睡眠数据与告警管理" : "现场装机工具 · 扫码配网、建房与调试"}</p>
       </div>
@@ -154,7 +175,7 @@ export function LoginPage({
             type="button"
             className="m-btn m-btn-ghost m-btn-sm"
             style={{ color: "var(--rc-primary)", fontWeight: 500 }}
-            onClick={onSwitchRole}
+            onClick={() => (surfaceRef.current ? surfaceRef.current.triggerBack() : onSwitchRole())}
           >
             当前：{isSimple ? "家属 / 护理模式" : "安装 / 运维模式"} · 切换身份
           </button>
@@ -244,6 +265,6 @@ export function LoginPage({
           </button>
         </BottomSheet>
       )}
-    </div>
+    </PredictiveBackSurface>
   );
 }

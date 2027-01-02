@@ -2,6 +2,7 @@
 import {
   Bluetooth,
   Building2,
+  CloudUpload,
   GalleryHorizontalEnd,
   HeartHandshake,
   LayoutList,
@@ -28,7 +29,10 @@ import {
   type InstallerPrefs,
   type UserHomeViewMode,
 } from "../storage/installerPrefs";
+import { APP_NAME } from "../components/BrandLogo";
+import { DeliverySyncSheet } from "../components/delivery/DeliverySyncSheet";
 import { useToast } from "../components/Toast";
+import { deliverySync, subscribeDeliveryChanges } from "../delivery/syncEngine";
 
 export function ProfileTab({
   s,
@@ -59,12 +63,42 @@ export function ProfileTab({
   const toast = useToast();
   const [prefs, setPrefs] = useState<InstallerPrefs>(() => loadInstallerPrefs());
   const [bleSupported, setBleSupported] = useState(false);
+  const [deliveryQueuedCount, setDeliveryQueuedCount] = useState(0);
+  const [deliveryDraftCount, setDeliveryDraftCount] = useState(0);
+  const [deliverySyncOpen, setDeliverySyncOpen] = useState(false);
+  const [flushingDelivery, setFlushingDelivery] = useState(false);
 
   useEffect(() => {
     const adapter = getBleProvisioningAdapter();
     if (!adapter) return;
     void adapter.isSupported().then(setBleSupported, () => setBleSupported(false));
   }, []);
+
+  useEffect(() => {
+    if (!isSimple) {
+      const refreshDelivery = () => {
+        void deliverySync.listCurrentOrgDrafts().then((list) => {
+          setDeliveryQueuedCount(list.filter((d) => d.status === "queued" || d.status === "error").length);
+          setDeliveryDraftCount(list.filter((d) => d.status === "draft").length);
+        });
+      };
+      refreshDelivery();
+      return subscribeDeliveryChanges(refreshDelivery);
+    }
+  }, [isSimple, s.orgId]);
+
+  async function handleFlushDeliveryQueue() {
+    setFlushingDelivery(true);
+    try {
+      const res = await deliverySync.flushCurrentOrgQueue();
+      toast(
+        `实施档案回传完成：成功 ${res.synced} 份${res.failed ? `，待重试 ${res.failed} 份` : ""}`,
+        res.failed ? "warn" : "ok",
+      );
+    } finally {
+      setFlushingDelivery(false);
+    }
+  }
 
   function togglePref(key: "hapticOnAngleOk" | "soundOnAngleOk" | "autoScanNext") {
     const next = saveInstallerPrefs({ [key]: !prefs[key] });
@@ -321,6 +355,45 @@ export function ProfileTab({
         </div>
       )}
 
+      {/* 仅运维模式展示：业务平台现场实施档案离线队列 */}
+      {!isSimple && (
+        <div className="m-card">
+          <div className="m-card-head">
+            <h3><CloudUpload size={15} color="var(--rc-primary)" /> 现场实施档案队列</h3>
+            <span className={`m-chip ${deliveryQueuedCount > 0 ? "warn" : "ok"}`}>
+              {deliveryQueuedCount > 0 ? `${deliveryQueuedCount} 份待传` : "已同步"}
+            </span>
+          </div>
+          <div className="small muted" style={{ marginBottom: 8 }}>
+            现场勘察记录、点位验收与项目总验收直接归档至当前业务平台机构，支持弱网离线缓存与断点续传。
+          </div>
+          <div className="m-row" style={{ justifyContent: "space-between", gap: 8 }}>
+            <span className="small">
+              待回传 <b>{deliveryQueuedCount}</b> 份 · 本地草稿 <b>{deliveryDraftCount}</b> 份
+            </span>
+            <div className="m-row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className="m-btn m-btn-soft m-btn-sm"
+                onClick={() => setDeliverySyncOpen(true)}
+              >
+                管理队列
+              </button>
+              {deliveryQueuedCount > 0 && (
+                <button
+                  type="button"
+                  className="m-btn m-btn-primary m-btn-sm"
+                  disabled={flushingDelivery}
+                  onClick={() => void handleFlushDeliveryQueue()}
+                >
+                  {flushingDelivery ? "回传中…" : "一键同步"}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <button
         type="button"
         className="m-btn m-btn-danger m-btn-block"
@@ -334,8 +407,10 @@ export function ProfileTab({
       </button>
 
       <div className="small muted" style={{ textAlign: "center", marginTop: 14 }}>
-        雷达快配 v0.1.0{!isSimple ? " · com.igoodlife.radar.setup" : ""}
+        {APP_NAME} v0.2.0{!isSimple ? " · com.igoodlife.radar.setup" : ""}
       </div>
+
+      <DeliverySyncSheet open={deliverySyncOpen} onClose={() => setDeliverySyncOpen(false)} />
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  QrCode,
   Radio,
   RefreshCw,
   Settings2,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import { deviceLink, isAbortError, platformNow } from "@radar/core/runtime";
 import { getDeviceReport, getRadars, type DeviceReport } from "@radar/setup/api/device";
+import type { ParsedBleQr } from "@radar/setup/qr";
 import {
   checkProvisioningPreflight,
   diagnoseBleFailure,
@@ -48,7 +50,7 @@ import {
   type WifiCredentials,
   type WifiSecurityType,
 } from "@radar/setup/provisioning";
-import { hapticLight, hapticSuccess, playLevelOkTone } from "../native/bridge";
+import { hapticLight, hapticSuccess, isNativeMobile, nativeScanBleQr, playLevelOkTone } from "../native/bridge";
 import {
   cacheDeviceBtInfo,
   getCachedBtInfo,
@@ -58,6 +60,7 @@ import {
   type SavedWifiProfile,
 } from "../storage/installerPrefs";
 import { BottomSheet } from "./BottomSheet";
+import { MockScannerSheet } from "./MockScannerSheet";
 import { useToast } from "./Toast";
 
 type RunPhase = "idle" | "running" | "done" | "error";
@@ -134,9 +137,17 @@ export function ProvisioningSheet({
     permissionsGranted: false,
   });
 
-  // 目标蓝牙设备（优先使用扫码/props 传入，其次读本地缓存，也可现场扫描选中）
+  // 目标蓝牙设备（优先使用扫码/props 传入，其次读本地缓存，也可现场扫码或扫描选中）
   const [targetBtName, setTargetBtName] = useState<string | undefined>(btName);
   const [targetBtMac, setTargetBtMac] = useState<string | undefined>(btMac);
+  const [scannedSn, setScannedSn] = useState("");
+  const [scannedDeviceType, setScannedDeviceType] = useState<number | undefined>(undefined);
+  const [targetSource, setTargetSource] = useState<"initial" | "qr" | "ble_scan" | null>(null);
+  const [mockScanOpen, setMockScanOpen] = useState(false);
+  const [scanningQr, setScanningQr] = useState(false);
+
+  const effectiveSn = sn || scannedSn;
+  const effectiveDeviceType = deviceType ?? scannedDeviceType;
 
   // 附近蓝牙扫描
   const [bleScanOpen, setBleScanOpen] = useState(false);
@@ -197,6 +208,8 @@ export function ProvisioningSheet({
 
   const abortRef = useRef<AbortController | null>(null);
   const prevOnlineRef = useRef(online);
+  const wasOpenRef = useRef(false);
+  const prevSnRef = useRef(sn);
   const provisionedAtRef = useRef<number>(0);
   const wasOnlineBeforeRunRef = useRef(false);
   const lastWifiRef = useRef<WifiCredentials | null>(null);
@@ -205,14 +218,22 @@ export function ProvisioningSheet({
 
   const effectiveOnline = phase === "done" && wasOnlineBeforeRunRef.current ? polledOnline : online || polledOnline;
 
-  // 打开抽屉时初始化目标蓝牙、历史 Wi-Fi 与默认 MQTT
+  // 打开抽屉或外部 sn 切换时初始化目标蓝牙、历史 Wi-Fi 与默认 MQTT（避免回调回填 btName/btMac 触发整表重置）
   useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false;
+      setMockScanOpen(false);
       void stopBleScan();
       abortRef.current?.abort();
       abortRef.current = null;
       return;
     }
+
+    const opening = !wasOpenRef.current;
+    const snChanged = prevSnRef.current !== sn;
+    wasOpenRef.current = true;
+    prevSnRef.current = sn;
+    if (!opening && !snChanged) return;
 
     const prefs = loadInstallerPrefs();
     setSavedProfiles(prefs.wifiProfiles);
@@ -222,6 +243,10 @@ export function ProvisioningSheet({
     const resolvedMac = btMac || cached?.btMac;
     setTargetBtName(resolvedName);
     setTargetBtMac(resolvedMac);
+    setScannedSn("");
+    setScannedDeviceType(undefined);
+    setTargetSource(resolvedName || resolvedMac ? "initial" : null);
+    setMockScanOpen(false);
 
     // 预填最近使用过的 Wi-Fi（如果当前表单为空）
     if (!ssid && prefs.wifiProfiles.length > 0) {
@@ -269,14 +294,24 @@ export function ProvisioningSheet({
     setProgress({ current: 0, total: 0 });
     setStatusText("");
     setWifiPickerOpen(false);
-    setBleScanOpen(!resolvedMac && !resolvedName);
+    setBleScanOpen(false);
     wasOnlineBeforeRunRef.current = false;
     lastUnmatchedRepliesRef.current = undefined;
     diagSeqRef.current++;
 
     void refreshBleStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sn, btName, btMac, serverUrl, snRegistered]);
+  }, [open, sn, serverUrl, snRegistered]);
+
+  // 外部异步补齐 btName/btMac 时仅在本地为空时同步，避免覆盖已扫码/已选中的目标或重置表单
+  useEffect(() => {
+    if (!open) return;
+    if (btName) setTargetBtName((cur) => cur || btName);
+    if (btMac) setTargetBtMac((cur) => cur || btMac);
+    if (btName || btMac) {
+      setTargetSource((cur) => cur ?? "initial");
+    }
+  }, [open, btName, btMac]);
 
   // 监听设备上线：配网完成后一旦检测到上线，给出震动与提示音反馈
   useEffect(() => {
@@ -284,26 +319,28 @@ export function ProvisioningSheet({
       hapticSuccess(true);
       playLevelOkTone(true);
       setNetDiagnostics(null);
-      toast(`设备 ${sn} 已成功连网在线！`, "ok");
+      toast(`设备 ${effectiveSn} 已成功连网在线！`, "ok");
       onOnlineDetected?.();
     }
     prevOnlineRef.current = effectiveOnline;
-  }, [open, effectiveOnline, phase, sn, toast, onOnlineDetected]);
+  }, [open, effectiveOnline, phase, effectiveSn, toast, onOnlineDetected]);
 
   // 阶段 3：下发完成后自带 4 秒在线检测（补齐 DevicesTab 入口未轮询与重配网确认问题）
   useEffect(() => {
-    if (!open || phase !== "done" || !sn || effectiveOnline) return;
+    if (!open || phase !== "done" || !effectiveSn || effectiveOnline) return;
     const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const checkOnline = async () => {
       try {
         const [rep, list] = await Promise.all([
-          getDeviceReport(sn, deviceType, undefined, { signal: ac.signal, priority: "high" }).catch(() => ({} as DeviceReport)),
+          getDeviceReport(effectiveSn, effectiveDeviceType, undefined, { signal: ac.signal, priority: "high" }).catch(
+            () => ({} as DeviceReport),
+          ),
           getRadars({ signal: ac.signal, priority: "low" }).catch(() => []),
         ]);
         if (ac.signal.aborted) return;
-        const dev = list.find((x) => x.sn.toLowerCase() === sn.toLowerCase());
+        const dev = list.find((x) => x.sn.toLowerCase() === effectiveSn.toLowerCase());
         if (list.length > 0 || snRegistered !== undefined) {
           setDetectedRegistered(dev ? true : (snRegistered ?? false));
         }
@@ -329,7 +366,7 @@ export function ProvisioningSheet({
       clearTimeout(initialTimer);
       if (timer) clearTimeout(timer);
     };
-  }, [open, phase, sn, deviceType, effectiveOnline, snRegistered]);
+  }, [open, phase, effectiveSn, effectiveDeviceType, effectiveOnline, snRegistered]);
 
   // 阶段 3：60s（独立入口 45s）联网等待倒计时；超时后自动执行多信号连网原因诊断
   useEffect(() => {
@@ -456,12 +493,107 @@ export function ProvisioningSheet({
     const name = dev.name || mac;
     setTargetBtMac(mac);
     setTargetBtName(name);
+    setTargetSource("ble_scan");
     setBleScanOpen(false);
-    if (sn) {
-      cacheDeviceBtInfo(sn, { btName: name, btMac: mac, deviceType });
+    if (phase === "error") {
+      setPhase("idle");
+      setErrorMsg("");
+      setBleFailureDiag(null);
+    }
+    if (effectiveSn) {
+      cacheDeviceBtInfo(effectiveSn, { btName: name, btMac: mac, deviceType: effectiveDeviceType });
     }
     onBtTargetChange?.({ btName: name, btMac: mac });
     toast(`已选中蓝牙设备 ${name}`, "ok");
+  }
+
+  async function handleScanQrForBle() {
+    if (phase === "running" || scanningQr) return;
+    hapticLight();
+    await stopBleScan();
+    if (!isNativeMobile()) {
+      setMockScanOpen(true);
+      return;
+    }
+    setScanningQr(true);
+    try {
+      const res = await nativeScanBleQr();
+      if (!res) return;
+      if (!res.parsed) {
+        toast("未能从二维码中识别蓝牙地址或雷达 SN，请对准机身标签二维码重试", "warn");
+        return;
+      }
+      applyBleQr(res.parsed);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "扫码已取消或未授予相机权限", "warn");
+    } finally {
+      setScanningQr(false);
+    }
+  }
+
+  function applyBleQr(parsed: ParsedBleQr) {
+    setMockScanOpen(false);
+    if (sn && parsed.sn && parsed.sn.toLowerCase() !== sn.toLowerCase()) {
+      if (parsed.btName || parsed.btMac) {
+        cacheDeviceBtInfo(parsed.sn, {
+          btName: parsed.btName,
+          btMac: parsed.btMac,
+          deviceType: parsed.inferredDeviceType,
+        });
+      }
+      toast(`扫码设备 SN（…${parsed.sn.slice(-6)}）与当前设备（…${sn.slice(-6)}）不一致，请核对机身标签`, "warn");
+      return;
+    }
+
+    const cacheKey = sn || parsed.sn;
+    const cached = cacheKey ? getCachedBtInfo(cacheKey) : undefined;
+    const nextBtName = parsed.btName || cached?.btName;
+    const nextBtMac = parsed.btMac || cached?.btMac;
+    const usedCache = !parsed.btName && !parsed.btMac && !!(cached?.btName || cached?.btMac);
+
+    if (!sn && parsed.sn) {
+      setScannedSn(parsed.sn);
+      setScannedDeviceType(parsed.inferredDeviceType ?? cached?.deviceType);
+      setPolledOnline(false);
+      setDetectedRegistered(undefined);
+    }
+
+    if (!nextBtName && !nextBtMac) {
+      if (parsed.networkType === "4g") {
+        toast("识别为 4G 版设备，二维码不含蓝牙地址；如需蓝牙修改服务器，请点击「扫描附近」", "warn");
+      } else {
+        toast("该二维码不含蓝牙地址，请确认雷达蓝灯闪烁并从下方附近列表选择", "warn");
+        setBleScanOpen(true);
+        if (bleStatus.supported) void startBleScan();
+      }
+      return;
+    }
+
+    void stopBleScan();
+    setTargetBtName(nextBtName);
+    setTargetBtMac(nextBtMac);
+    setTargetSource("qr");
+    setBleScanOpen(false);
+    if (phase === "error" || phase === "done") {
+      setPhase("idle");
+      setErrorMsg("");
+      setBleFailureDiag(null);
+      setNetDiagnostics(null);
+      setProbeSummary({});
+      setPacketLogs([]);
+      setProgress({ current: 0, total: 0 });
+      setStatusText("");
+    }
+    if (cacheKey) {
+      cacheDeviceBtInfo(cacheKey, {
+        btName: nextBtName,
+        btMac: nextBtMac,
+        deviceType: effectiveDeviceType ?? parsed.inferredDeviceType,
+      });
+    }
+    onBtTargetChange?.({ btName: nextBtName, btMac: nextBtMac });
+    hapticSuccess(true);
+    toast(`已扫码锁定蓝牙 ${nextBtName || nextBtMac}${usedCache ? "（来自本地缓存）" : ""}`, "ok");
   }
 
   async function handleScanWifi() {
@@ -620,8 +752,8 @@ export function ProvisioningSheet({
         mqttProbe,
         bleReappeared,
         bleProbeDone,
-        sn: sn || undefined,
-        snRegisteredInOrg: sn ? detectedRegistered : undefined,
+        sn: effectiveSn || undefined,
+        snRegisteredInOrg: effectiveSn ? detectedRegistered : undefined,
         unmatchedReplies: lastUnmatchedRepliesRef.current,
       });
       setNetDiagnostics(items);
@@ -698,7 +830,7 @@ export function ProvisioningSheet({
       : `${wifi.mqtt?.server || ""}:${wifi.mqtt?.port || 1883}`;
     const lines = [
       "=== 雷达配网诊断报告 ===",
-      `设备 SN: ${sn || "未绑定（独立配网）"}`,
+      `设备 SN: ${effectiveSn || "未绑定（独立配网）"}`,
       `设备蓝牙: ${targetBtName || "-"} (${targetBtMac || "-"})`,
       `目标 Wi-Fi: ${wifi.ssid} | 模式: ${wifi.security || "WPA2-个人"} | 密码: ${pwdValidation.isOpen ? "留空（开放）" : `已填(${pwdValidation.length}位)`}`,
       ap
@@ -730,8 +862,7 @@ export function ProvisioningSheet({
       return;
     }
     if (!targetBtMac && !targetBtName) {
-      setBleScanOpen(true);
-      toast("请先点击「扫描附近」选择待配网雷达", "warn");
+      toast("请先「扫码连接」或「扫描附近」选择待配网雷达", "warn");
       return;
     }
     if (!ssid.trim()) {
@@ -855,8 +986,8 @@ export function ProvisioningSheet({
 
     const res = await adapter.scanAndProvision(
       {
-        sn: sn || targetBtMac || targetBtName || "",
-        deviceType,
+        sn: effectiveSn || targetBtMac || targetBtName || "",
+        deviceType: effectiveDeviceType,
         btName: targetBtName,
         btMac: targetBtMac,
       },
@@ -876,7 +1007,7 @@ export function ProvisioningSheet({
     if (res.ok) {
       hapticSuccess(true);
       provisionedAtRef.current = Date.now();
-      setWaitSecondsLeft(sn ? NETWORK_WAIT_SECONDS : STANDALONE_CHECK_SECONDS);
+      setWaitSecondsLeft(effectiveSn ? NETWORK_WAIT_SECONDS : STANDALONE_CHECK_SECONDS);
       setPhase("done");
       setStatusText(res.message || "配置已全部写入，雷达正在重启联网（约 30～60 秒）");
       toast(
@@ -911,6 +1042,7 @@ export function ProvisioningSheet({
     if (phase === "running") {
       abortRef.current?.abort();
     }
+    setMockScanOpen(false);
     void stopBleScan();
     onClose();
   }
@@ -918,6 +1050,7 @@ export function ProvisioningSheet({
   const pct = progress.total > 0 ? Math.min(100, Math.round((progress.current / progress.total) * 100)) : 0;
 
   return (
+    <>
     <BottomSheet open={open} title="雷达配网" onClose={handleClose}>
       {/* 新添加 Wi-Fi 设备后的步骤引导确认条 */}
       {justAdded && !effectiveOnline && (
@@ -927,8 +1060,8 @@ export function ProvisioningSheet({
         </div>
       )}
 
-      {/* 在线检测状态条（仅在关联到具体 SN 时展示） */}
-      {sn && (
+      {/* 在线检测状态条（绑定了 SN 或下发完成/已检测到上线时展示） */}
+      {(sn || phase === "done" || effectiveOnline) && effectiveSn && (
         <div
           className={effectiveOnline ? "m-info-banner" : "m-warn-banner"}
           style={{ marginBottom: 12, display: "flex", alignItems: "center", gap: 8 }}
@@ -936,12 +1069,12 @@ export function ProvisioningSheet({
           <Wifi size={16} style={{ flexShrink: 0 }} />
           <span>
             {effectiveOnline
-              ? `设备 ${sn} 已成功在线！可直接关闭本页继续配置。`
+              ? `设备 ${effectiveSn} 已成功在线！可直接关闭本页继续配置。`
               : phase === "done"
                 ? waitSecondsLeft > 0
-                  ? `配网数据已写入，正在每 4 秒检测 ${sn} 重启上线（剩余 ${waitSecondsLeft}s）…`
-                  : `已等待超 ${NETWORK_WAIT_SECONDS} 秒仍未检测到 ${sn} 上线，请查看下方适配原因排查`
-                : `正在每 4 秒自动检测 ${sn} 上线状态…`}
+                  ? `配网数据已写入，正在每 4 秒检测 ${effectiveSn} 重启上线（剩余 ${waitSecondsLeft}s）…`
+                  : `已等待超 ${NETWORK_WAIT_SECONDS} 秒仍未检测到 ${effectiveSn} 上线，请查看下方适配原因排查`
+                : `正在每 4 秒自动检测 ${effectiveSn} 上线状态…`}
           </span>
         </div>
       )}
@@ -993,33 +1126,48 @@ export function ProvisioningSheet({
                 <Bluetooth size={18} />
               </div>
               <div style={{ minWidth: 0, flex: 1 }}>
-                <b style={{ fontSize: 13.5, display: "block" }}>
-                  {targetBtName || targetBtMac || "未绑定蓝牙地址"}
-                </b>
+                <div className="m-ble-target-title-row">
+                  <b>{targetBtName || targetBtMac || "未绑定蓝牙地址"}</b>
+                  {targetSource === "qr" && <span className="m-chip ok">扫码锁定</span>}
+                  {targetSource === "ble_scan" && <span className="m-chip">附近选中</span>}
+                </div>
                 <span className="mono small muted" style={{ display: "block", marginTop: 2 }}>
                   {targetBtMac
-                    ? `MAC: ${targetBtMac}${sn ? ` · SN …${sn.slice(-6)}` : ""}`
-                    : sn
-                      ? `SN: ${sn} · 点击右侧扫描附近雷达`
-                      : "请确保雷达已通电且蓝灯闪烁（配网模式）"}
+                    ? `MAC: ${targetBtMac}${effectiveSn ? ` · SN …${effectiveSn.slice(-6)}` : ""}`
+                    : effectiveSn
+                      ? `SN: ${effectiveSn} · 请扫码连接或扫描附近雷达`
+                      : "请扫描机身二维码，或搜索附近蓝灯闪烁的雷达"}
                 </span>
               </div>
-              <button
-                type="button"
-                className="m-btn m-btn-sm m-btn-soft"
-                disabled={phase === "running"}
-                onClick={() => {
-                  if (scanningBle) {
-                    void stopBleScan();
-                  } else {
-                    void startBleScan();
-                  }
-                }}
-              >
-                <BluetoothSearching size={14} />
-                {scanningBle ? "停止" : targetBtMac || targetBtName ? "重扫" : "扫描附近"}
-              </button>
             </div>
+
+            {phase !== "running" && (
+              <div className="m-ble-target-actions">
+                <button
+                  type="button"
+                  className={`m-btn m-btn-sm ${targetBtMac || targetBtName ? "m-btn-soft" : "m-btn-primary"}`}
+                  disabled={scanningQr}
+                  onClick={() => void handleScanQrForBle()}
+                >
+                  <QrCode size={15} />
+                  {targetBtMac || targetBtName ? "重新扫码" : "扫码连接"}
+                </button>
+                <button
+                  type="button"
+                  className="m-btn m-btn-sm m-btn-soft"
+                  onClick={() => {
+                    if (scanningBle) {
+                      void stopBleScan();
+                    } else {
+                      void startBleScan();
+                    }
+                  }}
+                >
+                  <BluetoothSearching size={15} />
+                  {scanningBle ? "停止扫描" : targetBtMac || targetBtName ? "重扫附近" : "扫描附近"}
+                </button>
+              </div>
+            )}
 
             {/* 附近蓝牙设备扫描列表 */}
             {bleScanOpen && (
@@ -1125,14 +1273,33 @@ export function ProvisioningSheet({
                     ))}
                   </ul>
                   {bleFailureDiag.quickFix && bleFailureDiag.quickFix !== "retry" && bleFailureDiag.quickFixLabel && (
-                    <button
-                      type="button"
-                      className="m-btn m-btn-sm m-btn-soft"
-                      style={{ marginTop: 8 }}
-                      onClick={() => applyQuickFix(bleFailureDiag.quickFix)}
-                    >
-                      {bleFailureDiag.quickFixLabel}
-                    </button>
+                    bleFailureDiag.quickFix === "open_ble_scan" ? (
+                      <div className="m-row" style={{ marginTop: 8, gap: 8 }}>
+                        <button
+                          type="button"
+                          className="m-btn m-btn-sm m-btn-soft"
+                          onClick={() => void handleScanQrForBle()}
+                        >
+                          <QrCode size={14} /> 扫码重选蓝牙
+                        </button>
+                        <button
+                          type="button"
+                          className="m-btn m-btn-sm m-btn-soft"
+                          onClick={() => applyQuickFix(bleFailureDiag.quickFix)}
+                        >
+                          {bleFailureDiag.quickFixLabel}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="m-btn m-btn-sm m-btn-soft"
+                        style={{ marginTop: 8 }}
+                        onClick={() => applyQuickFix(bleFailureDiag.quickFix)}
+                      >
+                        {bleFailureDiag.quickFixLabel}
+                      </button>
+                    )
                   )}
                 </div>
               )}
@@ -1156,16 +1323,16 @@ export function ProvisioningSheet({
                         <div className="m-row" style={{ justifyContent: "space-between", gap: 8 }}>
                           <span className="small" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
                             <Loader2 size={14} className="spin" color="var(--rc-primary)" />
-                            {sn ? "正在监测雷达重启连网…" : "雷达正在重启联网，稍后自动复查蓝牙状态…"}
+                            {effectiveSn ? "正在监测雷达重启连网…" : "雷达正在重启联网，稍后自动复查蓝牙状态…"}
                           </span>
                           <span className="mono small muted">{waitSecondsLeft}s</span>
                         </div>
                         <div className="small muted" style={{ marginTop: 4 }}>
-                          {sn
+                          {effectiveSn
                             ? "通常 15～60 秒内上线；若超时未连上，将自动探测 MQTT 端口与蓝牙状态并给出适配原因。"
                             : "当前为独立蓝牙配网（未关联 SN），将在倒计时结束后检测设备是否退回待配网模式。"}
                         </div>
-                        {waitSecondsLeft <= (sn ? NETWORK_WAIT_SECONDS - 20 : STANDALONE_CHECK_SECONDS - 15) && !diagRunning && (
+                        {waitSecondsLeft <= (effectiveSn ? NETWORK_WAIT_SECONDS - 20 : STANDALONE_CHECK_SECONDS - 15) && !diagRunning && (
                           <button
                             type="button"
                             className="m-btn m-btn-sm m-btn-ghost"
@@ -1189,7 +1356,7 @@ export function ProvisioningSheet({
                         <div className="m-row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                           <div className="m-ble-diag-head">
                             <Stethoscope size={15} color="#b45309" style={{ flexShrink: 0 }} />
-                            <b>{sn ? "连网超时 · 适配原因排查" : "联网状态复查与排查建议"}</b>
+                            <b>{effectiveSn ? "连网超时 · 适配原因排查" : "联网状态复查与排查建议"}</b>
                           </div>
                           <button
                             type="button"
@@ -1336,11 +1503,19 @@ export function ProvisioningSheet({
                         style={{ flex: 1 }}
                         onClick={() => {
                           setPhase("idle");
-                          setNetDiagnostics(null);
+                          setScannedSn("");
+                          setScannedDeviceType(undefined);
                           setTargetBtMac(undefined);
                           setTargetBtName(undefined);
-                          setBleScanOpen(true);
-                          if (bleStatus.supported) void startBleScan();
+                          setTargetSource(null);
+                          setPolledOnline(false);
+                          setDetectedRegistered(undefined);
+                          setNetDiagnostics(null);
+                          setProbeSummary({});
+                          setPacketLogs([]);
+                          setProgress({ current: 0, total: 0 });
+                          setStatusText("");
+                          setBleScanOpen(false);
                         }}
                       >
                         配下一台
@@ -1866,5 +2041,13 @@ export function ProvisioningSheet({
           )}
       </div>
     </BottomSheet>
+    <MockScannerSheet
+      open={mockScanOpen}
+      onClose={() => setMockScanOpen(false)}
+      mode="ble"
+      zIndex={120}
+      onBleResult={applyBleQr}
+    />
+    </>
   );
 }

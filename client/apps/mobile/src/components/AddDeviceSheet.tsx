@@ -136,7 +136,13 @@ export function AddDeviceSheet({
         : "未能按 SN 规则识别 Wi-Fi / 4G，确认添加后直接进入配置页，可按需手动发起配网。";
 
   return (
-    <BottomSheet open={open && !!parsed} title="添加新设备" onClose={() => !saving && onClose()}>
+    <BottomSheet
+      open={open && !!parsed}
+      title="添加新设备"
+      canDismiss={!saving}
+      onBlocked={() => toast("正在提交设备，请稍候", "info")}
+      onClose={() => !saving && onClose()}
+    >
       {parsed && (
         <div>
           {/* 设备识别摘要卡 */}

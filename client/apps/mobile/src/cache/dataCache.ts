@@ -1,4 +1,6 @@
 import { api } from "@radar/core/runtime";
+import { getDeliveryIndex, type DeliveryOrgIndex } from "@radar/setup/api/delivery";
+import { clearOssFolderCache } from "@radar/setup/api/oss";
 import { getMasters, type Master } from "@radar/setup/api/master";
 import { getRadars, getRadarTypes, type Radar } from "@radar/setup/api/device";
 import { getRoomDesign, getRooms, type Room, type RoomDesign } from "@radar/setup/api/room";
@@ -52,6 +54,7 @@ const TTL = {
   masters: 5 * 60_000,
   roomDesign: 60_000,
   deviceScenes: 30_000,
+  deliveryIndex: 30_000,
 };
 
 function readPersisted<T>(key: string): CacheEntry<T> | undefined {
@@ -227,6 +230,28 @@ export function fetchRoomDesignCached(orgId: string, roomId: string, force = fal
   );
 }
 
+export function peekDeliveryIndex(orgId: string) {
+  return peekCache<DeliveryOrgIndex>(k(orgId, "deliveryIndex"), true);
+}
+
+export function fetchDeliveryIndexCached(orgId: string, force = false) {
+  return loadCached<DeliveryOrgIndex>(
+    k(orgId, "deliveryIndex"),
+    TTL.deliveryIndex,
+    () => getDeliveryIndex({ priority: "normal" }),
+    { force, persist: true },
+  );
+}
+
+export function invalidateDeliveryIndex(orgId: string) {
+  mem.delete(k(orgId, "deliveryIndex"));
+  try {
+    localStorage.removeItem(PERSIST_PREFIX + k(orgId, "deliveryIndex"));
+  } catch {
+    /* 忽略 */
+  }
+}
+
 /** 写操作（建房/配网/保存布置）后失效相关缓存 */
 export function invalidateOrgData(orgId: string, roomId?: string) {
   mem.delete(k(orgId, "radars"));
@@ -239,6 +264,7 @@ export function invalidateOrgData(orgId: string, roomId?: string) {
 export function clearMobileCache() {
   mem.clear();
   inflight.clear();
+  clearOssFolderCache();
   try {
     const rm: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {

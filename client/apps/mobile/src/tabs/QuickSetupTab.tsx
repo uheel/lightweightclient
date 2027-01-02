@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Bath,
   BedDouble,
@@ -12,6 +12,7 @@ import {
   List,
   Loader2,
   QrCode,
+  RefreshCw,
   Signal,
   Sofa,
   Wifi,
@@ -68,7 +69,8 @@ import {
   type ScenePresetKey,
 } from "@radar/setup/setup/presets";
 import { DEFAULT_ALARM_SENSITIVITY, supportsAlarmSensitivity } from "@radar/setup/setup/sensitivity";
-import { hapticSuccess, isNativeMobile, nativeScanBarcode, setBackButtonHandler } from "../native/bridge";
+import { hapticSuccess, isNativeMobile, nativeScanBarcode } from "../native/bridge";
+import { BACK_PRIORITY } from "../native/predictiveBack";
 import { cacheDeviceBtInfo, getCachedBtInfo, loadInstallerPrefs, saveInstallerPrefs } from "../storage/installerPrefs";
 import { getDeviceScenes, type LayoutRange } from "@radar/setup/api/scene";
 import { readExistingCallConfig, reconcileAlarmsFromScenes } from "../setup/readExistingConfig";
@@ -78,7 +80,12 @@ import { AdvancedOptionsContent } from "../components/AdvancedOptionsSheet";
 import { BottomSheet } from "../components/BottomSheet";
 import { MobileAngleCalibrator } from "../components/MobileAngleCalibrator";
 import { MockScannerSheet } from "../components/MockScannerSheet";
+import { OpsWorkOrderRmaSheet } from "../components/OpsWorkOrderRmaSheet";
 import { SelectField } from "../components/OptionPickerSheet";
+import {
+  PredictiveBackSurface,
+  type PredictiveBackSurfaceHandle,
+} from "../components/PredictiveBackSurface";
 import { ProvisioningSheet } from "../components/ProvisioningSheet";
 import { ProStageCanvas } from "../components/ProStageCanvas";
 import { RoomPickerSheet } from "../components/RoomPickerSheet";
@@ -104,6 +111,7 @@ type Mode = "home" | "form" | "exec";
 
 export function QuickSetupTab({
   s,
+  active = true,
   orgName,
   canSwitchOrg = false,
   onOpenOrgPicker,
@@ -114,10 +122,16 @@ export function QuickSetupTab({
   onOpenProfile,
   onDockVisibleChange,
   externalDevice,
+  externalOrigin = false,
+  externalUnderlayRef,
+  externalScrimRef,
   onClearExternal,
+  onReturnToOrigin,
+  onClearOrigin,
   onRefreshTrigger,
 }: {
   s: Session;
+  active?: boolean;
   orgName: string;
   canSwitchOrg?: boolean;
   onOpenOrgPicker?: () => void;
@@ -128,11 +142,20 @@ export function QuickSetupTab({
   onOpenProfile: () => void;
   onDockVisibleChange?: (visible: boolean) => void;
   externalDevice?: Radar | null;
+  externalOrigin?: boolean;
+  externalUnderlayRef?: RefObject<HTMLElement | null>;
+  externalScrimRef?: RefObject<HTMLDivElement | null>;
   onClearExternal?: () => void;
+  onReturnToOrigin?: () => void;
+  onClearOrigin?: () => void;
   onRefreshTrigger?: () => void;
 }) {
   const toast = useToast();
   const [mode, setMode] = useState<Mode>("home");
+  const homeUnderlayRef = useRef<HTMLDivElement>(null);
+  const underlayScrimRef = useRef<HTMLDivElement>(null);
+  const formSurfaceRef = useRef<PredictiveBackSurfaceHandle>(null);
+  const execSurfaceRef = useRef<PredictiveBackSurfaceHandle>(null);
 
   // 机构字典与空间数据
   const [radarTypes, setRadarTypes] = useState<{ value: number; label: string }[]>([]);
@@ -216,6 +239,7 @@ export function QuickSetupTab({
   const [manualSn, setManualSn] = useState("");
   const [provOpen, setProvOpen] = useState(false);
   const [standaloneProvOpen, setStandaloneProvOpen] = useState(false);
+  const [quickRmaOpen, setQuickRmaOpen] = useState(false);
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [angleOpen, setAngleOpen] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
@@ -237,10 +261,31 @@ export function QuickSetupTab({
   const liveMap = useLiveMap(mode === "form" && activeSn ? [activeSn] : []);
   const live = activeSn ? liveMap[activeSn] : undefined;
 
-  useEffect(() => {
+  const fromExternal = !!externalOrigin;
+  const activeUnderlayRef = fromExternal ? externalUnderlayRef : homeUnderlayRef;
+  const activeScrimRef = fromExternal ? externalScrimRef : underlayScrimRef;
+  const hasActiveUnderlay = !fromExternal || !!externalUnderlayRef;
+
+  function handleExitSubmode() {
+    setMode("home");
+    if (fromExternal && onReturnToOrigin) {
+      onReturnToOrigin();
+    }
+  }
+
+  // 处理来自「设备」Tab 的跳转重配：置于底栏显隐 effect 之前并同步执行，避免闪现快配首页
+  useLayoutEffect(() => {
+    if (!externalDevice) return;
+    openExistingDevice(externalDevice);
+    onClearExternal?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalDevice?.id]);
+
+  useLayoutEffect(() => {
+    if (!active) return;
     onDockVisibleChange?.(mode === "home");
     return () => onDockVisibleChange?.(true);
-  }, [mode, onDockVisibleChange]);
+  }, [active, mode, onDockVisibleChange]);
 
   const autoScanFiredRef = useRef(false);
   useEffect(() => {
@@ -251,6 +296,7 @@ export function QuickSetupTab({
     if (autoScanFiredRef.current) return;
     autoScanFiredRef.current = true;
     onAutoScanConsumed?.();
+    onClearOrigin?.();
     setMode("home");
     void triggerScan();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -309,33 +355,6 @@ export function QuickSetupTab({
     void loadOrgData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.orgId]);
-
-  // 处理来自「设备」Tab 的跳转重配
-  useEffect(() => {
-    if (!externalDevice) return;
-    openExistingDevice(externalDevice);
-    onClearExternal?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalDevice?.id]);
-
-  // Android 返回键：先关弹层，再退回快配首页
-  useEffect(() => {
-    setBackButtonHandler(() => {
-      if (roomPickerOpen) return setRoomPickerOpen(false), true;
-      if (canvasOpen) return setCanvasOpen(false), true;
-      if (angleOpen) return setAngleOpen(false), true;
-      if (advOpen) return setAdvOpen(false), true;
-      if (provOpen) return setProvOpen(false), setProvJustAdded(false), true;
-      if (standaloneProvOpen) return setStandaloneProvOpen(false), true;
-      if (pendingAddQr) return setPendingAddQr(null), true;
-      if (pickDevOpen) return setPickDevOpen(false), true;
-      if (manualOpen) return setManualOpen(false), true;
-      if (mockScanOpen) return setMockScanOpen(false), true;
-      if (mode === "form") return setMode("home"), true;
-      return false;
-    });
-    return () => setBackButtonHandler(null);
-  }, [roomPickerOpen, canvasOpen, angleOpen, advOpen, provOpen, standaloneProvOpen, pendingAddQr, pickDevOpen, manualOpen, mockScanOpen, mode]);
 
   // 型号变化时检查通话 / TTS 能力并重置不兼容选项
   useEffect(() => {
@@ -560,6 +579,7 @@ export function QuickSetupTab({
     // 1. 先查本地已缓存列表，命中直接进入雷达配置页
     const exist = existingRadars.find((d) => d.sn.toLowerCase() === parsed.sn.toLowerCase());
     if (exist) {
+      onClearOrigin?.();
       openExistingDevice(exist, { freshlyAdded: false });
       toast(`已识别到机构已有雷达「${exist.deviceName || exist.sn}」，直接进入配置`, "ok");
       return;
@@ -580,6 +600,7 @@ export function QuickSetupTab({
           prev.some((x) => x.sn.toLowerCase() === remoteHit.sn.toLowerCase()) ? prev : [remoteHit, ...prev],
         );
         invalidateOrgData(s.orgId);
+        onClearOrigin?.();
         openExistingDevice(remoteHit, { freshlyAdded: false });
         toast(`已识别到机构已有雷达「${remoteHit.deviceName || remoteHit.sn}」，直接进入配置`, "ok");
         return;
@@ -891,6 +912,7 @@ export function QuickSetupTab({
   }
 
   function handleNextRadar() {
+    onClearOrigin?.();
     const prefs = loadInstallerPrefs();
     setActiveDevice(undefined);
     setDeviceMode("new");
@@ -953,35 +975,22 @@ export function QuickSetupTab({
     return d.sn.toLowerCase().includes(q) || (d.deviceName ?? "").toLowerCase().includes(q) || (d.roomName ?? "").toLowerCase().includes(q);
   });
 
-  // ==================== 执行与验收视图 ====================
-  if (mode === "exec") {
-    return (
-      <SetupExecutionView
-        sn={activeSn}
-        roomWidthM={roomWidthM}
-        roomLongM={roomLongM}
-        qlConfig={hasZones ? qlConfig : undefined}
-        running={running}
-        tasks={tasks}
-        result={result}
-        fatalError={fatalError}
-        onRetry={() => void runPipeline()}
-        onNextRadar={handleNextRadar}
-        onDone={() => setMode("home")}
-      />
-    );
-  }
+  const rtOk = rtState === "connected";
+  const rtWarn = rtState === "connecting" || rtState === "reconnecting";
+  const quickRecent = existingRadars.slice(0, 4);
 
-  // ==================== 运维快配首页（暗色取景器入口） ====================
-  if (mode === "home") {
-    const rtOk = rtState === "connected";
-    const rtWarn = rtState === "connecting" || rtState === "reconnecting";
-    const quickRecent = existingRadars.slice(0, 4);
-    return (
-      <div className="m-scroll m-pro-home">
+  return (
+    <div className="m-pb-stack">
+      {/* 底层常驻快配首页：进入表单/执行页时保留在底层，预见性返回时双层联动透出目标页，杜绝卸载重建闪烁 */}
+      <div
+        ref={homeUnderlayRef}
+        className="m-scroll m-pro-home"
+        aria-hidden={fromExternal || mode !== "home"}
+        style={fromExternal ? { display: "none" } : mode !== "home" ? { pointerEvents: "none" } : undefined}
+      >
         <div className="m-pro-bar">
           <div style={{ minWidth: 0 }}>
-            <b>雷达快配</b>
+            <b>设备快配</b>
             <span className="m-pro-bar-sub">
               <i className={`m-rt-dot${rtOk ? " ok" : rtWarn ? " warn" : ""}`} />
               {canSwitchOrg && onOpenOrgPicker ? (
@@ -1031,6 +1040,9 @@ export function QuickSetupTab({
             <button type="button" onClick={() => setStandaloneProvOpen(true)}>
               <Bluetooth size={14} /> 蓝牙配网
             </button>
+            <button type="button" onClick={() => setQuickRmaOpen(true)}>
+              <RefreshCw size={14} /> 一键换机
+            </button>
             <button type="button" onClick={() => setPickDevOpen(true)}>
               <List size={14} /> 已有雷达 ({existingRadars.length})
             </button>
@@ -1063,7 +1075,10 @@ export function QuickSetupTab({
                   key={d.id}
                   type="button"
                   className="m-pro-quick-tile"
-                  onClick={() => openExistingDevice(d)}
+                  onClick={() => {
+                    onClearOrigin?.();
+                    openExistingDevice(d);
+                  }}
                 >
                   <div className="m-row" style={{ justifyContent: "space-between", width: "100%" }}>
                     <span className={`m-status-dot${d.isOnline ? " online" : ""}`} />
@@ -1076,100 +1091,161 @@ export function QuickSetupTab({
             </div>
           </div>
         )}
-
-        {/* 弹层：模拟扫码 / 新设备添加确认 / 独立蓝牙配网 / 选已有设备 / 手输 SN */}
-        <MockScannerSheet open={mockScanOpen} onClose={() => setMockScanOpen(false)} onResult={(p) => void applyScannedQr(p)} />
-
-        <AddDeviceSheet
-          open={!!pendingAddQr}
-          parsed={pendingAddQr}
-          orgId={s.orgId}
-          orgName={orgName}
-          radarTypes={radarTypes}
-          onClose={() => setPendingAddQr(null)}
-          onCreated={handleDeviceAdded}
-          onFoundExisting={(d) => {
-            setPendingAddQr(null);
-            setExistingRadars((prev) =>
-              prev.some((x) => x.sn.toLowerCase() === d.sn.toLowerCase()) ? prev : [d, ...prev],
-            );
-            openExistingDevice(d, { freshlyAdded: false });
-          }}
-        />
-
-        <ProvisioningSheet
-          open={standaloneProvOpen}
-          onClose={() => setStandaloneProvOpen(false)}
-          serverUrl={s.server}
-        />
-
-        <BottomSheet open={pickDevOpen} title="选择已有雷达" onClose={() => setPickDevOpen(false)}>
-          <input
-            className="m-input"
-            style={{ marginBottom: 10 }}
-            value={devKeyword}
-            onChange={(e) => setDevKeyword(e.target.value)}
-            placeholder="搜索名称、SN 或房间号"
-          />
-          {filteredDevs.length === 0 ? (
-            <div className="small muted" style={{ textAlign: "center", padding: 20 }}>暂无匹配设备</div>
-          ) : (
-            filteredDevs.map((d) => (
-              <div
-                key={d.id}
-                className="m-dev-card"
-                onClick={() => {
-                  setPickDevOpen(false);
-                  openExistingDevice(d);
-                }}
-              >
-                <div className="m-dev-top">
-                  <div className="m-dev-name">
-                    <span className={`m-status-dot${d.isOnline ? " online" : ""}`} />
-                    <span>{d.deviceName || d.sn}</span>
-                  </div>
-                  <span className={`m-chip ${d.isOnline ? "ok" : ""}`}>{d.isOnline ? "在线" : "离线"}</span>
-                </div>
-                <div className="m-dev-meta">
-                  <span className="mono">{d.sn}</span>
-                  <span>{d.roomName || "未绑房间"}</span>
-                </div>
-              </div>
-            ))
-          )}
-        </BottomSheet>
-
-        <BottomSheet open={manualOpen} title="手动输入 SN" onClose={() => setManualOpen(false)}>
-          <div className="m-field">
-            <div className="m-label">设备序列号（SN）或二维码文本</div>
-            <input
-              className="m-input mono"
-              value={manualSn}
-              onChange={(e) => setManualSn(e.target.value)}
-              placeholder="如 01513CDC7570C50D"
-              autoFocus
-            />
-          </div>
-          <button
-            type="button"
-            className="m-btn m-btn-primary m-btn-block"
-            disabled={lookingUpSn}
-            onClick={() => {
-              const p = parseRadarQr(manualSn);
-              if (!p) return toast("请输入有效的 SN（至少 6 位字符）", "warn");
-              void applyScannedQr(p);
-            }}
-          >
-            下一步
-          </button>
-        </BottomSheet>
       </div>
-    );
-  }
 
-  // ==================== 实景分屏舞台：上常驻暗色画布 + 下精简托盘 ====================
-  return (
-    <div className="m-split-wrap">
+      {/* 首页弹层集合 */}
+      <MockScannerSheet open={mockScanOpen} onClose={() => setMockScanOpen(false)} onResult={(p) => void applyScannedQr(p)} />
+
+      <AddDeviceSheet
+        open={!!pendingAddQr}
+        parsed={pendingAddQr}
+        orgId={s.orgId}
+        orgName={orgName}
+        radarTypes={radarTypes}
+        onClose={() => setPendingAddQr(null)}
+        onCreated={handleDeviceAdded}
+        onFoundExisting={(d) => {
+          setPendingAddQr(null);
+          setExistingRadars((prev) =>
+            prev.some((x) => x.sn.toLowerCase() === d.sn.toLowerCase()) ? prev : [d, ...prev],
+          );
+          openExistingDevice(d, { freshlyAdded: false });
+        }}
+      />
+
+      <ProvisioningSheet
+        open={standaloneProvOpen}
+        onClose={() => setStandaloneProvOpen(false)}
+        serverUrl={s.server}
+      />
+
+      <OpsWorkOrderRmaSheet
+        open={quickRmaOpen}
+        onClose={() => setQuickRmaOpen(false)}
+        onCompleted={() => {
+          invalidateOrgData(s.orgId);
+          onRefreshTrigger?.();
+          void loadOrgData(true);
+        }}
+      />
+
+      <BottomSheet open={pickDevOpen} title="选择已有雷达" onClose={() => setPickDevOpen(false)}>
+        <input
+          className="m-input"
+          style={{ marginBottom: 10 }}
+          value={devKeyword}
+          onChange={(e) => setDevKeyword(e.target.value)}
+          placeholder="搜索名称、SN 或房间号"
+        />
+        {filteredDevs.length === 0 ? (
+          <div className="small muted" style={{ textAlign: "center", padding: 20 }}>暂无匹配设备</div>
+        ) : (
+          filteredDevs.map((d) => (
+            <div
+              key={d.id}
+              className="m-dev-card"
+              onClick={() => {
+                setPickDevOpen(false);
+                onClearOrigin?.();
+                openExistingDevice(d);
+              }}
+            >
+              <div className="m-dev-top">
+                <div className="m-dev-name">
+                  <span className={`m-status-dot${d.isOnline ? " online" : ""}`} />
+                  <span>{d.deviceName || d.sn}</span>
+                </div>
+                <span className={`m-chip ${d.isOnline ? "ok" : ""}`}>{d.isOnline ? "在线" : "离线"}</span>
+              </div>
+              <div className="m-dev-meta">
+                <span className="mono">{d.sn}</span>
+                <span>{d.roomName || "未绑房间"}</span>
+              </div>
+            </div>
+          ))
+        )}
+      </BottomSheet>
+
+      <BottomSheet open={manualOpen} title="手动输入 SN" onClose={() => setManualOpen(false)}>
+        <div className="m-field">
+          <div className="m-label">设备序列号（SN）或二维码文本</div>
+          <input
+            className="m-input mono"
+            value={manualSn}
+            onChange={(e) => setManualSn(e.target.value)}
+            placeholder="如 01513CDC7570C50D"
+            autoFocus
+          />
+        </div>
+        <button
+          type="button"
+          className="m-btn m-btn-primary m-btn-block"
+          disabled={lookingUpSn}
+          onClick={() => {
+            const p = parseRadarQr(manualSn);
+            if (!p) return toast("请输入有效的 SN（至少 6 位字符）", "warn");
+            void applyScannedQr(p);
+          }}
+        >
+          下一步
+        </button>
+      </BottomSheet>
+
+      {/* 夹在快配首页（含底栏）与前景配置/执行页之间的双层动态压暗遮罩 */}
+      {mode !== "home" && !fromExternal && <div ref={underlayScrimRef} className="m-pb-underlay-scrim" aria-hidden="true" />}
+
+      {/* 执行与验收覆盖层 */}
+      {mode === "exec" && (
+        <PredictiveBackSurface
+          enabled={active}
+          priority={BACK_PRIORITY.SUBVIEW}
+          canDismiss={!running}
+          hasUnderlay={hasActiveUnderlay}
+          underlayRef={activeUnderlayRef}
+          scrimRef={activeScrimRef}
+          surfaceRef={execSurfaceRef}
+          onBack={handleExitSubmode}
+          onBlocked={() => toast("正在执行一键配置，请稍候完成", "info")}
+          className="m-pb-fill m-pb-overlay"
+        >
+          <SetupExecutionView
+            sn={activeSn}
+            deviceName={deviceName || activeDevice?.deviceName}
+            deviceType={activeType}
+            firmwareVersion={onlineState.fw || activeDevice?.firmwareVersion}
+            buildingId={roomMode === "new" ? buildingId : selectedRoom?.buildingId}
+            buildingName={rememberedBuilding || (roomMode === "new" ? newBuildingName : selectedRoom?.buildingName)}
+            floorId={roomMode === "new" ? floorId : selectedRoom?.floorId}
+            floorName={rememberedFloor || (roomMode === "new" ? newFloorName : selectedRoom?.floorName)}
+            roomWidthM={roomWidthM}
+            roomLongM={roomLongM}
+            qlConfig={hasZones ? qlConfig : undefined}
+            online={onlineState.online}
+            rssi={onlineState.rssi ?? activeDevice?.rssi}
+            running={running}
+            tasks={tasks}
+            result={result}
+            fatalError={fatalError}
+            onRetry={() => void runPipeline()}
+            onNextRadar={handleNextRadar}
+            doneLabel={fromExternal ? "返回上页" : "返回首页"}
+            onDone={() => (execSurfaceRef.current ? execSurfaceRef.current.triggerBack() : handleExitSubmode())}
+          />
+        </PredictiveBackSurface>
+      )}
+
+      {/* 实景分屏舞台覆盖层：上常驻暗色画布 + 下精简托盘 */}
+      {mode === "form" && (
+        <PredictiveBackSurface
+          enabled={active}
+          priority={BACK_PRIORITY.SUBVIEW}
+          hasUnderlay={hasActiveUnderlay}
+          underlayRef={activeUnderlayRef}
+          scrimRef={activeScrimRef}
+          surfaceRef={formSurfaceRef}
+          onBack={handleExitSubmode}
+          className="m-split-wrap m-pb-overlay"
+        >
       <ProStageCanvas
         sn={activeSn}
         deviceType={activeType}
@@ -1184,7 +1260,7 @@ export function QuickSetupTab({
         installHeight={installHeight}
         qlConfig={qlConfig}
         hasZones={hasZones}
-        onBack={() => setMode("home")}
+        onBack={() => (formSurfaceRef.current ? formSurfaceRef.current.triggerBack() : handleExitSubmode())}
         onOpenProvisioning={() => {
           setProvJustAdded(false);
           setProvOpen(true);
@@ -1706,6 +1782,8 @@ export function QuickSetupTab({
           确定
         </button>
       </BottomSheet>
+    </PredictiveBackSurface>
+      )}
     </div>
   );
 }
