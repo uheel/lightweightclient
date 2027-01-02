@@ -1,6 +1,6 @@
 {
   "name": "@radar/mobile",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Radar Config — 现场安装运维与日常看护手机 App (Capacitor)",
@@ -8,17 +8,17 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "test": "vitest run",
     "cap:sync": "cap sync",
     "cap:android": "cap open android"
   },
   "dependencies": {
-    "@capacitor/android": "^7.0.0",
-    "@capacitor/app": "^7.0.0",
-    "@capacitor/barcode-scanner": "2.2.6",
-    "@capacitor/core": "^7.0.0",
-    "@capacitor/haptics": "^7.0.0",
-    "@capacitor/preferences": "^7.0.0",
-    "@capacitor/status-bar": "^7.0.0",
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/barcode-scanner": "^4.1.0",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/preferences": "^9.0.3",
     "@radar/core": "*",
     "@radar/setup": "*",
     "lucide-react": "^1.0.0",
@@ -26,11 +26,12 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.0.0",
+    "@capacitor/cli": "^9.2.1",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "vite": "^8.0.16",
+    "vitest": "^3.2.4"
   }
 }

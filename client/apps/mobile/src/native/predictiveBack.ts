@@ -37,13 +37,67 @@ export const BACK_PRIORITY = {
 } as const;
 
 /**
- * 轻盈跟手缓动曲线：
- * Android 14/15 的 BackEventCompat.progress 本身已由系统做过平滑插值，
- * 这里仅施加极轻微的 1.35 次方柔化，确保全行程 1:1 跟手不发沉、后半段不发黏。
+ * AOSP 标准预见性返回手势缓动曲线（Interpolators.BACK_GESTURE = cubic-bezier(0.1, 0.1, 0, 1)）：
+ * 边缘起手即刻响应，中后段呈柔和物理阻尼，避免后半段线性过度缩小。
  */
 export function m3PredictiveEase(progress: number): number {
-  const p = Math.max(0, Math.min(1, progress));
-  return 1 - Math.pow(1 - p, 1.35);
+  const x = clamp01(progress);
+  if (x === 0 || x === 1) return x;
+  // Bx(t) = 1.3t^3 - 0.6t^2 + 0.3t，在 [0, 1] 严格单调递增（Bx'(t) >= 0.207）
+  let lo = 0;
+  let hi = 1;
+  let t = x;
+  for (let i = 0; i < 6; i++) {
+    const bx = ((1.3 * t - 0.6) * t + 0.3) * t;
+    const err = bx - x;
+    if (Math.abs(err) < 1e-5) break;
+    if (err < 0) lo = t;
+    else hi = t;
+    const d = (3.9 * t - 1.2) * t + 0.3;
+    const next = t - err / d;
+    t = next > lo && next < hi ? next : 0.5 * (lo + hi);
+  }
+  const by = ((-1.7 * t + 2.4) * t + 0.3) * t;
+  return clamp01(by);
+}
+
+export interface CrossActivityBackState {
+  eased: number;
+  /** 前景页缩放比（1.0 -> 0.90，对齐 AOSP MAX_SCALE = 0.9f） */
+  fgScale: number;
+  /** 前景页水平偏移（CSS px，向远离起滑侧内移并保留 8px 对侧安全边距） */
+  fgTxPx: number;
+  /** 底层上一页缩放比（0.94 -> 0.965） */
+  underlayScale: number;
+  /** 底层上一页水平偏移（CSS px，-32 -> -16） */
+  underlayTxPx: number;
+  /** 底层压暗遮罩透明度 */
+  scrimOpacity: number;
+}
+
+/**
+ * 计算 Android 15–17 AOSP DefaultCrossActivityBackAnimation 预见阶段双层几何参数：
+ * - 前景页水平锁定（无纵向漂移），缩至 0.90 并向远离手势边缘方向微移露出上一页；
+ * - 底层上一页同步从左侧轻度视差前移与展开，压暗遮罩随进度平滑减轻。
+ */
+export function computeCrossActivityBackState(
+  progress: number,
+  swipeEdge: 0 | 1,
+  viewportWidth: number,
+  maxScrim: number,
+): CrossActivityBackState {
+  const eased = m3PredictiveEase(progress);
+  const dir: 1 | -1 = swipeEdge === 1 ? -1 : 1;
+  const width = Math.max(320, viewportWidth || 400);
+  const maxShiftPx = Math.max(8, Math.min(20, width * 0.05 - 8));
+  return {
+    eased,
+    fgScale: 1 - eased * 0.1,
+    fgTxPx: dir * eased * maxShiftPx,
+    underlayScale: 0.94 + eased * 0.025,
+    underlayTxPx: -32 + eased * 16,
+    scrimOpacity: Math.max(0, maxScrim * (1 - eased * 0.55)),
+  };
 }
 
 interface InternalEntry extends BackHandlerRegistration {

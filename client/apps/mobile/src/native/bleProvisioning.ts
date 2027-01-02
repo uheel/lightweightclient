@@ -7,6 +7,7 @@ import {
   type BleAdapterStatus,
   type BleGattTransport,
   type BleProvisioningTarget,
+  type LocalNetworkPermissionStatus,
   type NearbyBleDevice,
   type NearbyWifiNetwork,
   type ProvisioningAdapter,
@@ -26,8 +27,11 @@ interface FhkBleNativePlugin {
     androidSdk?: number;
   }>;
   requestBlePermissions(): Promise<{ granted: boolean; bluetoothEnabled: boolean }>;
+  getLocalNetworkPermissionStatus(): Promise<LocalNetworkPermissionStatus>;
+  requestLocalNetworkPermission(): Promise<LocalNetworkPermissionStatus>;
   openBluetoothSettings(): Promise<void>;
   openLocationSettings(): Promise<void>;
+  openAppSettings(): Promise<void>;
   startScan(opts?: { namePrefix?: string; serviceUuid?: string; showAll?: boolean; timeoutMs?: number }): Promise<void>;
   stopScan(): Promise<void>;
   connect(opts: {
@@ -79,6 +83,36 @@ function isNativeBleAvailable(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable("FhkBle");
 }
 
+/** 查询 Android 17+ 本地网络权限状态（低版本或浏览器环境默认返回已授予） */
+export async function getNativeLocalNetworkPermissionStatus(): Promise<LocalNetworkPermissionStatus> {
+  if (!isNativeBleAvailable()) {
+    return { granted: true, required: false };
+  }
+  try {
+    return await FhkBle.getLocalNetworkPermissionStatus();
+  } catch {
+    return { granted: true, required: false };
+  }
+}
+
+/** 申请 Android 17+ ACCESS_LOCAL_NETWORK 运行时权限 */
+export async function requestNativeLocalNetworkPermission(): Promise<LocalNetworkPermissionStatus> {
+  if (!isNativeBleAvailable()) {
+    return { granted: true, required: false };
+  }
+  try {
+    return await FhkBle.requestLocalNetworkPermission();
+  } catch {
+    return { granted: false, required: true };
+  }
+}
+
+/** 打开系统应用权限详情页（用户曾拒绝权限时的快捷跳转） */
+export async function openNativeAppSettings(): Promise<void> {
+  if (!isNativeBleAvailable()) return;
+  await FhkBle.openAppSettings().catch(() => {});
+}
+
 /** 创建基于 Capacitor 原生 FhkBlePlugin 的 BLE 配网适配器 */
 export function createNativeFhkBleAdapter(): ProvisioningAdapter {
   return {
@@ -119,6 +153,14 @@ export function createNativeFhkBleAdapter(): ProvisioningAdapter {
       return !!res.granted;
     },
 
+    async getLocalNetworkPermissionStatus(): Promise<LocalNetworkPermissionStatus> {
+      return getNativeLocalNetworkPermissionStatus();
+    },
+
+    async requestLocalNetworkPermission(): Promise<LocalNetworkPermissionStatus> {
+      return requestNativeLocalNetworkPermission();
+    },
+
     async openBluetoothSettings(): Promise<void> {
       if (!isNativeBleAvailable()) return;
       await FhkBle.openBluetoothSettings();
@@ -127,6 +169,10 @@ export function createNativeFhkBleAdapter(): ProvisioningAdapter {
     async openLocationSettings(): Promise<void> {
       if (!isNativeBleAvailable()) return;
       await FhkBle.openLocationSettings();
+    },
+
+    async openAppSettings(): Promise<void> {
+      await openNativeAppSettings();
     },
 
     async scanNearbyDevices(

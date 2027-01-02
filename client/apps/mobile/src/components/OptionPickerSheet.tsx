@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Plus, Search, X } from "lucide-react";
 import { BottomSheet } from "./BottomSheet";
 
@@ -44,6 +44,8 @@ export function SelectField({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   const current = options.find((o) => o.value === value);
   const showSearch = !!allowCreate || (searchable ?? options.length >= 8);
@@ -72,41 +74,56 @@ export function SelectField({
         <span className={`m-select-btn-text${!current ? " m-select-btn-placeholder" : ""}`}>
           {current ? current.label : placeholder}
         </span>
-        <ChevronDown size={16} color="#8A8FA8" style={{ flexShrink: 0 }} />
+        <ChevronDown size={16} color="var(--md-outline, #8A8FA8)" style={{ flexShrink: 0 }} />
       </button>
 
-      <BottomSheet open={open} title={title} onClose={() => setOpen(false)} zIndex={zIndex}>
-        {showSearch && (
-          <div style={{ position: "relative", marginBottom: 10 }}>
-            <Search size={15} color="#8A8FA8" style={{ position: "absolute", left: 12, top: 14 }} />
-            <input
-              className="m-input"
-              style={{ paddingLeft: 34, paddingRight: query ? 34 : 12 }}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={allowCreate?.placeholder ?? "输入关键词筛选"}
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="清空"
-                onClick={() => setQuery("")}
-                style={{
-                  position: "absolute",
-                  right: 8,
-                  top: 10,
-                  border: "none",
-                  background: "transparent",
-                  color: "#8A8FA8",
-                  padding: 4,
-                  cursor: "pointer",
+      <BottomSheet
+        open={open}
+        title={title}
+        onClose={() => setOpen(false)}
+        zIndex={zIndex}
+        tall={showSearch}
+        bodyRef={bodyRef}
+        subHeader={
+          showSearch ? (
+            <div className="m-org-search-wrap">
+              <Search size={15} className="m-org-search-icon" />
+              <input
+                ref={inputRef}
+                type="search"
+                enterKeyHint="search"
+                className="m-input m-org-search-input"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  if (bodyRef.current) bodyRef.current.scrollTop = 0;
                 }}
-              >
-                <X size={16} />
-              </button>
-            )}
-          </div>
-        )}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    inputRef.current?.blur();
+                  }
+                }}
+                placeholder={allowCreate?.placeholder ?? "输入关键词筛选"}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="m-org-search-clear"
+                  aria-label="清空"
+                  onClick={() => {
+                    setQuery("");
+                    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+          ) : undefined
+        }
+      >
 
         {allowCreate && trimmed && !exactMatch && (
           <button

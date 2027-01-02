@@ -44,6 +44,17 @@ interface CacheEntry<T> {
 const mem = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
 const PERSIST_PREFIX = "RC_MOB_CACHE_V1:";
+const MAX_MEM_ENTRIES = 80;
+
+function setMemEntry<T>(key: string, entry: CacheEntry<T>) {
+  if (mem.has(key)) mem.delete(key);
+  mem.set(key, entry);
+  while (mem.size > MAX_MEM_ENTRIES) {
+    const oldestKey = mem.keys().next().value;
+    if (oldestKey === undefined) break;
+    mem.delete(oldestKey);
+  }
+}
 
 const TTL = {
   radars: 15_000,
@@ -84,7 +95,7 @@ export function peekCache<T>(key: string, persist = false): T | undefined {
   if (persist) {
     const p = readPersisted<T>(key);
     if (p) {
-      mem.set(key, p);
+      setMemEntry(key, p);
       return p.data;
     }
   }
@@ -102,7 +113,7 @@ async function loadCached<T>(
   if (!opts?.force) {
     const existing = (mem.get(key) as CacheEntry<T> | undefined) ?? (opts?.persist ? readPersisted<T>(key) : undefined);
     if (existing) {
-      mem.set(key, existing);
+      setMemEntry(key, existing);
       if (now - existing.at < ttlMs) return existing.data;
     }
   }
@@ -112,7 +123,7 @@ async function loadCached<T>(
   const p = fetcher()
     .then((data) => {
       const entry: CacheEntry<T> = { data, at: Date.now() };
-      mem.set(key, entry);
+      setMemEntry(key, entry);
       if (opts?.persist) writePersisted(key, entry);
       return data;
     })
@@ -163,7 +174,7 @@ export function fetchSpacesCached(orgId: string, force = false) {
       const sp = await getSpaces({ priority: "normal" });
       // 同步回填 rooms 缓存，避免列表页再查一次
       const roomEntry: CacheEntry<Room[]> = { data: sp.rooms, at: Date.now() };
-      mem.set(k(orgId, "rooms"), roomEntry);
+      setMemEntry(k(orgId, "rooms"), roomEntry);
       writePersisted(k(orgId, "rooms"), roomEntry);
       return sp;
     },

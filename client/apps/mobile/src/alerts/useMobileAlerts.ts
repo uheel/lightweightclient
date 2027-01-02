@@ -140,12 +140,26 @@ export function useMobileAlerts(
       realtime.on("AlertClose", soon),
       realtime.on("AlertCount", soon),
     ];
-    const poll = window.setInterval(() => void reload(), 60_000);
+    const poll = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void reload();
+    }, 60_000);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void reload();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
     return () => {
       window.clearTimeout(initTimer);
       offs.forEach((off) => off());
       window.clearTimeout(timer);
       window.clearInterval(poll);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;

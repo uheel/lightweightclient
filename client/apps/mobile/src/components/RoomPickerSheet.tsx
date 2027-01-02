@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Plus, Search, X } from "lucide-react";
 import type { Room } from "@radar/setup/api/room";
 import type { Building, Floor } from "@radar/setup/api/space";
@@ -34,6 +34,8 @@ export function RoomPickerSheet({
   const [query, setQuery] = useState("");
   const [bFilter, setBFilter] = useState<string>("all");
   const [fFilter, setFFilter] = useState<string>("all");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -77,46 +79,53 @@ export function RoomPickerSheet({
 
   const totalCount = grouped.reduce((acc, g) => acc + g.items.length, 0);
 
-  return (
-    <BottomSheet open={open} title={`选择房间（${rooms.length}）`} onClose={onClose} zIndex={120}>
-      <div style={{ position: "relative", marginBottom: 10 }}>
-        <Search size={15} color="#8A8FA8" style={{ position: "absolute", left: 12, top: 14 }} />
+  const filterHeader = (
+    <>
+      <div className="m-org-search-wrap">
+        <Search size={15} className="m-org-search-icon" />
         <input
-          className="m-input"
-          style={{ paddingLeft: 34, paddingRight: query ? 34 : 12 }}
+          ref={inputRef}
+          type="search"
+          enterKeyHint="search"
+          className="m-input m-org-search-input"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            if (bodyRef.current) bodyRef.current.scrollTop = 0;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              inputRef.current?.blur();
+            }
+          }}
           placeholder="搜索房号、楼栋或楼层"
         />
         {query && (
           <button
             type="button"
+            className="m-org-search-clear"
             aria-label="清空搜索"
-            onClick={() => setQuery("")}
-            style={{
-              position: "absolute",
-              right: 8,
-              top: 10,
-              border: "none",
-              background: "transparent",
-              color: "#8A8FA8",
-              padding: 4,
-              cursor: "pointer",
+            onClick={() => {
+              setQuery("");
+              if (bodyRef.current) bodyRef.current.scrollTop = 0;
+              inputRef.current?.focus();
             }}
           >
-            <X size={16} />
+            <X size={15} />
           </button>
         )}
       </div>
 
       {buildings.length > 1 && (
-        <div className="m-filter-row" style={{ marginBottom: 8 }}>
+        <div className="m-filter-row" style={{ marginTop: 8 }}>
           <button
             type="button"
             className={`m-filter-pill${bFilter === "all" ? " active" : ""}`}
             onClick={() => {
               setBFilter("all");
               setFFilter("all");
+              if (bodyRef.current) bodyRef.current.scrollTop = 0;
             }}
           >
             全部楼栋
@@ -129,6 +138,7 @@ export function RoomPickerSheet({
               onClick={() => {
                 setBFilter(b.id);
                 setFFilter("all");
+                if (bodyRef.current) bodyRef.current.scrollTop = 0;
               }}
             >
               {b.buildingName}
@@ -138,12 +148,15 @@ export function RoomPickerSheet({
       )}
 
       {floorOptions.length > 1 && (
-        <div className="m-filter-row" style={{ marginBottom: 8 }}>
+        <div className="m-filter-row" style={{ marginTop: 8 }}>
           <button
             type="button"
             className={`m-filter-pill${fFilter === "all" ? " active" : ""}`}
             style={{ padding: "4px 10px", fontSize: 11 }}
-            onClick={() => setFFilter("all")}
+            onClick={() => {
+              setFFilter("all");
+              if (bodyRef.current) bodyRef.current.scrollTop = 0;
+            }}
           >
             全部楼层
           </button>
@@ -153,13 +166,29 @@ export function RoomPickerSheet({
               type="button"
               className={`m-filter-pill${fFilter === f.id ? " active" : ""}`}
               style={{ padding: "4px 10px", fontSize: 11 }}
-              onClick={() => setFFilter(f.id)}
+              onClick={() => {
+                setFFilter(f.id);
+                if (bodyRef.current) bodyRef.current.scrollTop = 0;
+              }}
             >
               {f.floorName}
             </button>
           ))}
         </div>
       )}
+    </>
+  );
+
+  return (
+    <BottomSheet
+      open={open}
+      title={`选择房间（${rooms.length}）`}
+      onClose={onClose}
+      zIndex={120}
+      tall
+      bodyRef={bodyRef}
+      subHeader={filterHeader}
+    >
 
       {totalCount === 0 ? (
         <div style={{ textAlign: "center", padding: "24px 8px" }}>

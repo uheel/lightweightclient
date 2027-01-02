@@ -1,8 +1,7 @@
-﻿import { Capacitor, CapacitorHttp } from "@capacitor/core";
+﻿import { Capacitor, CapacitorHttp, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { App } from "@capacitor/app";
 import { Haptics, ImpactStyle, NotificationType } from "@capacitor/haptics";
 import { Preferences } from "@capacitor/preferences";
-import { StatusBar, Style } from "@capacitor/status-bar";
 import {
   CapacitorBarcodeScanner,
   CapacitorBarcodeScannerAndroidScanningLibrary,
@@ -10,6 +9,7 @@ import {
 } from "@capacitor/barcode-scanner";
 import {
   configureSessionStorage,
+  isLocalNetworkServer,
   registerNativeTransport,
   wakeRealtime,
   type NativeFetchInit,
@@ -19,22 +19,54 @@ import {
 import { parseBleTargetQr, parseRadarQr, type ParsedBleQr, type ParsedRadarQr } from "@radar/setup/qr";
 import { registerBleProvisioningAdapter } from "@radar/setup/provisioning";
 import { cacheDeviceBtInfo, loadInstallerPrefs } from "../storage/installerPrefs";
-import { createNativeFhkBleAdapter } from "./bleProvisioning";
+import {
+  createNativeFhkBleAdapter,
+  getNativeLocalNetworkPermissionStatus,
+  openNativeAppSettings,
+  requestNativeLocalNetworkPermission,
+} from "./bleProvisioning";
 import { serializeFormDataForCapacitor } from "./formData";
+import { initKeyboardInsetTracking } from "./keyboardInset";
 import { initPredictiveBack } from "./predictiveBack";
 
 const SESSION_KEY = "RC_MOBILE_SESSION";
 
 export const isNativeMobile = () => Capacitor.isNativePlatform();
 
-/** 同步原生状态栏浅色/深色主题（浏览器环境静默忽略） */
+/** 同步原生状态栏与导航栏浅色/深色图标风格（Android 15+ 边到边由 SystemBars 统一接管） */
 export function applyStatusBarTheme(dark: boolean) {
   if (!isNativeMobile()) return;
-  StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light }).catch(() => {});
-  if (Capacitor.getPlatform() === "android") {
-    StatusBar.setBackgroundColor({ color: dark ? "#0E1514" : "#F7F9FC" }).catch(() => {});
-  }
+  SystemBars.setStyle({ style: dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light }).catch(() => {});
 }
+
+/** 读取原生 App 版本信息（Web 预览环境回退到包版本号） */
+export async function getAppVersionInfo(): Promise<{ version: string; build: string }> {
+  if (isNativeMobile()) {
+    try {
+      const info = await App.getInfo();
+      return { version: info.version || "0.3.0", build: info.build || "" };
+    } catch {
+      /* 回退默认版本 */
+    }
+  }
+  return { version: "0.3.0", build: "" };
+}
+
+/** 判断目标服务器是否需要向用户申请 Android 17+ 本地网络权限 */
+export async function needsLocalNetworkPermission(urlOrHost?: string): Promise<boolean> {
+  if (!isNativeMobile() || Capacitor.getPlatform() !== "android") return false;
+  if (!isLocalNetworkServer(urlOrHost)) return false;
+  const st = await getNativeLocalNetworkPermissionStatus();
+  return st.required && !st.granted;
+}
+
+/** 申请 Android 17+ 本地网络权限 */
+export async function requestLocalNetworkAccess(): Promise<boolean> {
+  const res = await requestNativeLocalNetworkPermission();
+  return !!res.granted;
+}
+
+export { openNativeAppSettings };
 
 /** 初始化 Capacitor 原生桥接：HTTP 传输、持久登录态、前后台唤醒、状态栏与返回键 */
 export async function initMobileBridge(): Promise<Session | null> {
@@ -100,6 +132,9 @@ export async function initMobileBridge(): Promise<Session | null> {
 
   // 初始化预见性返回调度器（Android 端绑定 PredictiveBackPlugin，浏览器端绑定 Esc）
   initPredictiveBack();
+
+  // 初始化软键盘视口偏移同步，使底部抽屉在软键盘弹出时自动上抬
+  initKeyboardInsetTracking();
 
   // 手机端启用持久化会话（Preferences 原生端走 SharedPreferences/UserDefaults，浏览器端自动回退 localStorage）
   return configureSessionStorage({

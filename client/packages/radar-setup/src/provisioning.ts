@@ -183,8 +183,14 @@ export interface BleAdapterStatus {
 export interface TcpProbeResult {
   reachable: boolean;
   latencyMs?: number;
-  errorType?: "dns" | "timeout" | "refused" | "network";
+  errorType?: "dns" | "timeout" | "refused" | "network" | "local_network_permission";
   error?: string;
+}
+
+export interface LocalNetworkPermissionStatus {
+  granted: boolean;
+  required: boolean;
+  androidSdk?: number;
 }
 
 export interface ProvisioningAdapter {
@@ -193,8 +199,11 @@ export interface ProvisioningAdapter {
   isSupported(): Promise<boolean>;
   getStatus?(): Promise<BleAdapterStatus>;
   requestPermissions?(): Promise<boolean>;
+  getLocalNetworkPermissionStatus?(): Promise<LocalNetworkPermissionStatus>;
+  requestLocalNetworkPermission?(): Promise<LocalNetworkPermissionStatus>;
   openBluetoothSettings?(): Promise<void>;
   openLocationSettings?(): Promise<void>;
+  openAppSettings?(): Promise<void>;
   scanNearbyDevices?(
     onDevice: (device: NearbyBleDevice) => void,
     options?: { timeoutMs?: number; namePrefix?: string; showAll?: boolean; onStopped?: () => void },
@@ -1022,6 +1031,7 @@ export type DiagnosticQuickFix =
   | "open_ble_scan"
   | "open_bt_settings"
   | "open_location_settings"
+  | "request_local_network"
   | "retry";
 
 export interface ProvisioningDiagnosticItem {
@@ -1493,23 +1503,35 @@ export function diagnoseNetworkConnectFailure(input: {
 
   // 5. 手机侧原生 TCP 实测 MQTT 端口不通
   if (mqttProbe && !mqttProbe.reachable) {
-    const errDesc =
-      mqttProbe.errorType === "dns"
-        ? "域名 DNS 解析失败"
-        : mqttProbe.errorType === "refused"
-          ? "服务器拒绝连接（端口未开放或服务未启动）"
-          : mqttProbe.errorType === "timeout"
-            ? "连接超时（可能被防火墙拦截或路由不可达）"
-            : mqttProbe.error || "网络不可达";
-    causes.push({
-      code: "mqtt_unreachable",
-      severity: "high",
-      title: `MQTT 服务器端口无法连通 (${wifi.mqtt?.server || ""}:${wifi.mqtt?.port || 1883})`,
-      reason: `手机侧实测探测该 MQTT 地址失败：${errDesc}。若现场 Wi-Fi 防火墙限制了 ${wifi.mqtt?.port || 1883} 端口，雷达也将无法上线。`,
-      suggestion: "请核对 MQTT 地址、端口及现场网络是否放行 1883 端口（或确认内网 MQTT 服务已启动）。",
-      quickFix: "edit_mqtt",
-      quickFixLabel: "检查 MQTT 设置",
-    });
+    if (mqttProbe.errorType === "local_network_permission") {
+      causes.push({
+        code: "local_network_permission_required",
+        severity: "high",
+        title: "Android 17 尚未授予本地网络访问权限",
+        reason: `当前 MQTT 地址（${wifi.mqtt?.server || ""}:${wifi.mqtt?.port || 1883}）位于局域网，Android 17 要求显式授予「附近设备 / 本地网络」权限后，手机才能探测内网端口。`,
+        suggestion: "请点击下方按钮授予本地网络权限后重新诊断，或在系统应用权限中开启「附近设备」。",
+        quickFix: "request_local_network",
+        quickFixLabel: "授予本地网络权限",
+      });
+    } else {
+      const errDesc =
+        mqttProbe.errorType === "dns"
+          ? "域名 DNS 解析失败"
+          : mqttProbe.errorType === "refused"
+            ? "服务器拒绝连接（端口未开放或服务未启动）"
+            : mqttProbe.errorType === "timeout"
+              ? "连接超时（可能被防火墙拦截或路由不可达）"
+              : mqttProbe.error || "网络不可达";
+      causes.push({
+        code: "mqtt_unreachable",
+        severity: "high",
+        title: `MQTT 服务器端口无法连通 (${wifi.mqtt?.server || ""}:${wifi.mqtt?.port || 1883})`,
+        reason: `手机侧实测探测该 MQTT 地址失败：${errDesc}。若现场 Wi-Fi 防火墙限制了 ${wifi.mqtt?.port || 1883} 端口，雷达也将无法上线。`,
+        suggestion: "请核对 MQTT 地址、端口及现场网络是否放行 1883 端口（或确认内网 MQTT 服务已启动）。",
+        quickFix: "edit_mqtt",
+        quickFixLabel: "检查 MQTT 设置",
+      });
+    }
   }
 
   // 6. 静态 IP 子网不一致

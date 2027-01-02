@@ -10,6 +10,7 @@ import {
   Moon,
   RotateCcw,
   Server,
+  ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
@@ -31,8 +32,10 @@ import {
 } from "../storage/installerPrefs";
 import { APP_NAME } from "../components/BrandLogo";
 import { DeliverySyncSheet } from "../components/delivery/DeliverySyncSheet";
+import { PrivacyComplianceSheet } from "../components/PrivacyComplianceSheet";
 import { useToast } from "../components/Toast";
 import { deliverySync, subscribeDeliveryChanges } from "../delivery/syncEngine";
+import { getAppVersionInfo } from "../native/bridge";
 
 export function ProfileTab({
   s,
@@ -67,6 +70,12 @@ export function ProfileTab({
   const [deliveryDraftCount, setDeliveryDraftCount] = useState(0);
   const [deliverySyncOpen, setDeliverySyncOpen] = useState(false);
   const [flushingDelivery, setFlushingDelivery] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [appVer, setAppVer] = useState<{ version: string; build: string }>({ version: "0.3.0", build: "" });
+
+  useEffect(() => {
+    void getAppVersionInfo().then(setAppVer);
+  }, []);
 
   useEffect(() => {
     const adapter = getBleProvisioningAdapter();
@@ -394,6 +403,26 @@ export function ProfileTab({
         </div>
       )}
 
+      <div className="m-card">
+        <button
+          type="button"
+          className="m-acc-row"
+          style={{ borderBottom: "none", padding: "2px 0" }}
+          onClick={() => setPrivacyOpen(true)}
+        >
+          <span className="m-acc-main">
+            <span className="m-acc-icon">
+              <ShieldCheck size={16} />
+            </span>
+            <span className="m-acc-text">
+              <b>隐私政策与合规说明</b>
+              <small>非医疗声明、权限用途、数据安全与账号管理</small>
+            </span>
+          </span>
+          <span className="small muted">查看</span>
+        </button>
+      </div>
+
       <button
         type="button"
         className="m-btn m-btn-danger m-btn-block"
@@ -407,10 +436,13 @@ export function ProfileTab({
       </button>
 
       <div className="small muted" style={{ textAlign: "center", marginTop: 14 }}>
-        {APP_NAME} v0.2.0{!isSimple ? " · com.igoodlife.radar.setup" : ""}
+        {APP_NAME} v{appVer.version}
+        {appVer.build ? ` (${appVer.build})` : ""}
+        {!isSimple ? " · com.igoodlife.radar.setup" : ""}
       </div>
 
       <DeliverySyncSheet open={deliverySyncOpen} onClose={() => setDeliverySyncOpen(false)} />
+      <PrivacyComplianceSheet open={privacyOpen} onClose={() => setPrivacyOpen(false)} />
     </div>
   );
 }

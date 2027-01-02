@@ -88,9 +88,17 @@ export function CareHomeView({
   useEffect(() => {
     setNow(platformNow());
     const offTz = onPlatformTimeZone(() => setNow(platformNow()));
-    const t = window.setInterval(() => setNow(platformNow()), 5000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") setNow(platformNow());
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const t = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      setNow(platformNow());
+    }, 5000);
     return () => {
       offTz();
+      document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(t);
     };
   }, [orgId]);

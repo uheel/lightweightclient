@@ -95,6 +95,7 @@ function rssiLabel(rssi?: number): string {
 
 const NETWORK_WAIT_SECONDS = 60;
 const STANDALONE_CHECK_SECONDS = 45;
+const WIFI_LOCATION_DISCLOSURE_KEY = "RC_WIFI_LOC_DISCLOSED_V1";
 
 export function ProvisioningSheet({
   open,
@@ -160,6 +161,7 @@ export function ProvisioningSheet({
   const [wifiPickerOpen, setWifiPickerOpen] = useState(false);
   const [loadingWifi, setLoadingWifi] = useState(false);
   const [nearbyWifis, setNearbyWifis] = useState<NearbyWifiNetwork[]>([]);
+  const [wifiLocDisclosureOpen, setWifiLocDisclosureOpen] = useState(false);
 
   // Wi-Fi 表单
   const [savedProfiles, setSavedProfiles] = useState<SavedWifiProfile[]>(() => loadInstallerPrefs().wifiProfiles);
@@ -596,11 +598,8 @@ export function ProvisioningSheet({
     toast(`已扫码锁定蓝牙 ${nextBtName || nextBtMac}${usedCache ? "（来自本地缓存）" : ""}`, "ok");
   }
 
-  async function handleScanWifi() {
-    if (!adapter?.scanNearbyWifi) {
-      toast("浏览器预览暂不支持扫描附近 Wi-Fi，请手动输入 SSID", "info");
-      return;
-    }
+  async function executeScanWifi() {
+    if (!adapter?.scanNearbyWifi) return;
     setWifiPickerOpen(true);
     setLoadingWifi(true);
     try {
@@ -614,6 +613,24 @@ export function ProvisioningSheet({
     } finally {
       setLoadingWifi(false);
     }
+  }
+
+  async function handleScanWifi() {
+    if (!adapter?.scanNearbyWifi) {
+      toast("浏览器预览暂不支持扫描附近 Wi-Fi，请手动输入 SSID", "info");
+      return;
+    }
+    let disclosed = false;
+    try {
+      disclosed = localStorage.getItem(WIFI_LOCATION_DISCLOSURE_KEY) === "1";
+    } catch {
+      disclosed = false;
+    }
+    if (isNativeMobile() && !disclosed) {
+      setWifiLocDisclosureOpen(true);
+      return;
+    }
+    await executeScanWifi();
   }
 
   function buildMqttConfig(): MqttProvisioningConfig {
@@ -770,6 +787,19 @@ export function ProvisioningSheet({
     }
     if (fix === "open_location_settings") {
       void adapter?.openLocationSettings?.();
+      return;
+    }
+    if (fix === "request_local_network") {
+      void (async () => {
+        const res = await adapter?.requestLocalNetworkPermission?.();
+        if (res?.granted) {
+          toast("已授予本地网络权限，正在重新探测内网 MQTT…", "ok");
+          void runNetworkDiagnostics();
+        } else {
+          toast("未授予本地网络权限，请在应用权限设置中开启「附近设备」", "warn");
+          void adapter?.openAppSettings?.();
+        }
+      })();
       return;
     }
     if (fix === "open_ble_scan") {
@@ -2048,6 +2078,44 @@ export function ProvisioningSheet({
       zIndex={120}
       onBleResult={applyBleQr}
     />
+    <BottomSheet
+      open={wifiLocDisclosureOpen}
+      title="扫描附近 Wi-Fi 权限说明"
+      onClose={() => setWifiLocDisclosureOpen(false)}
+      zIndex={125}
+    >
+      <div className="m-card" style={{ marginBottom: 14 }}>
+        <div className="small muted" style={{ lineHeight: 1.6 }}>
+          Android 系统要求在读取附近 Wi-Fi 热点名称（SSID）列表前授予「位置信息」权限。本应用仅在本地展示可选 2.4GHz Wi-Fi 供雷达配网使用，<b>不会采集、存储或上传您的地理位置</b>。您也可以选择手动输入 Wi-Fi 名称。
+        </div>
+      </div>
+      <div className="m-row" style={{ gap: 10 }}>
+        <button
+          type="button"
+          className="m-btn"
+          style={{ flex: 1 }}
+          onClick={() => setWifiLocDisclosureOpen(false)}
+        >
+          手动输入
+        </button>
+        <button
+          type="button"
+          className="m-btn m-btn-primary"
+          style={{ flex: 2 }}
+          onClick={() => {
+            try {
+              localStorage.setItem(WIFI_LOCATION_DISCLOSURE_KEY, "1");
+            } catch {
+              /* 忽略 */
+            }
+            setWifiLocDisclosureOpen(false);
+            void executeScanWifi();
+          }}
+        >
+          了解并继续扫描
+        </button>
+      </div>
+    </BottomSheet>
     </>
   );
 }

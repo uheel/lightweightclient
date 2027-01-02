@@ -20,6 +20,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.location.LocationManager;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
@@ -70,12 +71,17 @@ import java.util.concurrent.Executors;
         @Permission(
             alias = "location",
             strings = { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }
+        ),
+        @Permission(
+            alias = "localNetwork",
+            strings = { Manifest.permission.ACCESS_LOCAL_NETWORK }
         )
     }
 )
 public class FhkBlePlugin extends Plugin {
 
     private static final String TAG = "FhkBlePlugin";
+    private static final int ANDROID_17_API_LEVEL = 37;
     private static final UUID CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final String DEFAULT_SERVICE_UUID = "0000ff00-0000-1000-8000-00805f9b34fb";
     private static final String DEFAULT_NOTIFY_UUID = "0000ff01-0000-1000-8000-00805f9b34fb";
@@ -148,6 +154,60 @@ public class FhkBlePlugin extends Plugin {
         Context ctx = getContext();
         if (ctx == null) return false;
         return ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasLocalNetworkPermission() {
+        if (Build.VERSION.SDK_INT < ANDROID_17_API_LEVEL) return true;
+        Context ctx = getContext();
+        if (ctx == null) return false;
+        return ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod
+    public void getLocalNetworkPermissionStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", hasLocalNetworkPermission());
+        ret.put("required", Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL);
+        ret.put("androidSdk", Build.VERSION.SDK_INT);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestLocalNetworkPermission(PluginCall call) {
+        if (hasLocalNetworkPermission()) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            ret.put("required", Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("localNetwork", call, "onLocalNetworkPermissionResult");
+    }
+
+    @PermissionCallback
+    private void onLocalNetworkPermissionResult(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", hasLocalNetworkPermission());
+        ret.put("required", Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("上下文不可用");
+                return;
+            }
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.fromParts("package", ctx.getPackageName(), null));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("无法打开应用设置: " + e.getMessage());
+        }
     }
 
     private boolean isLocationEnabled() {
@@ -1060,6 +1120,67 @@ public class FhkBlePlugin extends Plugin {
         }
     }
 
+    private static boolean isLikelyLocalHost(String rawHost) {
+        if (rawHost == null) return false;
+        String host = rawHost.trim().toLowerCase(Locale.US);
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        int zoneIdx = host.indexOf('%');
+        if (zoneIdx >= 0) host = host.substring(0, zoneIdx);
+        if (host.isEmpty() || host.equals("localhost") || host.equals("::1") || host.startsWith("127.")) {
+            return false;
+        }
+        if (
+            host.endsWith(".local") ||
+            host.endsWith(".lan") ||
+            host.endsWith(".home") ||
+            host.endsWith(".internal") ||
+            host.endsWith(".localdomain") ||
+            !host.contains(".")
+        ) {
+            return !host.contains(":");
+        }
+        String[] parts = host.split("\\.");
+        if (parts.length == 4) {
+            try {
+                int a = Integer.parseInt(parts[0]);
+                int b = Integer.parseInt(parts[1]);
+                int c = Integer.parseInt(parts[2]);
+                int d = Integer.parseInt(parts[3]);
+                if (a >= 0 && a <= 255 && b >= 0 && b <= 255 && c >= 0 && c <= 255 && d >= 0 && d <= 255) {
+                    return (
+                        a == 10 ||
+                        (a == 172 && b >= 16 && b <= 31) ||
+                        (a == 192 && b == 168) ||
+                        (a == 169 && b == 254) ||
+                        (a == 100 && b >= 64 && b <= 127)
+                    );
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        if (host.contains(":")) {
+            return host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb");
+        }
+        return false;
+    }
+
+    private static boolean isLocalInetAddress(InetAddress addr) {
+        if (addr == null || addr.isLoopbackAddress() || addr.isAnyLocalAddress()) return false;
+        if (addr.isSiteLocalAddress() || addr.isLinkLocalAddress()) return true;
+        byte[] raw = addr.getAddress();
+        if (raw.length == 4) {
+            int a = raw[0] & 0xFF;
+            int b = raw[1] & 0xFF;
+            return (a == 100 && b >= 64 && b <= 127);
+        }
+        if (raw.length == 16) {
+            int first = raw[0] & 0xFF;
+            return (first & 0xFE) == 0xFC;
+        }
+        return false;
+    }
+
     @PluginMethod
     public void probeTcp(PluginCall call) {
         final String host = call.getString("host", "").trim();
@@ -1073,15 +1194,33 @@ public class FhkBlePlugin extends Plugin {
             call.resolve(ret);
             return;
         }
+        if (Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL && !hasLocalNetworkPermission() && isLikelyLocalHost(host)) {
+            JSObject ret = new JSObject();
+            ret.put("reachable", false);
+            ret.put("errorType", "local_network_permission");
+            ret.put("error", "Android 17 访问内网服务器需要授予「附近设备 / 本地网络」权限");
+            call.resolve(ret);
+            return;
+        }
         try {
             probeExecutor.execute(() -> {
                 long start = System.currentTimeMillis();
                 JSObject ret = new JSObject();
                 try (Socket socket = new Socket()) {
                     InetAddress addr = InetAddress.getByName(host);
-                    socket.connect(new InetSocketAddress(addr, port), timeoutMs);
-                    ret.put("reachable", true);
-                    ret.put("latencyMs", System.currentTimeMillis() - start);
+                    if (Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL && !hasLocalNetworkPermission() && isLocalInetAddress(addr)) {
+                        ret.put("reachable", false);
+                        ret.put("errorType", "local_network_permission");
+                        ret.put("error", "Android 17 访问内网服务器需要授予「附近设备 / 本地网络」权限");
+                    } else {
+                        socket.connect(new InetSocketAddress(addr, port), timeoutMs);
+                        ret.put("reachable", true);
+                        ret.put("latencyMs", System.currentTimeMillis() - start);
+                    }
+                } catch (SecurityException e) {
+                    ret.put("reachable", false);
+                    ret.put("errorType", Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL && !hasLocalNetworkPermission() ? "local_network_permission" : "network");
+                    ret.put("error", Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL && !hasLocalNetworkPermission() ? "Android 17 访问内网服务器需要授予「附近设备 / 本地网络」权限" : "网络访问被系统策略拒绝");
                 } catch (UnknownHostException e) {
                     ret.put("reachable", false);
                     ret.put("errorType", "dns");
@@ -1096,8 +1235,13 @@ public class FhkBlePlugin extends Plugin {
                     ret.put("error", "目标端口拒绝连接");
                 } catch (IOException e) {
                     ret.put("reachable", false);
-                    ret.put("errorType", "network");
-                    ret.put("error", e.getMessage() != null ? e.getMessage() : "网络连接失败");
+                    String msg = e.getMessage() != null ? e.getMessage() : "网络连接失败";
+                    boolean permDenied =
+                        Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL &&
+                        !hasLocalNetworkPermission() &&
+                        msg.toLowerCase(Locale.US).contains("permission");
+                    ret.put("errorType", permDenied ? "local_network_permission" : "network");
+                    ret.put("error", permDenied ? "Android 17 访问内网服务器需要授予「附近设备 / 本地网络」权限" : msg);
                 } catch (Exception e) {
                     ret.put("reachable", false);
                     ret.put("errorType", "network");

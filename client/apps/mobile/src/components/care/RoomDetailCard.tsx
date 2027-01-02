@@ -161,6 +161,10 @@ export function RoomDetailCard({
           </div>
         )}
       </section>
+
+      <p className="m-care-disclaimer">
+        体征、睡眠及告警信息仅供日常看护参考，不作为医疗诊断或临床急救依据。
+      </p>
     </div>
   );
 }

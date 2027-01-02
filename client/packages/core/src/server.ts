@@ -164,3 +164,84 @@ export function serverDisplayName(url: string): string {
   const preset = SERVERS.find((s) => s.value === url);
   return preset ? preset.label.split(" ")[0] : url.replace(/\/+$/, "");
 }
+
+function isLocalIpv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = nums as [number, number, number, number];
+  return (
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+/**
+ * 判断服务器 URL 或主机名是否指向局域网 / 内网目标（Android 17+ 需要 ACCESS_LOCAL_NETWORK 权限）。
+ * 回环地址（localhost / 127.0.0.0/8 / ::1）返回 false。
+ */
+export function isLocalNetworkServer(urlOrHost?: string): boolean {
+  if (!urlOrHost) return false;
+  const cleaned = cleanRaw(urlOrHost).replace(/(\[[^\]%]+)%[^\]]+(\])/g, "$1$2");
+  if (!cleaned) return false;
+
+  let host = cleaned;
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      host = new URL(cleaned).hostname;
+    } catch {
+      return false;
+    }
+  } else {
+    const parsed = parseServerUrl(cleaned, "http");
+    if (parsed) host = parsed.host;
+  }
+
+  host = host.trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1);
+  }
+  const zoneIdx = host.indexOf("%");
+  if (zoneIdx >= 0) host = host.slice(0, zoneIdx);
+  if (!host) return false;
+
+  // 排除本机回环地址
+  if (host === "localhost" || host === "::1" || host === "0.0.0.0" || /^127\./.test(host)) {
+    return false;
+  }
+
+  // IPv4-mapped IPv6（::ffff:192.168.x.x 或 WHATWG URL 规范化后的 ::ffff:c0a8:xxxx）
+  const mappedDec = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
+  if (mappedDec) return isLocalIpv4(mappedDec[1]!);
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1]!, 16);
+    const lo = parseInt(mappedHex[2]!, 16);
+    return isLocalIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+  }
+
+  if (isLocalIpv4(host)) return true;
+
+  // IPv6 链路本地 (fe80::/10) 与唯一本地地址 (fc00::/7)
+  if (host.includes(":")) {
+    return /^fe[89ab][0-9a-f]:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host);
+  }
+
+  // mDNS / 内网后缀或无点号内网主机名
+  if (
+    host.endsWith(".local") ||
+    host.endsWith(".lan") ||
+    host.endsWith(".home") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".localdomain") ||
+    !host.includes(".")
+  ) {
+    return true;
+  }
+
+  return false;
+}

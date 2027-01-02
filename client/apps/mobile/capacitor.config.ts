@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: "Radar Config",
   webDir: "dist",
   server: {
-    // 使用 http scheme 以避免连接客户内网 http/ws 自定义服务器时触发 WebView 混合内容拦截
+    // 保持 http scheme 以支持现场运维连接客户内网无证书 http/ws 自定义服务器，避免 WebView 混合内容拦截
     androidScheme: "http",
     cleartext: true,
   },
@@ -24,9 +24,13 @@ const config: CapacitorConfig = {
       // 既绕过 CORS，又完全不干扰 SignalR WebSocket
       enabled: false,
     },
-    StatusBar: {
-      backgroundColor: "#111B25",
-      style: "DARK",
+    SystemBars: {
+      // 搭配 index.html 的 viewport-fit=cover：现代 WebView(>=140) 走原生 env(safe-area-inset-*)，
+      // 旧版 WebView 自动由原生安全内边距兜底，消除冷启动闪跳与双倍边距
+      insetsHandling: "native",
+      initialViewportFitValueHint: "cover",
+      style: "DEFAULT",
+      hidden: false,
     },
   },
 };

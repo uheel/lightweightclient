@@ -1,5 +1,5 @@
 ﻿import { useRef, useState, type RefObject } from "react";
-import { Server, Trash2 } from "lucide-react";
+import { Server, ShieldCheck, Trash2, Wifi } from "lucide-react";
 import {
   addRecentServer,
   buildServerUrl,
@@ -20,6 +20,12 @@ import {
   PredictiveBackSurface,
   type PredictiveBackSurfaceHandle,
 } from "../components/PredictiveBackSurface";
+import { PrivacyComplianceSheet } from "../components/PrivacyComplianceSheet";
+import {
+  needsLocalNetworkPermission,
+  openNativeAppSettings,
+  requestLocalNetworkAccess,
+} from "../native/bridge";
 import { BACK_PRIORITY } from "../native/predictiveBack";
 import type { AppRoleMode } from "../storage/installerPrefs";
 
@@ -56,17 +62,15 @@ export function LoginPage({
   const [customHost, setCustomHost] = useState("");
   const [customPort, setCustomPort] = useState("");
   const [customErr, setCustomErr] = useState("");
+  const [localNetSheet, setLocalNetSheet] = useState(false);
+  const [localNetDenied, setLocalNetDenied] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!username.trim() || !password) {
-      setError("请输入账号和密码");
-      return;
-    }
+  async function performSignIn(targetServer: string) {
     setLoading(true);
     setError("");
+    setLocalNetDenied(false);
     try {
-      const targetServer = isSimple ? PRESET_SERVERS[0].value : server;
       savePrefs({ server: targetServer, username: username.trim() });
       const s = await signIn(targetServer, username.trim(), password);
       session.set(s);
@@ -76,6 +80,32 @@ export function LoginPage({
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!username.trim() || !password) {
+      setError("请输入账号和密码");
+      return;
+    }
+    const targetServer = isSimple ? PRESET_SERVERS[0].value : server;
+    if (await needsLocalNetworkPermission(targetServer)) {
+      setLocalNetSheet(true);
+      return;
+    }
+    await performSignIn(targetServer);
+  }
+
+  async function handleAuthorizeLocalNetwork() {
+    setLocalNetSheet(false);
+    const granted = await requestLocalNetworkAccess();
+    if (!granted) {
+      setLocalNetDenied(true);
+      setError("未授予本地网络访问权限，Android 17 无法连接局域网内网服务器");
+      return;
+    }
+    const targetServer = isSimple ? PRESET_SERVERS[0].value : server;
+    await performSignIn(targetServer);
   }
 
   function applyCustomServer() {
@@ -164,13 +194,27 @@ export function LoginPage({
           />
         </div>
 
-        {error && <div className="m-err-banner">{error}</div>}
+        {error && (
+          <div className="m-err-banner">
+            <div>{error}</div>
+            {localNetDenied && (
+              <button
+                type="button"
+                className="m-btn m-btn-sm m-btn-soft"
+                style={{ marginTop: 8 }}
+                onClick={() => void openNativeAppSettings()}
+              >
+                前往系统应用权限设置
+              </button>
+            )}
+          </div>
+        )}
 
         <button type="submit" className="m-btn m-btn-primary m-btn-lg m-btn-block" disabled={loading}>
           {loading ? "正在登录…" : "登录"}
         </button>
 
-        <div style={{ textAlign: "center", marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--rc-divider)" }}>
+        <div style={{ textAlign: "center", marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--rc-divider)", display: "flex", flexDirection: "column", gap: 6, alignItems: "center" }}>
           <button
             type="button"
             className="m-btn m-btn-ghost m-btn-sm"
@@ -179,8 +223,39 @@ export function LoginPage({
           >
             当前：{isSimple ? "家属 / 护理模式" : "安装 / 运维模式"} · 切换身份
           </button>
+          <button
+            type="button"
+            className="m-btn m-btn-ghost m-btn-sm"
+            style={{ color: "var(--rc-text-muted)", fontWeight: 500, height: 28 }}
+            onClick={() => setPrivacyOpen(true)}
+          >
+            <ShieldCheck size={13} /> 隐私政策与合规说明
+          </button>
         </div>
       </form>
+
+      <BottomSheet open={localNetSheet} title="需要本地网络访问权限" onClose={() => setLocalNetSheet(false)} zIndex={125}>
+        <div className="m-card" style={{ marginBottom: 14 }}>
+          <div className="m-card-head">
+            <h3>
+              <Wifi size={15} color="var(--rc-primary)" /> 连接客户局域网服务器
+            </h3>
+          </div>
+          <div className="small muted" style={{ lineHeight: 1.6 }}>
+            您当前选择了局域网地址 <b className="mono">{server}</b>。Android 17 要求应用在访问局域网设备或内网服务器前获得「附近设备 / 本地网络」权限。本应用仅使用该权限连接您指定的平台服务器，不会扫描或上传其他局域网隐私信息。
+          </div>
+        </div>
+        <div className="m-row" style={{ gap: 10 }}>
+          <button type="button" className="m-btn" style={{ flex: 1 }} onClick={() => setLocalNetSheet(false)}>
+            取消
+          </button>
+          <button type="button" className="m-btn m-btn-primary" style={{ flex: 2 }} onClick={() => void handleAuthorizeLocalNetwork()}>
+            授权并继续登录
+          </button>
+        </div>
+      </BottomSheet>
+
+      <PrivacyComplianceSheet open={privacyOpen} onClose={() => setPrivacyOpen(false)} />
 
       {!isSimple && (
         <BottomSheet open={serverSheet} title="选择平台服务器" onClose={() => setServerSheet(false)}>

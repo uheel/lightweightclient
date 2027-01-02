@@ -1,4 +1,4 @@
-name: Build Mobile APK (Radar Config)
+name: Build Mobile Android (Radar Config)
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ on:
       - "mobile-v*"
 
 jobs:
-  android-apk:
+  android-build:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -26,27 +26,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24 (required by Capacitor 9)
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: client/package-lock.json
 
-      - name: Setup Java 21 (required by @capacitor/barcode-scanner)
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK (API 37)
         uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-37.0"
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Run @radar/setup unit tests
-        run: npm run test:setup
+      - name: Run unit tests (@radar/setup & @radar/mobile)
+        run: |
+          npm run test:setup
+          npm run test -w @radar/mobile
 
       - name: Build @radar/mobile web bundle
         run: npm run build:mobile
@@ -54,41 +58,70 @@ jobs:
       - name: Sync Capacitor Android project
         run: npm run cap:sync
 
-      - name: Build Debug APK
-        if: github.event.inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/mobile-v')
+      - name: Run Android unit tests
         working-directory: client/apps/mobile/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew testDebugUnitTest
 
-      - name: Build Release APK (signed if secrets configured, otherwise debug fallback)
+      - name: Build Debug APK
+        if: github.event.inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/mobile-v')
+        working-directory: client/apps/mobile/android
+        run: ./gradlew assembleDebug
+
+      - name: Build Signed Release AAB & APK (Google Play)
         if: github.event.inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/mobile-v')
         working-directory: client/apps/mobile/android
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          chmod +x gradlew
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
-            ./gradlew assembleRelease \
-              -Pandroid.injected.signing.store.file="$(pwd)/app/release.keystore" \
-              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
-              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
-          else
-            echo "未配置 ANDROID_KEYSTORE_BASE64 Secret，改打可直接安装的 Debug APK"
-            ./gradlew assembleDebug
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Release 构建必须配置 ANDROID_KEYSTORE_BASE64 等签名 Secrets"
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          export ANDROID_KEYSTORE_PATH="$(pwd)/app/release.keystore"
+          ./gradlew bundleRelease assembleRelease
 
-      - name: Upload APK artifact
+      - name: Verify 16KB ELF & ZIP page alignment
+        working-directory: client/apps/mobile/android
+        run: |
+          APK_FILE=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Checking 16KB alignment on $APK_FILE"
+          ZIPALIGN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name zipalign | sort -V | tail -n 1)
+          "$ZIPALIGN" -c -P 16 4 "$APK_FILE"
+          TMP_DIR=$(mktemp -d)
+          unzip -q "$APK_FILE" "lib/arm64-v8a/*.so" "lib/x86_64/*.so" -d "$TMP_DIR" || true
+          for so in $(find "$TMP_DIR" -name "*.so"); do
+            if ! readelf -l "$so" | grep -E "LOAD" | awk '{print $NF}' | grep -Eq "^0x(4000|8000|10000)$"; then
+              echo "::error::16KB alignment check failed for $so"
+              readelf -l "$so" | grep LOAD
+              exit 1
+            fi
+          done
+          rm -rf "$TMP_DIR"
+
+      - name: Upload Debug APK artifact
+        if: github.event.inputs.build_type != 'release' && !startsWith(github.ref, 'refs/tags/mobile-v')
         uses: actions/upload-artifact@v4
         with:
-          name: radar-config-apk
-          path: |
-            client/apps/mobile/android/app/build/outputs/apk/debug/*.apk
-            client/apps/mobile/android/app/build/outputs/apk/release/*.apk
+          name: radar-config-debug-apk
+          path: client/apps/mobile/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload Release Play AAB, APK, Mapping & Symbols
+        if: github.event.inputs.build_type == 'release' || startsWith(github.ref, 'refs/tags/mobile-v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: radar-config-release-bundle
+          path: |
+            client/apps/mobile/android/app/build/outputs/bundle/release/*.aab
+            client/apps/mobile/android/app/build/outputs/apk/release/*.apk
+            client/apps/mobile/android/app/build/outputs/mapping/release/mapping.txt
+            client/apps/mobile/android/app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip
+          if-no-files-found: error
+          retention-days: 90

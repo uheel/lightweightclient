@@ -75,19 +75,24 @@ export async function compressPhotoToBlob(
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("无法创建图片压缩上下文");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(decoded.source, 0, 0, width, height);
+    try {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("无法创建图片压缩上下文");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(decoded.source, 0, 0, width, height);
 
-    const webp = await canvasToBlob(canvas, "image/webp", quality);
-    if (webp && webp.type === "image/webp") {
-      return { blob: webp, width, height, mimeType: "image/webp", ext: "webp" };
+      const webp = await canvasToBlob(canvas, "image/webp", quality);
+      if (webp && webp.type === "image/webp") {
+        return { blob: webp, width, height, mimeType: "image/webp", ext: "webp" };
+      }
+      const jpeg = await canvasToBlob(canvas, "image/jpeg", quality);
+      if (!jpeg) throw new Error("图片压缩编码失败");
+      return { blob: jpeg, width, height, mimeType: "image/jpeg", ext: "jpg" };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
     }
-    const jpeg = await canvasToBlob(canvas, "image/jpeg", quality);
-    if (!jpeg) throw new Error("图片压缩编码失败");
-    return { blob: jpeg, width, height, mimeType: "image/jpeg", ext: "jpg" };
   } finally {
     decoded.cleanup();
   }
@@ -101,14 +106,19 @@ export async function exportSignatureBlob(sourceCanvas: HTMLCanvasElement): Prom
   const out = document.createElement("canvas");
   out.width = sourceCanvas.width;
   out.height = sourceCanvas.height;
-  const ctx = out.getContext("2d");
-  if (!ctx) throw new Error("无法导出手写签名");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, out.width, out.height);
-  ctx.drawImage(sourceCanvas, 0, 0);
-  const blob = await canvasToBlob(out, "image/jpeg", 0.88);
-  if (!blob) throw new Error("签名图片编码失败");
-  return blob;
+  try {
+    const ctx = out.getContext("2d");
+    if (!ctx) throw new Error("无法导出手写签名");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(sourceCanvas, 0, 0);
+    const blob = await canvasToBlob(out, "image/jpeg", 0.88);
+    if (!blob) throw new Error("签名图片编码失败");
+    return blob;
+  } finally {
+    out.width = 0;
+    out.height = 0;
+  }
 }
 
 export function buildAsciiMediaFilename(prefix: string, id: string, ext: string): string {

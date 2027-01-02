@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- 允许现场连接客户内网自定义 HTTP / WS 服务器 -->
+    <!-- 官方云平台强制 HTTPS，并沿用 Android 17 默认 Certificate Transparency 校验 -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">igoodlife.com</domain>
+    </domain-config>
+
+    <!-- 允许现场运维连接客户私有化内网无证书 HTTP / WS 服务器 -->
+    <!-- capacitor:cleartext orig=true -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />

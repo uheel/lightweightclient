@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   BACK_PRIORITY,
+  computeCrossActivityBackState,
   m3PredictiveEase,
   PredictiveBackManager,
   type BackGestureEvent,
@@ -127,14 +128,36 @@ describe("PredictiveBackManager", () => {
     expect(mgr.size()).toBe(0);
   });
 
-  it("computes clamped lightweight responsive predictive ease curve", () => {
+  it("computes clamped AOSP BACK_GESTURE cubic-bezier(0.1, 0.1, 0, 1) ease curve", () => {
     expect(m3PredictiveEase(-0.5)).toBe(0);
     expect(m3PredictiveEase(0)).toBe(0);
     expect(m3PredictiveEase(1)).toBe(1);
     expect(m3PredictiveEase(2)).toBe(1);
-    // 轻度减速曲线在中点略高于线性 0.5（~0.61），保证全行程跟手不发黏
-    expect(m3PredictiveEase(0.5)).toBeGreaterThan(0.55);
-    expect(m3PredictiveEase(0.5)).toBeLessThan(0.7);
+    // BACK_GESTURE 曲线在前半段即快速建立视觉响应，中点约 0.89~0.90，后半段柔和阻尼
+    expect(m3PredictiveEase(0.1625)).toBeCloseTo(0.5375, 2);
+    expect(m3PredictiveEase(0.5)).toBeGreaterThan(0.86);
+    expect(m3PredictiveEase(0.5)).toBeLessThan(0.92);
     expect(m3PredictiveEase(0.25)).toBeLessThan(m3PredictiveEase(0.5));
+    expect(m3PredictiveEase(0.5)).toBeLessThan(m3PredictiveEase(0.75));
+  });
+
+  it("computes AOSP DefaultCrossActivityBackAnimation transforms symmetrically for left and right edges", () => {
+    const start = computeCrossActivityBackState(0, 0, 412, 0.16);
+    expect(start.fgScale).toBe(1);
+    expect(start.fgTxPx).toBe(0);
+    expect(start.underlayScale).toBe(0.94);
+    expect(start.underlayTxPx).toBe(-32);
+    expect(start.scrimOpacity).toBeCloseTo(0.16, 4);
+
+    const fullLeft = computeCrossActivityBackState(1, 0, 412, 0.16);
+    const fullRight = computeCrossActivityBackState(1, 1, 412, 0.16);
+    expect(fullLeft.fgScale).toBeCloseTo(0.9, 4);
+    expect(fullRight.fgScale).toBeCloseTo(0.9, 4);
+    // 412 * 0.05 - 8 = 12.6px，左右起滑严格对称
+    expect(fullLeft.fgTxPx).toBeCloseTo(12.6, 2);
+    expect(fullRight.fgTxPx).toBeCloseTo(-12.6, 2);
+    expect(fullLeft.underlayScale).toBeCloseTo(0.965, 4);
+    expect(fullLeft.underlayTxPx).toBeCloseTo(-16, 2);
+    expect(fullLeft.scrimOpacity).toBeCloseTo(0.16 * 0.45, 4);
   });
 });

@@ -8,20 +8,24 @@ import {
 } from "react";
 import {
   BACK_PRIORITY,
+  computeCrossActivityBackState,
   m3PredictiveEase,
   usePredictiveBack,
   type BackGestureEvent,
 } from "../native/predictiveBack";
 
-const GESTURE_EXIT_MS = 210;
-const TAP_EXIT_MS = 230;
-const SPRING_BACK_MS = 220;
-// 轻盈 Expo-Out 曲线：起手无阻滞、落点丝滑轻盈
-const CURVE_LIGHT_OUT = "cubic-bezier(0.16, 1, 0.3, 1)";
-const CURVE_OPACITY_OUT = "cubic-bezier(0.3, 0, 0.85, 1)";
+const COMMIT_UNDERLAY_MS = 280;
+const COMMIT_FG_SLIDE_MS = 240;
+const COMMIT_FG_ALPHA_MS = 130;
+const TAP_UNDERLAY_MS = 260;
+const TAP_FG_ALPHA_MS = 140;
+const SPRING_BACK_MS = 200;
+// Material 3 Emphasized Decelerate & Fast Alpha Out
+const CURVE_EMPHASIZED_DECEL = "cubic-bezier(0.05, 0.7, 0.1, 1)";
+const CURVE_FAST_ALPHA_OUT = "cubic-bezier(0.3, 0, 1, 1)";
 
 export interface PredictiveBackSurfaceHandle {
-  /** 以与预见性返回一致的双层曲线退场动画触发返回（供左上角返回按钮调用） */
+  /** 以与原生跨页预见性返回一致的双层曲线退场动画触发返回（供左上角返回按钮调用） */
   triggerBack: () => void;
 }
 
@@ -34,15 +38,14 @@ function prefersReducedMotion(): boolean {
 }
 
 function maxScrimOpacity(): number {
-  if (typeof document === "undefined") return 0.24;
-  return document.documentElement.dataset.theme === "dark" ? 0.38 : 0.24;
+  if (typeof document === "undefined") return 0.16;
+  return document.documentElement.dataset.theme === "dark" ? 0.28 : 0.16;
 }
 
 /**
- * 120fps 纯 GPU 合成层双层预见性返回容器：
- * - 拖动全过程严格只改 transform 与 opacity（在 start 时一次性设定 32px 圆角贴合屏幕物理圆角，
- *   绝不在 progress 每帧改 border-radius，杜绝 Chromium WebView 主线程重绘与阴影重光栅卡顿）；
- * - 搭配原生 VSync 合帧直连通道，呈现 X / Pixel 级轻盈、跟手、顺滑的悬浮缩放与惯性退场体验。
+ * 120fps 纯 GPU 合成层双层预见性返回容器（对齐 Android 15–17 AOSP DefaultCrossActivityBackAnimation）：
+ * - 拖动全过程仅修改 transform 与 opacity，前景页带物理圆角水平锁定微缩至 0.90 并向对侧轻拉露出上一页；
+ * - 松手提交时前景页保持当前比例向右滑移并快速淡出，底层上一页同步以 Emphasized 曲线平滑展开回全屏。
  */
 export function PredictiveBackSurface({
   enabled,
@@ -79,8 +82,8 @@ export function PredictiveBackSurface({
   const timerRef = useRef<number | null>(null);
   const closingRef = useRef(false);
   const lastDirRef = useRef<1 | -1>(1);
-  const startTouchYRef = useRef<number | null>(null);
-  const lastTyRef = useRef(0);
+  const lastFgTxRef = useRef(0);
+  const lastFgScaleRef = useRef(1);
   const enabledRef = useRef(enabled);
   const canDismissRef = useRef(canDismiss);
   const hasUnderlayRef = useRef(hasUnderlay);
@@ -121,10 +124,30 @@ export function PredictiveBackSurface({
       scrim.style.opacity = "";
       scrim.style.willChange = "";
     }
-    startTouchYRef.current = null;
-    lastTyRef.current = 0;
+    lastFgTxRef.current = 0;
+    lastFgScaleRef.current = 1;
     if (variant === "page" && typeof document !== "undefined") {
       delete document.documentElement.dataset.pbActive;
+    }
+  }
+
+  function applyPageProgress(progress: number, swipeEdge: 0 | 1) {
+    const el = ref.current;
+    if (!el) return;
+    const underlay = underlayRef?.current;
+    const scrim = scrimRef?.current;
+    const vpW = el.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 400);
+    const st = computeCrossActivityBackState(progress, swipeEdge, vpW, maxScrimOpacity());
+
+    lastFgTxRef.current = st.fgTxPx;
+    lastFgScaleRef.current = st.fgScale;
+    el.style.transform = `translate3d(${st.fgTxPx.toFixed(2)}px, 0, 0) scale(${st.fgScale.toFixed(4)})`;
+
+    if (underlay) {
+      underlay.style.transform = `translate3d(${st.underlayTxPx.toFixed(2)}px, 0, 0) scale(${st.underlayScale.toFixed(4)})`;
+    }
+    if (scrim) {
+      scrim.style.opacity = st.scrimOpacity.toFixed(3);
     }
   }
 
@@ -134,17 +157,16 @@ export function PredictiveBackSurface({
     const scrim = scrimRef?.current;
 
     if (el) {
-      // 仅对 transform 做纯 GPU 弹性复位，不触碰 border-radius 避免重绘卡顿
-      el.style.transition = `transform ${SPRING_BACK_MS}ms ${CURVE_LIGHT_OUT}, opacity 160ms ease`;
+      el.style.transition = `transform ${SPRING_BACK_MS}ms ${CURVE_EMPHASIZED_DECEL}, opacity 140ms ease`;
       el.style.transform = "translate3d(0, 0, 0) scale(1)";
       el.style.opacity = "1";
     }
     if (underlay && variant === "page") {
-      underlay.style.transition = `transform ${SPRING_BACK_MS}ms ${CURVE_LIGHT_OUT}`;
-      underlay.style.transform = "translate3d(-24px, 0, 0) scale(0.955)";
+      underlay.style.transition = `transform ${SPRING_BACK_MS}ms ${CURVE_EMPHASIZED_DECEL}`;
+      underlay.style.transform = "translate3d(-32px, 0, 0) scale(0.94)";
     }
     if (scrim && variant === "page") {
-      scrim.style.transition = "opacity 180ms ease";
+      scrim.style.transition = `opacity ${SPRING_BACK_MS}ms ease`;
       scrim.style.opacity = String(maxScrimOpacity());
     }
     clearTimer();
@@ -168,50 +190,68 @@ export function PredictiveBackSurface({
 
     closingRef.current = true;
     el.style.pointerEvents = "none";
-    const duration = fromGesture ? GESTURE_EXIT_MS : TAP_EXIT_MS;
-
-    if (!fromGesture && variant === "page") {
-      el.style.transition = "none";
-      el.style.willChange = "transform, opacity";
-      el.classList.add("m-pb-active");
-      if (!hasUnderlayRef.current) {
-        document.documentElement.dataset.pbActive = "true";
-      }
-      if (underlay) {
-        underlay.style.transition = "none";
-        underlay.style.willChange = "transform";
-        underlay.style.transform = "translate3d(-24px, 0, 0) scale(0.955)";
-      }
-      if (scrim) {
-        scrim.style.transition = "none";
-        scrim.style.willChange = "opacity";
-        scrim.style.opacity = String(maxScrimOpacity());
-      }
-      void el.offsetWidth;
-    }
-
-    const opacityMs = Math.round(duration * 0.85);
-    el.style.transition = `transform ${duration}ms ${CURVE_LIGHT_OUT}, opacity ${opacityMs}ms ${CURVE_OPACITY_OUT}`;
 
     if (variant === "page") {
-      // 顺着手指当前动量方向轻盈甩离（左滑继续向左、右滑/点击返回向右），不反向急刹，轻快干脆
-      const exitX = fromGesture ? dir * 64 : 58;
-      const exitScale = fromGesture ? 0.76 : 0.92;
-      const exitTy = fromGesture ? lastTyRef.current : 0;
-      el.style.transform = `translate3d(${exitX}%, ${exitTy.toFixed(1)}px, 0) scale(${exitScale})`;
-    } else {
-      el.style.transform = `translate3d(${dir * 60}px, 0, 0) scale(0.9)`;
-    }
-    el.style.opacity = "0";
+      const totalMs = fromGesture ? COMMIT_UNDERLAY_MS : TAP_UNDERLAY_MS;
+      const fgSlideMs = fromGesture ? COMMIT_FG_SLIDE_MS : TAP_UNDERLAY_MS;
+      const fgAlphaMs = fromGesture ? COMMIT_FG_ALPHA_MS : TAP_FG_ALPHA_MS;
 
-    if (underlay && variant === "page") {
-      underlay.style.transition = `transform ${duration}ms ${CURVE_LIGHT_OUT}`;
-      underlay.style.transform = "translate3d(0, 0, 0) scale(1)";
+      if (!fromGesture) {
+        el.style.transition = "none";
+        el.style.willChange = "transform, opacity";
+        el.classList.add("m-pb-active");
+        if (!hasUnderlayRef.current) {
+          document.documentElement.dataset.pbActive = "true";
+        }
+        if (underlay) {
+          underlay.style.transition = "none";
+          underlay.style.willChange = "transform";
+          underlay.style.transform = "translate3d(-32px, 0, 0) scale(0.95)";
+        }
+        if (scrim) {
+          scrim.style.transition = "none";
+          scrim.style.willChange = "opacity";
+          scrim.style.opacity = String(maxScrimOpacity());
+        }
+        void el.offsetWidth;
+      }
+
+      // 前景页保持当前微缩比例向右平滑移出并在前 130ms 内利落淡出（对齐 AOSP DefaultCrossActivityBackAnimation）
+      const exitTx = fromGesture ? lastFgTxRef.current + 96 : 56;
+      const exitScale = fromGesture ? Math.min(lastFgScaleRef.current, 0.9) : 0.93;
+      el.style.transition = `transform ${fgSlideMs}ms ${CURVE_EMPHASIZED_DECEL}, opacity ${fgAlphaMs}ms ${CURVE_FAST_ALPHA_OUT}`;
+      el.style.transform = `translate3d(${exitTx.toFixed(1)}px, 0, 0) scale(${exitScale.toFixed(4)})`;
+      el.style.opacity = "0";
+
+      if (underlay) {
+        underlay.style.transition = `transform ${totalMs}ms ${CURVE_EMPHASIZED_DECEL}`;
+        underlay.style.transform = "translate3d(0, 0, 0) scale(1)";
+      }
+      if (scrim) {
+        scrim.style.transition = `opacity ${totalMs}ms ${CURVE_EMPHASIZED_DECEL}`;
+        scrim.style.opacity = "0";
+      }
+
+      clearTimer();
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        closingRef.current = false;
+        onBackRef.current();
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            if (ref.current && enabledRef.current && !closingRef.current) {
+              clearInlineStyles();
+            }
+          });
+        });
+      }, totalMs);
+      return;
     }
-    if (scrim && variant === "page") {
-      scrim.style.transition = `opacity ${duration}ms ${CURVE_LIGHT_OUT}`;
-      scrim.style.opacity = "0";
-    }
+
+    const subMs = 200;
+    el.style.transition = `transform ${subMs}ms ${CURVE_EMPHASIZED_DECEL}, opacity 130ms ${CURVE_FAST_ALPHA_OUT}`;
+    el.style.transform = `translate3d(${dir * 56}px, 0, 0) scale(0.92)`;
+    el.style.opacity = "0";
 
     clearTimer();
     timerRef.current = window.setTimeout(() => {
@@ -225,7 +265,7 @@ export function PredictiveBackSurface({
           }
         });
       });
-    }, duration);
+    }, subMs);
   }
 
   useImperativeHandle(
@@ -238,7 +278,8 @@ export function PredictiveBackSurface({
           return;
         }
         lastDirRef.current = 1;
-        lastTyRef.current = 0;
+        lastFgTxRef.current = 0;
+        lastFgScaleRef.current = 1;
         playCommitExit(false, 1);
       },
     }),
@@ -257,13 +298,12 @@ export function PredictiveBackSurface({
     if (ev.phase === "start") {
       clearTimer();
       lastDirRef.current = dir;
-      startTouchYRef.current = typeof ev.touchY === "number" ? ev.touchY : null;
-      lastTyRef.current = 0;
+      lastFgTxRef.current = 0;
+      lastFgScaleRef.current = 1;
       if (el && !reduced) {
         el.style.transition = "none";
         el.style.willChange = "transform, opacity";
         if (variant === "page") {
-          // 一次性挂上 m-pb-active（含固定 32px 圆角与轻量立体边），后续 120fps 拖动零重绘
           el.classList.add("m-pb-active");
           if (!hasUnderlayRef.current) {
             document.documentElement.dataset.pbActive = "true";
@@ -271,12 +311,15 @@ export function PredictiveBackSurface({
           if (underlay && canDismissRef.current) {
             underlay.style.transition = "none";
             underlay.style.willChange = "transform";
-            underlay.style.transform = "translate3d(-24px, 0, 0) scale(0.955)";
+            underlay.style.transform = "translate3d(-32px, 0, 0) scale(0.94)";
           }
           if (scrim && canDismissRef.current) {
             scrim.style.transition = "none";
             scrim.style.willChange = "opacity";
             scrim.style.opacity = String(maxScrimOpacity());
+          }
+          if (ev.progress > 0 && canDismissRef.current) {
+            applyPageProgress(ev.progress, ev.swipeEdge);
           }
         }
       }
@@ -286,39 +329,20 @@ export function PredictiveBackSurface({
     if (ev.phase === "progress") {
       if (!el || reduced) return;
       lastDirRef.current = dir;
-      const eased = m3PredictiveEase(ev.progress);
       if (!canDismissRef.current) {
-        const tx = dir * eased * 10;
-        const sc = 1 - eased * 0.03;
+        const eased = m3PredictiveEase(ev.progress);
+        const tx = dir * eased * 8;
+        const sc = 1 - eased * 0.025;
         el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, 0) scale(${sc.toFixed(4)})`;
         return;
       }
       if (variant === "page") {
-        // 纯 GPU transform：大幅轻盈悬浮（缩至 82.5% + 横移 ±19.5% + 柔和纵向跟手）
-        const txPct = dir * eased * 19.5;
-        const sc = 1 - eased * 0.175;
-        let ty = 0;
-        if (typeof ev.touchY === "number" && startTouchYRef.current !== null) {
-          const dpr = window.devicePixelRatio || 1;
-          const dyCss = (ev.touchY - startTouchYRef.current) / dpr;
-          ty = Math.tanh(dyCss / 140) * 28 * eased;
-        }
-        lastTyRef.current = ty;
-        el.style.transform = `translate3d(${txPct.toFixed(2)}%, ${ty.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
-
-        if (underlay) {
-          const uTx = -(24 - eased * 16);
-          const uScale = 0.955 + eased * 0.03;
-          underlay.style.transform = `translate3d(${uTx.toFixed(2)}px, 0, 0) scale(${uScale.toFixed(4)})`;
-        }
-        if (scrim) {
-          const op = maxScrimOpacity() * (1 - eased * 0.68);
-          scrim.style.opacity = op.toFixed(3);
-        }
+        applyPageProgress(ev.progress, ev.swipeEdge);
       } else {
-        const tx = dir * eased * 32;
-        const sc = 1 - eased * 0.07;
-        const op = 1 - eased * 0.25;
+        const eased = m3PredictiveEase(ev.progress);
+        const tx = dir * eased * 24;
+        const sc = 1 - eased * 0.06;
+        const op = 1 - eased * 0.18;
         el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, 0) scale(${sc.toFixed(4)})`;
         el.style.opacity = op.toFixed(3);
       }

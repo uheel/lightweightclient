@@ -128,6 +128,7 @@ export function OrgPickerSheet({
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_STEP);
   const inputRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const activeRowRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -180,59 +181,78 @@ export function OrgPickerSheet({
   const baseTitle = isSimple ? "切换家庭 / 机构" : "切换机构";
   const title = orgs.length > 0 ? `${baseTitle}（${orgs.length}）` : baseTitle;
 
-  return (
-    <BottomSheet open={open} title={title} onClose={onClose} zIndex={zIndex}>
-      {/* 吸顶搜索栏与统计条 */}
-      <div className="m-org-sticky">
-        <div className="m-org-search-wrap">
-          <Search size={15} className="m-org-search-icon" />
-          <input
-            ref={inputRef}
-            className="m-input m-org-search-input"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
+  const searchHeader = (
+    <>
+      <div className="m-org-search-wrap">
+        <Search size={15} className="m-org-search-icon" />
+        <input
+          ref={inputRef}
+          type="search"
+          enterKeyHint="search"
+          className="m-input m-org-search-input"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setVisibleLimit(PAGE_STEP);
+            if (bodyRef.current) bodyRef.current.scrollTop = 0;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              inputRef.current?.blur();
+            }
+          }}
+          placeholder="搜索机构名称（支持空格多关键词）"
+        />
+        {query && (
+          <button
+            type="button"
+            className="m-org-search-clear"
+            aria-label="清空搜索"
+            onClick={() => {
+              setQuery("");
               setVisibleLimit(PAGE_STEP);
+              if (bodyRef.current) bodyRef.current.scrollTop = 0;
+              inputRef.current?.focus();
             }}
-            placeholder="搜索机构名称（支持空格多关键词）"
-          />
-          {query && (
-            <button
-              type="button"
-              className="m-org-search-clear"
-              aria-label="清空搜索"
-              onClick={() => {
-                setQuery("");
-                setVisibleLimit(PAGE_STEP);
-                inputRef.current?.focus();
-              }}
-            >
-              <X size={15} />
-            </button>
-          )}
-        </div>
-
-        <div className="m-org-meta-bar">
-          <span>
-            {loading
-              ? "正在加载机构列表…"
-              : trimmed
-                ? `找到 ${filtered.length} / ${orgs.length} 个匹配机构`
-                : `仅展示本级及下级 · 共 ${orgs.length} 个`}
-          </span>
-          {canJumpRoot && (
-            <button
-              type="button"
-              className="m-org-root-btn"
-              disabled={!!switchingId}
-              onClick={() => void handlePick(rootItem.node)}
-            >
-              <CornerUpLeft size={12} /> 回到本级
-            </button>
-          )}
-        </div>
+          >
+            <X size={15} />
+          </button>
+        )}
       </div>
 
+      <div className="m-org-meta-bar">
+        <span>
+          {loading
+            ? "正在加载机构列表…"
+            : trimmed
+              ? `找到 ${filtered.length} / ${orgs.length} 个匹配机构`
+              : `仅展示本级及下级 · 共 ${orgs.length} 个`}
+        </span>
+        {canJumpRoot && (
+          <button
+            type="button"
+            className="m-org-root-btn"
+            disabled={!!switchingId}
+            onClick={() => void handlePick(rootItem.node)}
+          >
+            <CornerUpLeft size={12} /> 回到本级
+          </button>
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <BottomSheet
+      open={open}
+      title={title}
+      onClose={onClose}
+      zIndex={zIndex}
+      tall
+      bodyRef={bodyRef}
+      subHeader={searchHeader}
+    >
       {/* 机构列表 */}
       {loading && orgs.length === 0 ? (
         <div className="m-org-empty">
